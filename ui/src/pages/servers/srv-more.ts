@@ -10,6 +10,7 @@ import { toast } from '../../components/lcm-toaster';
 import { baseStyles } from '../../components/shared';
 import { isApiDevice, refreshServer, serverPath, serversApi, type ServerItem, type StartedJob } from '../../api/servers';
 import { detailApi, unrestrictCommands } from '../../api/server-detail';
+import { agentListener } from '../../api/provisioning';
 import { pendingSyncsUrl } from '../../api/servers-ops';
 import { copyWithToast } from '../../lib/clipboard';
 import { I18nController } from '../../lib/controllers';
@@ -19,6 +20,7 @@ import { router } from '../../lib/router';
 import { store } from '../../lib/store';
 import type { ActionPreviewData } from '../../api/servers';
 import type { ConfigPreviewAction } from '../../api/servers-previews';
+import { enrollCommand } from './join/join-model';
 import { effectImpacts } from './preview';
 import './preview-panel';
 
@@ -48,6 +50,7 @@ export class SrvMore extends LitElement {
     _busy: { state: true },
     _preview: { state: true },
     _token: { state: true },
+    _enroll: { state: true },
     _guide: { state: true },
   };
   static override styles = [
@@ -91,6 +94,8 @@ export class SrvMore extends LitElement {
   declare _preview: ActionPreviewData | undefined;
   declare _busy: boolean;
   declare _token: string;
+  /** Der fertige Enroll-Befehl mit Adresse und Token. */
+  declare _enroll: string;
   declare _guide: boolean;
 
   constructor() {
@@ -100,6 +105,7 @@ export class SrvMore extends LitElement {
     this._pending = null;
     this._busy = false;
     this._token = '';
+    this._enroll = '';
     this._guide = false;
     new I18nController(this);
   }
@@ -136,7 +142,7 @@ export class SrvMore extends LitElement {
             label: t('serverDetail.more.agentToken.label'),
             icon: 'key',
             impacts: this.#impacts({ label: t('serverDetail.more.effect'), value: t('serverDetail.more.agentToken.effect'), tone: 'warn' }, reversible(false)),
-            run: async () => (this._token = await detailApi.regenerateAgentToken(s.id)),
+            run: () => this.#renewAgentToken(s.id),
           }
         : null,
       !device && !agent
@@ -213,6 +219,18 @@ export class SrvMore extends LitElement {
     else void this.#run(action);
   }
 
+  /** Erzeugt das neue Token und zeigt es mit dem Befehl samt Adresse, die der Agent braucht. */
+  async #renewAgentToken(id: number): Promise<void> {
+    const token = await detailApi.regenerateAgentToken(id);
+    this._enroll = enrollCommand(location, await agentListener(), token);
+    this._token = token;
+  }
+
+  #closeToken(): void {
+    this._token = '';
+    this._enroll = '';
+  }
+
   async #copyToken(): Promise<void> {
     await copyWithToast(this._token, { copied: t('serverDetail.more.agentToken.copied'), failed: t('serverDetail.facts.copyFailed') });
   }
@@ -244,13 +262,13 @@ export class SrvMore extends LitElement {
             ></lcm-preview-panel>`
           : nothing}
       </lcm-dialog>
-      <lcm-modal ?open=${this._token !== ''} size="m" heading=${t('serverDetail.more.agentToken.title')} close-label=${t('servers.confirm.cancel')} @lcm-close=${() => (this._token = '')}>
+      <lcm-modal ?open=${this._token !== ''} size="m" heading=${t('serverDetail.more.agentToken.title')} close-label=${t('servers.confirm.cancel')} @lcm-close=${() => this.#closeToken()}>
         <lcm-notice tone="warn">${t('serverDetail.more.agentToken.once')}</lcm-notice>
         <pre>${this._token}</pre>
         <p>${t('serverDetail.more.agentToken.enroll')}</p>
-        <pre>${t('serverDetail.more.agentToken.command', { token: this._token })}</pre>
+        <pre>${this._enroll}</pre>
         <lcm-button slot="footer" variant="ghost" icon="copy" @click=${() => void this.#copyToken()}>${t('serverDetail.more.agentToken.copy')}</lcm-button>
-        <lcm-button slot="footer" variant="primary" @click=${() => (this._token = '')}>${t('serverDetail.more.close')}</lcm-button>
+        <lcm-button slot="footer" variant="primary" @click=${() => this.#closeToken()}>${t('serverDetail.more.close')}</lcm-button>
       </lcm-modal>
       <lcm-modal ?open=${this._guide} size="l" heading=${t('serverDetail.more.unrestrict.title')} close-label=${t('servers.confirm.cancel')} @lcm-close=${() => (this._guide = false)}>
         <p>${t('serverDetail.more.unrestrict.intro')}</p>

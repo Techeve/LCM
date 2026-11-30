@@ -247,13 +247,18 @@ export function agentCommands(
   downloadPin = '',
   system: AgentSystem = 'apt',
 ): AgentCommands {
-  const enroll = `sudo lcm-agent enroll ${agentBase(location, listener)} ${token}`;
+  const enroll = enrollCommand(location, listener, token);
   return {
     repo: 'curl -fsSL https://repo.techeve.de/setup.sh | sudo sh',
     install: INSTALL_COMMANDS[system],
     enroll,
     manual: `${agentDownload(location.origin, downloadPin)} && sudo chmod +x /usr/local/bin/lcm-agent && ${enroll}`,
   };
+}
+
+/** Der Befehl, mit dem sich der Agent auf dem Zielsystem mit Adresse und Token bei LCM anmeldet. */
+export function enrollCommand(location: Pick<Location, 'origin' | 'protocol' | 'hostname'>, listener: { port: number; url: string }, token: string): string {
+  return `sudo lcm-agent enroll ${agentBase(location, listener)} ${token}`;
 }
 
 function agentBase(location: Pick<Location, 'origin' | 'protocol' | 'hostname'>, listener: { port: number; url: string }): string {

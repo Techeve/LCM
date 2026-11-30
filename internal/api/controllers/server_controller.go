@@ -123,9 +123,14 @@ func (ctrl *ServerController) Join(c fiber.Ctx) error {
 // Legt einen Agent-Server (LCM Remote) an und liefert das Enrollment-Token -
 // EINMALIG, at rest liegt nur der Hash. Der Server ist zunächst offline und
 // geht online, sobald sich der lcm-agent mit dem Token verbindet.
+//
+// Gehört der Name schon einem Agent-Server, der sich nie verbunden hat, kommt
+// 409 server.agent_pending. Mit "renew": true erzeugt LCM für genau diesen
+// Server ein neues Token (Status 200 statt 201, gleiche Antwort).
 func (ctrl *ServerController) CreateAgent(c fiber.Ctx) error {
 	var req struct {
-		Name string `json:"name"`
+		Name  string `json:"name"`
+		Renew bool   `json:"renew"`
 	}
 	if err := bindBody(c, &req); err != nil {
 		return err
@@ -137,16 +142,29 @@ func (ctrl *ServerController) CreateAgent(c fiber.Ctx) error {
 		return err
 	}
 	host := c.Hostname()
-	server, token, err := ctrl.servers.CreateAgentServer(req.Name, actor(c), host)
+	server, token, status, err := ctrl.enrollAgent(c, req.Name, req.Renew)
 	if err != nil {
 		return mapServerError(err)
 	}
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
+	return c.Status(status).JSON(fiber.Map{
 		"server": server, "token": token,
 		// Pin für den Download-Befehl (curl --pinnedpubkey) des Zertifikats,
 		// das LCM für diesen Namen ausliefert; leer ohne TLS.
 		"download_pin": ctrl.servers.AgentDownloadPin(host),
 	})
+}
+
+// enrollAgent legt den Agent-Server an oder, mit renew und einem nie
+// verbundenen Agent-Server dieses Namens, erneuert dessen Token (Status 200).
+func (ctrl *ServerController) enrollAgent(c fiber.Ctx, name string, renew bool) (*domain.Server, string, int, error) {
+	if renew {
+		server, token, err := ctrl.servers.RenewPendingAgentServer(scopeFor(c), name, actor(c), c.Hostname())
+		if !errors.Is(err, repositories.ErrNotFound) {
+			return server, token, fiber.StatusOK, err
+		}
+	}
+	server, token, err := ctrl.servers.CreateAgentServer(name, actor(c), c.Hostname())
+	return server, token, fiber.StatusCreated, ctrl.servers.HidePendingOutsideScope(scopeFor(c), name, err)
 }
 
 // CreateRouterOS - POST /api/v1/servers/routeros (servers:write)

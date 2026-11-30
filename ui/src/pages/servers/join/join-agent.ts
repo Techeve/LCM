@@ -8,6 +8,7 @@ import '../../../components/lcm-select';
 import { baseStyles, emit } from '../../../components/shared';
 import { agentListener, createAgentServer, type AgentListener, type AgentResult } from '../../../api/provisioning';
 import { I18nController } from '../../../lib/controllers';
+import { ApiError } from '../../../lib/api';
 import { errorText, t } from '../../../lib/i18n';
 import { LIMITS } from '../../../lib/validate';
 import { unsaved } from '../../../lib/unsaved';
@@ -27,6 +28,7 @@ export class LcmJoinAgent extends LitElement {
     _tried: { state: true },
     _busy: { state: true },
     _error: { state: true },
+    _pending: { state: true },
     _result: { state: true },
     _listener: { state: true },
     _system: { state: true },
@@ -56,6 +58,7 @@ export class LcmJoinAgent extends LitElement {
   declare _tried: boolean;
   declare _busy: boolean;
   declare _error: string;
+  declare _pending: boolean;
   declare _result: AgentResult | null;
   declare _listener: AgentListener;
   declare _system: AgentSystem;
@@ -66,6 +69,7 @@ export class LcmJoinAgent extends LitElement {
     this._tried = false;
     this._busy = false;
     this._error = '';
+    this._pending = false;
     this._result = null;
     this._listener = { port: 0, url: '' };
     this._system = 'apt';
@@ -90,15 +94,18 @@ export class LcmJoinAgent extends LitElement {
     if (changed.has('_result')) emit(this, 'lcm-join-lock', { locked: this._result !== null });
   }
 
-  async #create(): Promise<void> {
+  /** Legt den Server an; mit `renew` erzeugt LCM für einen nie verbundenen Server dieses Namens ein neues Token. */
+  async #create(renew = false): Promise<void> {
     this._tried = true;
     if (lineProblem(this._name, LIMITS.name) || this._busy) return;
     this._busy = true;
     this._error = '';
+    this._pending = false;
     try {
-      this._result = await createAgentServer(this._name.trim());
+      this._result = await createAgentServer(this._name.trim(), renew);
     } catch (error) {
-      this._error = errorText(error);
+      this._pending = error instanceof ApiError && error.code === 'server.agent_pending';
+      this._error = this._pending ? '' : errorText(error);
     } finally {
       this._busy = false;
     }
@@ -125,13 +132,33 @@ export class LcmJoinAgent extends LitElement {
         placeholder=${EXAMPLES.agentName}
         .value=${live(this._name)}
         error=${problemText(lineProblem(this._name, LIMITS.name), this._tried)}
-        @lcm-input=${(event: CustomEvent<{ value: string }>) => (this._name = event.detail.value)}
+        @lcm-input=${(event: CustomEvent<{ value: string }>) => this.#rename(event.detail.value)}
       ></lcm-input>
       ${this._error ? html`<lcm-notice tone="crit">${this._error}</lcm-notice>` : nothing}
+      ${this._pending ? this.#pendingNotice() : nothing}
       <div class="actions">
         <lcm-button variant="primary" icon="key" ?busy=${this._busy} @click=${() => void this.#create()}>${t('joinWizard.agent.create')}</lcm-button>
       </div>
     </div>`;
+  }
+
+  /** Der Hinweis gilt dem eingegebenen Namen; ein anderer Name braucht eine neue Prüfung. */
+  #rename(name: string): void {
+    this._name = name;
+    this._pending = false;
+  }
+
+  /** Der Name gehört einem Agent-Server, der sich noch nie verbunden hat: Weiterweg über ein neues Token. */
+  #pendingNotice() {
+    return html`<lcm-notice
+      tone="warn"
+      heading=${t('joinWizard.agent.pending.title')}
+      action-label=${t('joinWizard.agent.pending.renew')}
+      data-field="agent-pending"
+      @lcm-action=${() => void this.#create(true)}
+    >
+      ${t('joinWizard.agent.pending.text')}
+    </lcm-notice>`;
   }
 
   /** Auf welchem System der Agent läuft: bestimmt den Install-Befehl. */

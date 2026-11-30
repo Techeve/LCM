@@ -2473,6 +2473,7 @@
     "server": {
       "action_failed": "The action failed on the target system: {detail}",
       "agent_offline": "The agent is not connected",
+      "agent_pending": "An agent server with this name already exists but has never connected",
       "agent_unsupported": "Not available for agent servers – they are managed through the lcm-agent",
       "busy": "A job is already running on this server – the action is blocked",
       "capability_not_failed": "This category has not failed – there is nothing to retry",
@@ -5496,6 +5497,11 @@
     "agent": {
       "nameHint": "Only the display name – the agent handles address and access itself.",
       "create": "Create and generate token",
+      "pending": {
+        "title": "This agent server already exists",
+        "text": "An agent server with this name has been created but has never connected. You can generate a new token for it and install the agent with that. The old token becomes invalid.",
+        "renew": "Generate new token and continue"
+      },
       "readyTitle": "{name} has been created – now install the agent",
       "once": "The token is shown only now. LCM stores only a hash; if it gets lost, generate a new one at the server.",
       "repo": "1. Set up the package source (once)",
@@ -6789,8 +6795,7 @@
         "once": "The token is shown only now. LCM stores only a hash of it.",
         "enroll": "Enroll again on the server:",
         "copy": "Copy token",
-        "copied": "Token copied",
-        "command": "sudo lcm-agent enroll <lcm-address> {token}"
+        "copied": "Token copied"
       },
       "reboot": {
         "downtime": "until the server is back up"
