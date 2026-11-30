@@ -11,6 +11,7 @@ import (
 var (
 	errServerNotFound         = apierr.Define(404, "server.not_found", "server not found")
 	errServerNameTaken        = apierr.Define(409, "server.name_taken", "a server with this name already exists")
+	errAgentServerPending     = apierr.Define(409, "server.agent_pending", "an agent server with this name exists but has never connected")
 	errServerHostTaken        = apierr.Define(409, "server.host_taken", "this server is already registered")
 	errServerBusy             = apierr.Define(409, "server.busy", "a job is already running on this server")
 	errFingerprintMismatch    = apierr.Define(400, "server.fingerprint_mismatch", "host key fingerprint differs from the confirmed value")
@@ -107,6 +108,7 @@ var (
 // serverErrors ordnet die Fehler des Server-Dienstes ihren API-Fehlern zu.
 var serverErrors = []sentinelCode{
 	{services.ErrServerNameTaken, errServerNameTaken},
+	{services.ErrAgentServerPending, errAgentServerPending},
 	{services.ErrServerHostTaken, errServerHostTaken},
 	{services.ErrFingerprintMismatch, errFingerprintMismatch},
 	{sshx.ErrHostKeyMismatch, errHostKeyMismatch},

@@ -3972,10 +3972,18 @@ paths:
               properties:
                 name:
                   type: string
+                renew:
+                  type: boolean
+                  description: 'Gehört der Name einem Agent-Server, der sich noch
+                    nie verbunden hat, bekommt dieser ein neues Token (Antwort 200).
+                    Das alte Token wird ungültig.'
       security:
       - sessionAuth: []
       - apiKeyAuth: []
       responses:
+        '200':
+          description: Nur mit renew - neues Token für den wartenden Agent-Server,
+            gleiche Antwort wie bei 201.
         '201':
           description: Server angelegt; Token einmalig enthalten.
           content:
@@ -3995,7 +4003,9 @@ paths:
         '403':
           description: Keine Berechtigung.
         '409':
-          description: Ein Server mit diesem Namen existiert bereits.
+          description: Ein Server mit diesem Namen existiert bereits (server.name_taken),
+            oder es ist ein Agent-Server, der sich noch nie verbunden hat
+            (server.agent_pending).
   /api/v1/servers/join:
     post:
       tags:

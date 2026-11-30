@@ -35,6 +35,11 @@ var (
 	// ErrAgentOffline: der Agent des Servers ist aktuell nicht mit dem
 	// Broker verbunden.
 	ErrAgentOffline = errors.New("Agent nicht verbunden")
+	// ErrAgentServerPending: der Name gehört schon einem Agent-Server, der
+	// sich noch nie verbunden hat. Der Anwender kann dafür ein neues Token
+	// erzeugen lassen (RenewPendingAgentServer), statt in der Sackgasse zu
+	// landen.
+	ErrAgentServerPending = errors.New("Agent-Server existiert schon, hat sich aber noch nie verbunden")
 )
 
 // ensureSSHTransport weist SSH-spezifische Aktionen für Agent-Server ab
@@ -162,8 +167,8 @@ func (s *ServerService) CreateAgentServer(name, actor, browserHost string) (*dom
 	if name == "" {
 		return nil, "", errors.New("name darf nicht leer sein")
 	}
-	if _, err := s.servers.FindByName(name); err == nil {
-		return nil, "", ErrServerNameTaken
+	if existing, err := s.servers.FindByName(name); err == nil {
+		return nil, "", nameTakenError(existing)
 	} else if !errors.Is(err, repositories.ErrNotFound) {
 		return nil, "", err
 	}
@@ -201,6 +206,62 @@ func (s *ServerService) CreateAgentServer(name, actor, browserHost string) (*dom
 	s.audit.Log(actor, "server.agent_create", "server", server.ID, "Agent-ID "+server.AgentID)
 
 	return server, s.agentToken(server.AgentID, secret, browserHost), nil
+}
+
+// neverConnectedAgent: ein Agent-Server, dessen Agent sich noch nie gemeldet hat.
+func neverConnectedAgent(server *domain.Server) bool {
+	return server.IsAgent() && server.AgentLastSeenAt == nil
+}
+
+// nameTakenError sagt, warum der Name nicht frei ist: Gehört er einem nie
+// verbundenen Agent-Server, gibt es den Weg über ein neues Token.
+func nameTakenError(existing *domain.Server) error {
+	if neverConnectedAgent(existing) {
+		return ErrAgentServerPending
+	}
+	return ErrServerNameTaken
+}
+
+// HidePendingOutsideScope macht aus ErrAgentServerPending ein schlichtes
+// „Name vergeben“, wenn der Server außerhalb des Zugriffsbereichs liegt: Sein
+// Zustand geht den Aufrufer nichts an, und der Weg über ein neues Token wäre
+// ihm ohnehin versperrt.
+func (s *ServerService) HidePendingOutsideScope(scope repositories.AccessScope, name string, err error) error {
+	if !errors.Is(err, ErrAgentServerPending) {
+		return err
+	}
+	existing, findErr := s.servers.FindByName(strings.TrimSpace(name))
+	if findErr != nil {
+		return ErrServerNameTaken
+	}
+	if _, findErr = s.servers.FindByID(scope, existing.ID); findErr != nil {
+		return ErrServerNameTaken
+	}
+	return err
+}
+
+// RenewPendingAgentServer erzeugt für einen Agent-Server dieses Namens, der
+// sich noch nie verbunden hat, ein neues Token (Weg aus ErrAgentServerPending).
+// Der Name gehört einem anderen, einem verbundenen oder einem Server außerhalb
+// des Zugriffsbereichs: ErrServerNameTaken. Gibt es den Namen nicht,
+// liefert die Methode repositories.ErrNotFound, und der Aufrufer legt neu an.
+func (s *ServerService) RenewPendingAgentServer(scope repositories.AccessScope, name, actor, browserHost string) (*domain.Server, string, error) {
+	existing, err := s.servers.FindByName(strings.TrimSpace(name))
+	if err != nil {
+		return nil, "", err
+	}
+	if !neverConnectedAgent(existing) {
+		return nil, "", ErrServerNameTaken
+	}
+	token, err := s.RegenerateAgentToken(scope, existing.ID, actor, browserHost)
+	if errors.Is(err, repositories.ErrNotFound) {
+		return nil, "", ErrServerNameTaken
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	server, err := s.servers.FindByID(scope, existing.ID)
+	return server, token, err
 }
 
 // RegenerateAgentToken ersetzt das Token eines Agent-Servers (z.B. bei

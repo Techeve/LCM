@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.4.1 - 2026-11-30
+
+### 🐛 Bugfixes
+
+- **agent**: Bereits angelegter, nie verbundener Agent-Server führt mit neuem Token weiter zur Anleitung (8635b940)
+- **ui**: Neues Agent-Token zeigt den Anmeldebefehl mit der echten LCM-Adresse statt eines Platzhalters (c6bc9cde)
+
+### 🔧 Sonstiges
+
+- **agent**: Testzertifikate gelten auch an Tagen, an denen die Monatsrechnung in die Zukunft springt (4e7f2b6f)
+
 ## v2.4.0 - 2026-11-26
 
 ### 🚀 Features

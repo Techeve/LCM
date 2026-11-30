@@ -9,6 +9,7 @@ import {
   emptyDsmForm,
   emptyRouterOSForm,
   emptySshForm,
+  enrollCommand,
   hostKeyFile,
   hostProblem,
   joinBody,
@@ -130,6 +131,13 @@ describe('helpers', () => {
     const commands = agentCommands(where, { port: 9333, url: 'https://agent.example.com' }, 'tok');
     expect(commands.enroll).toBe('sudo lcm-agent enroll https://agent.example.com tok');
     expect(commands.manual).toContain('https://lcm.example.com/api/v1/agent/download/amd64');
+  });
+
+  it('builds the enroll command with the address of the agent listener', () => {
+    const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
+    expect(enrollCommand(where, { port: 9333, url: '' }, 'tok')).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 tok');
+    expect(enrollCommand(where, { port: 9333, url: 'https://agent.example.com' }, 'tok')).toBe('sudo lcm-agent enroll https://agent.example.com tok');
+    expect(enrollCommand(where, { port: 0, url: '' }, 'tok')).toBe('sudo lcm-agent enroll https://lcm.example.com tok');
   });
 
   it('installs the package with the manager of each system, after the same repository setup', () => {

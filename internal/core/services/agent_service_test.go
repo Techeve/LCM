@@ -6,6 +6,7 @@ package services_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
@@ -87,10 +88,112 @@ func TestCreateAgentServer(t *testing.T) {
 	if stored.AgentTokenHash == secret || stored.AgentTokenPrefix != secret[:12] {
 		t.Fatal("secret-ablage falsch (klartext oder prefix kaputt)")
 	}
+}
 
-	// Doppelter Name wird abgewiesen.
+// markConnected setzt den Agent des Servers auf „hat sich schon einmal verbunden“.
+func markConnected(t *testing.T, env *testEnv, id uint) {
+	t.Helper()
+	fields := map[string]any{"agent_last_seen_at": time.Now()}
+	if err := repositories.NewServerRepository(env.DB()).UpdateFields(id, fields); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Der Name eines nie verbundenen Agent-Servers ist kein „vergeben“, sondern
+// ein eigener Fehler mit Weg weiter; alles andere bleibt ErrServerNameTaken.
+func TestCreateAgentServerNameTaken(t *testing.T) {
+	env := newTestEnv(t)
+	server, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrAgentServerPending) {
+		t.Fatalf("nie verbunden: erwartete ErrAgentServerPending, got %v", err)
+	}
+
+	markConnected(t, env, server.ID)
 	if _, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
-		t.Fatalf("erwartete ErrServerNameTaken, got %v", err)
+		t.Fatalf("schon verbunden: erwartete ErrServerNameTaken, got %v", err)
+	}
+
+	seedSSHServer(t, env, "ssh01")
+	if _, _, err := env.Servers.CreateAgentServer("ssh01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
+		t.Fatalf("SSH-Server: erwartete ErrServerNameTaken, got %v", err)
+	}
+}
+
+func TestRenewPendingAgentServer(t *testing.T) {
+	env := newTestEnv(t)
+	hub := &fakeHub{online: map[string]bool{}}
+	env.Servers.WithAgentHub(hub)
+	server, oldToken, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renewed, newToken, err := env.Servers.RenewPendingAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example")
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	if renewed.ID != server.ID || newToken == oldToken {
+		t.Fatalf("erwartete denselben Server mit neuem Token, got id %d, Token gleich: %v", renewed.ID, newToken == oldToken)
+	}
+	old, _ := services.ParseAgentToken(oldToken)
+	fresh, _ := services.ParseAgentToken(newToken)
+	stored, err := repositories.NewServerRepository(env.DB()).FindByAgentID(server.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AgentTokenHash == wire.HashSecret(old.Secret) || stored.AgentTokenHash != wire.HashSecret(fresh.Secret) {
+		t.Fatal("alter Hash gilt noch oder neuer Hash fehlt")
+	}
+}
+
+func TestRenewPendingAgentServerRefusals(t *testing.T) {
+	env := newTestEnv(t)
+	connected, _, err := env.Servers.CreateAgentServer("verbunden", "tester", "lcm.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markConnected(t, env, connected.ID)
+	seedSSHServer(t, env, "ssh01")
+	if _, _, err := env.Servers.CreateAgentServer("wartet", "tester", "lcm.example"); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name  string
+		scope repositories.AccessScope
+		want  error
+	}{
+		{"verbunden", repositories.ScopeAll(), services.ErrServerNameTaken},
+		{"ssh01", repositories.ScopeAll(), services.ErrServerNameTaken},
+		{"wartet", repositories.ScopeManager(0), services.ErrServerNameTaken},
+		{"unbekannt", repositories.ScopeAll(), repositories.ErrNotFound},
+	}
+	for _, tt := range tests {
+		if _, _, err := env.Servers.RenewPendingAgentServer(tt.scope, tt.name, "tester", "lcm.example"); !errors.Is(err, tt.want) {
+			t.Errorf("%s: erwartete %v, got %v", tt.name, tt.want, err)
+		}
+	}
+}
+
+// Außerhalb des Zugriffsbereichs verrät das Anlegen nicht, dass der Server wartet.
+func TestHidePendingOutsideScope(t *testing.T) {
+	env := newTestEnv(t)
+	if _, _, err := env.Servers.CreateAgentServer("wartet", "tester", "lcm.example"); err != nil {
+		t.Fatal(err)
+	}
+	pending := services.ErrAgentServerPending
+
+	if err := env.Servers.HidePendingOutsideScope(repositories.ScopeAll(), "wartet", pending); !errors.Is(err, pending) {
+		t.Errorf("sichtbarer Server: erwartete ErrAgentServerPending, got %v", err)
+	}
+	if err := env.Servers.HidePendingOutsideScope(repositories.ScopeManager(0), "wartet", pending); !errors.Is(err, services.ErrServerNameTaken) {
+		t.Errorf("fremder Server: erwartete ErrServerNameTaken, got %v", err)
+	}
+	if err := env.Servers.HidePendingOutsideScope(repositories.ScopeManager(0), "wartet", nil); err != nil {
+		t.Errorf("ohne Fehler: erwartete nil, got %v", err)
 	}
 }
 

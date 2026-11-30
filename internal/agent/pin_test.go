@@ -73,7 +73,9 @@ func (ca testCA) leaf(t *testing.T, key *ecdsa.PrivateKey, marker bool, notAfter
 	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "LCM"},
-		NotBefore: notAfter.AddDate(0, -3, 0), NotAfter: notAfter,
+		// Ein volles Jahr zurück: Monatsrechnung ab „in drei Monaten“ landet
+		// an manchen Tagen (30.11.) in der Zukunft.
+		NotBefore: notAfter.AddDate(-1, 0, 0), NotAfter: notAfter,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	if marker {

@@ -32,6 +32,7 @@ func TestMapServerErrorUsesCodes(t *testing.T) {
 		{repositories.ErrNotFound, "server.not_found", 404},
 		{fmt.Errorf("umschlossen: %w", services.ErrServerBusy), "server.busy", 409},
 		{services.ErrServerNameTaken, "server.name_taken", 409},
+		{services.ErrAgentServerPending, "server.agent_pending", 409},
 		{services.ErrInvalidPackage, "package.invalid_name", 422},
 		{services.ErrTooManyDNSServers, "dns.too_many_servers", 400},
 		{fmt.Errorf("%w: http://x", services.ErrRepoNotSecurable), "server.repo_not_securable", 400},

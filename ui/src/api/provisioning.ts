@@ -127,8 +127,9 @@ export function reconnectServer(id: number, body: ReconnectBody): Promise<Joined
   return api.post<JoinedServer>(`/api/v1/servers/${id}/reconnect`, body);
 }
 
-export function createAgentServer(name: string): Promise<AgentResult> {
-  return api.post<AgentResult>('/api/v1/servers/agent', { name });
+/** Mit `renew` erzeugt LCM für einen gleichnamigen, nie verbundenen Agent-Server ein neues Token, statt „Name vergeben“ zu melden. */
+export function createAgentServer(name: string, renew = false): Promise<AgentResult> {
+  return api.post<AgentResult>('/api/v1/servers/agent', renew ? { name, renew } : { name });
 }
 
 export function createRouterOS(body: RouterOSBody): Promise<RouterOSResult> {

@@ -20,8 +20,10 @@ func (ca testCA) customLeaf(t *testing.T, key *ecdsa.PrivateKey, notAfter time.T
 	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]},
-		DNSNames:  names,
-		NotBefore: notAfter.AddDate(0, -3, 0), NotAfter: notAfter,
+		DNSNames: names,
+		// Ein volles Jahr zurück: Monatsrechnung ab „in drei Monaten“ landet
+		// an manchen Tagen (30.11.) in der Zukunft.
+		NotBefore: notAfter.AddDate(-1, 0, 0), NotAfter: notAfter,
 		ExtKeyUsage: eku,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)

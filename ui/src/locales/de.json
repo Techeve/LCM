@@ -2473,6 +2473,7 @@
     "server": {
       "action_failed": "Die Aktion ist auf dem Zielsystem fehlgeschlagen: {detail}",
       "agent_offline": "Der Agent ist nicht verbunden",
+      "agent_pending": "Es gibt schon einen Agent-Server mit diesem Namen, der sich noch nie verbunden hat",
       "agent_unsupported": "Für Agent-Server nicht verfügbar – sie werden über den lcm-agent verwaltet",
       "busy": "Auf diesem Server läuft schon ein Job – die Aktion ist blockiert",
       "capability_not_failed": "Diese Kategorie ist nicht fehlgeschlagen – es gibt nichts zu wiederholen",
@@ -5496,6 +5497,11 @@
     "agent": {
       "nameHint": "Nur der Anzeigename – Adresse und Zugang regelt der Agent selbst.",
       "create": "Anlegen und Token erzeugen",
+      "pending": {
+        "title": "Diesen Agent-Server gibt es schon",
+        "text": "Ein Agent-Server mit diesem Namen ist angelegt, hat sich aber noch nie verbunden. Du kannst dafür ein neues Token erzeugen und den Agent damit installieren. Das alte Token wird ungültig.",
+        "renew": "Neues Token erzeugen und weiter"
+      },
       "readyTitle": "{name} ist angelegt – jetzt den Agent installieren",
       "once": "Das Token steht nur jetzt hier. LCM speichert nur einen Hash; geht es verloren, erzeugst du beim Server ein neues.",
       "repo": "1. Paketquelle einrichten (einmalig)",
@@ -6789,8 +6795,7 @@
         "once": "Das Token wird nur jetzt angezeigt. LCM speichert nur einen Hash davon.",
         "enroll": "Auf dem Server neu anmelden:",
         "copy": "Token kopieren",
-        "copied": "Token kopiert",
-        "command": "sudo lcm-agent enroll <lcm-adresse> {token}"
+        "copied": "Token kopiert"
       },
       "reboot": {
         "downtime": "bis der Server wieder hochgefahren ist"
