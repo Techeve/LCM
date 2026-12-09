@@ -1,6 +1,17 @@
 # Changelog
 
-## v2.4.1-beta.1 - 2026-11-30
+## v2.4.3-beta.1 - 2026-12-09
+
+### 🐛 Bugfixes
+
+- **agent**: Nach lcm-agent enroll verbindet sich ein schon laufender Agent sofort mit dem neuen Token (413eae42)
+
+### 🔧 Sonstiges
+
+- **deps**: ws 8.23.1 in der Testumgebung (GHSA-37g9-w4hg-h9qr) (cbc0ea94)
+- Entwicklungswerkzeuge aktualisiert
+
+## v2.4.1 - 2026-11-30
 
 ### 🐛 Bugfixes
 

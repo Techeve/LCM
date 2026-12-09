@@ -73,7 +73,7 @@ COPY --from=frontend-builder /src/ui/dist ./ui/dist
 # Sicherheits-Gate: bekannte Go-Schwachstellen brechen den Build ab.
 # Version wie in der CI, von Renovate gepflegt.
 # renovate: datasource=go depName=golang.org/x/vuln
-ARG GOVULNCHECK_VERSION=v1.9.0
+ARG GOVULNCHECK_VERSION=v1.10.0
 RUN go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
 # Cross-Compile statt Emulation: Go baut für die Zielarchitektur selbst.
 ARG TARGETARCH
