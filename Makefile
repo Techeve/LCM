@@ -78,9 +78,9 @@ frontend-build:
 
 # Feste Versionen wie in der CI (.gitlab-ci.yml), von Renovate gepflegt.
 # renovate: datasource=go depName=golang.org/x/vuln
-GOVULNCHECK_VERSION ?= v1.9.0
+GOVULNCHECK_VERSION ?= v1.10.0
 # renovate: datasource=go depName=github.com/goreleaser/nfpm/v2
-NFPM_VERSION ?= v2.48.0
+NFPM_VERSION ?= v2.49.0
 
 go-vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...

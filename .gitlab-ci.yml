@@ -70,9 +70,9 @@ variables:
   # Renovate-MR mit Wartezeit, nicht unbemerkt in den nächsten Lauf. Dieselben
   # Versionen stehen im Makefile und in docker/Dockerfile.
   # renovate: datasource=go depName=golang.org/x/vuln
-  GOVULNCHECK_VERSION: v1.9.0
+  GOVULNCHECK_VERSION: v1.10.0
   # renovate: datasource=go depName=github.com/goreleaser/nfpm/v2
-  NFPM_VERSION: v2.48.0
+  NFPM_VERSION: v2.49.0
   # Agent-Fassungen, gegen die der Hub in compat:agents geprüft wird (Tags,
   # durch Komma getrennt). Der Release-Zug trägt jeden neuen Final-Tag hier ein
   # (Paket E-3). Heißt bewusst nicht LCM_COMPAT_AGENT_TAGS: Diese Variable würde

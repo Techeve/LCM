@@ -222,29 +222,34 @@ func usesOpenRC() bool {
 	return err == nil
 }
 
-// enableService aktiviert den Dienst und startet ihn - mit dem Mittel des
-// jeweiligen Init-Systems.
+// enableService aktiviert den Dienst und startet ihn (neu) - mit dem Mittel
+// des jeweiligen Init-Systems.
 func enableService() error {
-	if usesOpenRC() {
-		for _, c := range [][]string{
-			{"rc-update", "add", serviceName, "default"},
-			{"rc-service", serviceName, "start"},
-		} {
-			if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-				return fmt.Errorf("%v: %v - %s", c, err, string(out))
-			}
-		}
-		return nil
-	}
-	for _, args := range [][]string{
-		{"daemon-reload"},
-		{"enable", "--now", serviceName},
-	} {
-		if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("systemctl %v: %v - %s", args, err, string(out))
+	for _, c := range enableCommands(usesOpenRC()) {
+		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %v - %s", c, err, string(out))
 		}
 	}
 	return nil
+}
+
+// enableCommands sind die Befehle, die den Dienst aktivieren und mit der eben
+// geschriebenen Konfiguration laufen lassen. Neu starten, nicht nur starten:
+// Läuft der Agent schon (neues Token für einen bestehenden Server), ließe
+// „enable --now" bzw. „start" den alten Prozess mit dem alten Token weiterlaufen,
+// und LCM wiese ihn weiter ab. Ein Neustart startet auch einen gestoppten Dienst.
+func enableCommands(openRC bool) [][]string {
+	if openRC {
+		return [][]string{
+			{"rc-update", "add", serviceName, "default"},
+			{"rc-service", serviceName, "restart"},
+		}
+	}
+	return [][]string{
+		{"systemctl", "daemon-reload"},
+		{"systemctl", "enable", serviceName},
+		{"systemctl", "restart", serviceName},
+	}
 }
 
 // disableService stoppt und deaktiviert den Dienst (Fehler sind hier egal -
