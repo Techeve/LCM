@@ -260,14 +260,15 @@ func (s *ProvisioningService) distributeUsers(conn sshx.Conn, server *domain.Ser
 			}
 		}
 		effect := effectFor(u, profiles[u.Username])
-		script := provisionScript(u, password, effect)
+		script, stdin := provisionScript(u, password, effect), ""
 		// Eingeschränkter Modus: die gleiche Wirkung über den validierenden
-		// LCM-Helper (kein Root-Shell-Skript).
+		// LCM-Helper (kein Root-Shell-Skript). Ein Passwort geht dabei über
+		// stdin, nicht über die Kommandozeile.
 		if server.RestrictedSudo {
-			script = helperUserEnsureCmd(u, password, effect) +
-				" && " + helperProfileMemberCmd(u.Username, effect.GroupSlug)
+			script, stdin = helperUserEnsureCmd(u, password, effect)
+			script += " && " + helperProfileMemberCmd(u.Username, effect.GroupSlug)
 		}
-		out, code, runErr := conn.Run(privRun(server, script))
+		out, code, runErr := conn.RunStdin(privRunStdin(server, script, stdin), stdin)
 		if runErr != nil {
 			return log.String(), fmt.Errorf("linux-user %s provisionieren: %w", u.Username, runErr)
 		}

@@ -62,7 +62,7 @@ func TestHelperSFTPKontenOhneShell(t *testing.T) {
 		t.Errorf("aufräumen ohne sftp-profil: %s", got)
 	}
 	effect := effectFor(&domain.LinuxUser{Username: "anna"}, sftpProfile())
-	if got := helperUserEnsureCmd(&domain.LinuxUser{Username: "anna", Shell: "/bin/bash"}, "", effect); !strings.Contains(got, "user-ensure 'anna' 'nologin'") {
+	if got, _ := helperUserEnsureCmd(&domain.LinuxUser{Username: "anna", Shell: "/bin/bash"}, "", effect); !strings.Contains(got, "user-ensure 'anna' 'nologin'") {
 		t.Errorf("sftp-konto behält die shell: %s", got)
 	}
 }

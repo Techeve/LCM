@@ -62,6 +62,9 @@ func Seed(db *gorm.DB, cfg *config.Config) error {
 	if err := ensureAppEntries(db); err != nil {
 		return err
 	}
+	if err := ensureAppActions(db); err != nil {
+		return err
+	}
 
 	count, err := userRepo.Count()
 	if err != nil {
@@ -574,4 +577,77 @@ func ensureAppEntries(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// ensureAppActions legt die mitgelieferten Eigenen Aktionen eines Katalog-
+// eintrags an und verknüpft sie - EINMAL je Eintrag.
+//
+// Die Verweise am Eintrag sind Entscheidungen des Betreibers (siehe
+// ensureAppEntries). Läse dieser Schritt bei jedem Start „Feld leer, also
+// belegen“, stellte er eine bewusst entfernte Verknüpfung wieder her. Deshalb
+// hält der Eintrag fest, dass er schon einmal bedient wurde (ActionsSeeded);
+// danach fasst das Seeding weder die Aktionen noch die Verweise an - auch
+// nicht, wenn jemand eine mitgelieferte Aktion gelöscht hat.
+//
+// Beim ersten Mal gilt:
+//   - Eine Aktion gleichen Namens, die schon da ist, gehört dem Betreiber. Sie
+//     bleibt unverändert und wird nicht verknüpft - ihr Inhalt ist unbekannt.
+//   - Verknüpft wird nur, wenn BEIDE Verweise leer sind. Hat der Betreiber
+//     schon eine Sicherung oder ein Update eingetragen, bleibt alles wie es ist.
+//   - Selbst angelegte Einträge unter einem mitgelieferten Slug bleiben außen
+//     vor, wie bei ensureAppEntries.
+func ensureAppActions(db *gorm.DB) error {
+	for _, set := range builtinAppActions() {
+		var entry domain.AppCatalogEntry
+		err := db.Where("slug = ?", set.slug).First(&entry).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.Builtin || entry.ActionsSeeded {
+			continue
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error { return seedAppActionSet(tx, &entry, set) }); err != nil {
+			return fmt.Errorf("aktionen zu anwendung %s: %w", set.slug, err)
+		}
+	}
+	return nil
+}
+
+// seedAppActionSet legt die fehlenden Aktionen an, verknüpft sie bei leeren
+// Verweisen und setzt den Vermerk - alles in einer Transaktion, damit ein
+// Abbruch dazwischen keinen halben Stand hinterlässt.
+func seedAppActionSet(tx *gorm.DB, entry *domain.AppCatalogEntry, set appActionSet) error {
+	backup, err := createActionIfMissing(tx, set.backup)
+	if err != nil {
+		return err
+	}
+	update, err := createActionIfMissing(tx, set.update)
+	if err != nil {
+		return err
+	}
+	fields := map[string]any{"actions_seeded": true}
+	if entry.BackupActionID == nil && entry.UpdateActionID == nil {
+		fields["backup_action_id"], fields["update_action_id"] = backup, update
+	}
+	return tx.Model(&domain.AppCatalogEntry{ID: entry.ID}).Updates(fields).Error
+}
+
+// createActionIfMissing legt die Aktion an, wenn es unter ihrem Namen noch keine
+// gibt, und liefert dann ihre ID. Gibt es sie schon, kommt nil zurück: Die
+// Aktion gehört jemand anderem und wird nicht angefasst.
+func createActionIfMissing(tx *gorm.DB, action domain.CustomAction) (*uint, error) {
+	var n int64
+	if err := tx.Model(&domain.CustomAction{}).Where("name = ?", action.Name).Count(&n).Error; err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		return nil, nil
+	}
+	if err := tx.Create(&action).Error; err != nil {
+		return nil, err
+	}
+	return &action.ID, nil
 }

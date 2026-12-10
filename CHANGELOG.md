@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.5.0-beta.1 - 2026-12-10
+
+### 🚀 Features
+
+- **apps**: AdGuard Home aus LCM aktualisieren, mit Sicherung vorab (c7852a87)
+
+### 🐛 Bugfixes
+
+- **apps**: AdGuard-Sicherung ist nur für root lesbar und enthält keine Anmeldesitzungen (876ddd04)
+- **apps**: Nach einem Update aus LCM steht sofort die neue Version am Server (7ffe01c4)
+- **profile**: „AdGuard Home verwalten“ gibt kein Schreibrecht mehr auf das Programm (871750e3)
+- **provisioning**: Passwörter neuer Benutzer landen nicht mehr in der Befehlshistorie (fb9d84d4)
+
+### 🔧 Sonstiges
+
+- **apps**: Tests rechnen mit den mitgelieferten AdGuard-Aktionen (1924dd40)
+- **release**: Hinweise zur Reihe 2.5 (773a52b8)
+
 ## v2.4.3 - 2026-12-09
 
 ### 🐛 Bugfixes

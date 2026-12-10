@@ -44,6 +44,7 @@ var appErrors = []sentinelCode{
 	{domain.ErrAppPattern, errAppPattern},
 	{domain.ErrAppSource, errAppSource},
 	{services.ErrAppActionMissing, errAppActionMissing},
+	{services.ErrRestrictedSudo, errRestrictedSudo},
 }
 
 // customActionErrors ordnet die Fehler der Custom-Aktionen zu.

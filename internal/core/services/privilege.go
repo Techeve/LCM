@@ -333,6 +333,17 @@ func privRun(server *domain.Server, cmd string) string {
 	return wrapSudo(server.ServiceUser, server.RestrictedSudo, cmd)
 }
 
+// privRunStdin ist privRun für ein Kommando, das stdin lesen soll (ein Passwort
+// für den Helper). Im eingeschränkten Modus läuft es ohne den Ausgabe-Wrapper:
+// der schließt stdin des Kommandos (detachBackgroundFDs). Die Helper-Aktionen
+// mit stdin starten keine Dienste, die den SSH-Kanal offen halten könnten.
+func privRunStdin(server *domain.Server, cmd, stdin string) string {
+	if stdin == "" || !server.RestrictedSudo {
+		return privRun(server, cmd)
+	}
+	return restrictedPathPrelude(server.ServiceUser) + " sh -c " + shellQuote(cmd)
+}
+
 // restrictedSkipNote begründet im Job, warum ein Regeltyp im eingeschränkten
 // Modus nicht lief. Beim Skript steht der Grund ausdrücklich da: Es läuft als
 // root, und eine Root-Shell gibt der eingeschränkte Modus nicht her.

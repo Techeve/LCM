@@ -130,6 +130,11 @@ type AppCatalogEntry struct {
 	// daneben einen zweiten, ungeschützten Ausführungsweg aufzumachen.
 	BackupActionID *uint `json:"backup_action_id"`
 	UpdateActionID *uint `json:"update_action_id"`
+	// ActionsSeeded: die mitgelieferten Aktionen dieses Eintrags wurden
+	// einmal angelegt und verknüpft (siehe ensureAppActions). Der Vermerk
+	// unterscheidet „noch nie vorbelegt“ von „vom Betreiber bewusst geleert“.
+	// Bewusst ohne gorm-Default: bei bool-Feldern überschriebe er ein false.
+	ActionsSeeded bool `json:"-"`
 }
 
 // AppMarker ist ein einzelnes Erkennungsmerkmal.

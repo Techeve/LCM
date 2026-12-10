@@ -513,6 +513,10 @@ nologin_shell() {
 }
 
 # user-ensure <name> <shell|nologin> <keys_b64> <sudo|nosudo> [fullname_b64|-] [password_b64|-]
+# user-ensure-stdin <name> <shell|nologin> <keys_b64> <sudo|nosudo> <fullname_b64|->
+# Das Passwort steht NICHT in der Kommandozeile (ps, SSH-Protokoll, sudo-Log):
+# user-ensure-stdin liest es als base64 in der ersten Zeile von stdin. Das
+# Passwort-Argument von user-ensure bleibt nur fuer aeltere LCM-Versionen.
 # Idempotent: Benutzer anlegen/aktualisieren, LCM-Key-Block in die
 # authorized_keys schreiben, sudo-Grant setzen/entfernen. "nologin" steht fuer
 # den Kontotyp "nur Dateizugriff" (siehe profile-sftp); der Pfad weicht je
@@ -1301,6 +1305,11 @@ case "$cmd" in
     ssh-harden)  [ $# -eq 1 ] || die "ssh-harden on|off"; ssh_harden "$@" ;;
     ssh-options) [ $# -eq 2 ] || die "ssh-options <ports-csv|-> <root:yes|no>"; ssh_options "$@" ;;
     user-ensure) [ $# -ge 4 ] && [ $# -le 6 ] || die "user-ensure <name> <shell> <keys_b64> <sudo|nosudo> [fullname_b64|-] [password_b64|-]"; user_ensure "$@" ;;
+    user-ensure-stdin) [ $# -eq 5 ] || die "user-ensure-stdin <name> <shell> <keys_b64> <sudo|nosudo> <fullname_b64|-> (passwort_b64 auf stdin)"
+        pw_b64=""
+        IFS= read -r pw_b64 || [ -n "$pw_b64" ] || die "kein passwort auf stdin"
+        [ -n "$pw_b64" ] || die "leeres passwort auf stdin"
+        user_ensure "$@" "$pw_b64" ;;
     profile-apply)  [ $# -eq 2 ] || die "profile-apply <slug> <sudoers_b64>"; profile_apply "$@" ;;
     profile-member) [ $# -eq 2 ] || die "profile-member <name> <slug|->"; profile_member "$@" ;;
     profile-prune)  [ $# -le 1 ] || die "profile-prune [slugs-csv|-]"; profile_prune "${1:--}" ;;

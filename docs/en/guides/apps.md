@@ -84,6 +84,29 @@ If a backup is configured it runs before the update. **If it fails, the update
 does not run** - a failed backup is the moment you can least afford an update.
 :::
 
+### Shipped for AdGuard Home
+
+For AdGuard Home LCM ships backup and update ready-made: the custom actions
+**AdGuard Home sichern** (back up) and **AdGuard Home aktualisieren** (update).
+
+- *Back up* packs `AdGuardHome.yaml` and the `data` directory into
+  `/opt/AdGuardHome/lcm-backup.tgz`. The query logs (`querylog.json` and the
+  rotated `querylog.json.1`) are left out because they grow very large on busy
+  resolvers, and so are the statistics (`stats.db`), which AdGuard Home writes
+  continuously, and the web interface's login sessions (`sessions.db`). Only
+  root can read the file, because `AdGuardHome.yaml` holds the password hash
+  and possibly the TLS key. There is exactly one backup; the next one
+  overwrites it.
+- *Update* calls AdGuard Home's own updater
+  (`/opt/AdGuardHome/AdGuardHome --update`), which replaces the binary and
+  restarts the service.
+
+On the first start after updating LCM both actions are created and entered on
+the catalog entry - **once**, and only if no backup and no update is set there
+yet. After that the actions and references belong to the operator: if you
+remove the link or change or delete the actions, they do not come back. An
+action that already exists under the same name is left untouched and not linked.
+
 ## Bilingual entries
 
 Name and description exist per entry once in German and once in English - the
@@ -109,5 +132,8 @@ create your own entry.
   markers anyway; a version command that needs root stays unanswered. Routing
   it through the LCM helper would mean letting arbitrary commands past its
   whitelist - precisely what restricted mode prevents.
+- **Backup and update in restricted mode**: custom actions need a root shell,
+  which the management user does not have there. On such servers LCM rejects
+  the *Back up* and *Update* buttons - including the shipped AdGuard actions.
 - **One application, several installations**: currently the first hit per entry
   and server is recorded.

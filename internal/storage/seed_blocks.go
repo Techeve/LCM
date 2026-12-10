@@ -376,12 +376,14 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "adguard-verwalten", Name: "AdGuard Home verwalten",
-			NameEN: "Manage AdGuard Home", DescriptionEN: "Everything from \"Operate AdGuard Home\" plus editing AdGuardHome.yaml and write access to the installation directory - that is where configuration, filter lists and statistics live.",
+			NameEN: "Manage AdGuard Home", DescriptionEN: "Everything from \"Operate AdGuard Home\" plus editing AdGuardHome.yaml and write access to the data directory - that is where filter lists, statistics and the query log live. DELIBERATELY WITHOUT write access to the installation directory: the program file lives there, and whoever may replace it and restart the service runs their own code as root.",
 			Description: "Alles aus „AdGuard Home betreiben“ plus Bearbeiten der AdGuardHome.yaml und " +
-				"Schreibrecht auf das Installationsverzeichnis - dort liegen Konfiguration, Filterlisten und Statistik.",
+				"Schreibrecht auf das Datenverzeichnis - dort liegen Filterlisten, Statistik und Abfrageprotokoll. " +
+				"BEWUSST OHNE Schreibrecht auf das Installationsverzeichnis: Dort liegt das Programm, und wer es " +
+				"ersetzen und den Dienst neu starten darf, führt eigenen Code als root aus.",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant(allFamilies, "AdGuardHome", "/opt/AdGuardHome/AdGuardHome.yaml",
-					"readwrite /opt/AdGuardHome"),
+					"readwrite /opt/AdGuardHome/data"),
 			},
 		},
 		{

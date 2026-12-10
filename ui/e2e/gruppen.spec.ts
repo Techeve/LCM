@@ -258,7 +258,8 @@ test.describe('Servergruppen: Regeln', () => {
     const typ = regel.getByRole('combobox', { name: 'Typ' });
     await expect(typ.locator('option', { hasText: 'Eigene Aktion' })).toHaveCount(1);
     await typ.selectOption({ label: 'Eigene Aktion' });
-    await expect(regel.getByText(/Eigene Aktion/).first()).toBeVisible();
+    // Mitgeliefert: die AdGuard-Aktionen stehen zur Wahl.
+    await expect(regel.getByRole('combobox', { name: 'Eigene Aktion' }).locator('option', { hasText: 'AdGuard Home aktualisieren' })).toHaveCount(1);
     await typ.selectOption({ label: 'APT-Cache anbinden' });
     await expect(regel.getByText(/zentralen APT-Cache/)).toBeVisible();
     await bricheAb(page, regel);

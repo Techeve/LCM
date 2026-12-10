@@ -59,8 +59,9 @@ func TestAnwendungenWerdenErkanntUndBewertet(t *testing.T) {
 	if !fund.UpdateAvailable {
 		t.Errorf("0.107.50 gegen 0.107.52 müsste ein Update ergeben: %+v", fund)
 	}
-	if fund.CanUpdate {
-		t.Error("ohne hinterlegte Aktion darf kein Update angeboten werden")
+	// AdGuard Home bringt seine Update-Aktion mit (Seed): das Update wird angeboten.
+	if !fund.CanUpdate {
+		t.Error("mit der mitgelieferten Update-Aktion muss das Update angeboten werden")
 	}
 	if len(view.Unknown) != 1 || view.Unknown[0].Unit != "foobar.service" {
 		t.Errorf("generischer Fund fehlt: %+v", view.Unknown)
@@ -174,5 +175,60 @@ func TestSicherungLaeuftVorDemUpdateUndStopptEs(t *testing.T) {
 		if strings.Contains(cmd, "eigenbau-update") {
 			t.Fatal("das Update lief trotz gescheiterter Sicherung")
 		}
+	}
+}
+
+// TestNachDemUpdateStehtDieNeueVersion: Ohne erneuten Scan zeigte die
+// Serverseite nach einem erfolgreichen Update bis zum nächsten Bestandslauf
+// die alte Version - als wäre das Update nicht gelaufen.
+func TestNachDemUpdateStehtDieNeueVersion(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "dns01")
+	repo := repositories.NewAppRepository(env.DB())
+	if err := repo.ReplaceDetected(id, []domain.DetectedApp{{
+		Slug: "adguard-home", Name: "AdGuard Home", Path: "/opt/AdGuardHome/AdGuardHome", Marker: "path", Version: "0.107.50",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Der Scan nach dem Update meldet die neue Version.
+	env.Dialer.Responses["/opt/AdGuardHome/AdGuardHome"] = sshx.FakeResponse{
+		Output: "APP\tadguard-home\tpath\t/opt/AdGuardHome/AdGuardHome\tQWRHdWFyZCBIb21lLCB2ZXJzaW9uIHYxLjAuMgo=\n",
+	}
+	server, err := env.Servers.Get(repositories.ScopeAll(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := env.Executor.RunAppAction(server, "adguard-home", services.AppActionUpdate, false, "admin")
+	if err != nil {
+		t.Fatalf("Aktion nicht gestartet: %v", err)
+	}
+	waitFor(t, func() bool {
+		j, err := env.Jobs.Status(job.ID)
+		return err == nil && j.Status != "running"
+	})
+	apps, err := repo.DetectedFor(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Version != "1.0.2" {
+		t.Errorf("nach dem Update erwartet Version 1.0.2, war %+v", apps)
+	}
+}
+
+// TestAppAktionImEingeschraenktenModusWirdAbgelehnt: Eigene Aktionen brauchen
+// eine Root-Shell. Statt mit einer Sicherung als Service-User loszulaufen und
+// am Update zu scheitern, kommt gleich die klare Absage.
+func TestAppAktionImEingeschraenktenModusWirdAbgelehnt(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	if err := env.DB().Model(&domain.Server{}).Where("id = ?", id).Update("restricted_sudo", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	server, err := env.Servers.Get(repositories.ScopeAll(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Executor.RunAppAction(server, "adguard-home", services.AppActionUpdate, true, "admin"); !errors.Is(err, services.ErrRestrictedSudo) {
+		t.Errorf("erwartet ErrRestrictedSudo, war %v", err)
 	}
 }
