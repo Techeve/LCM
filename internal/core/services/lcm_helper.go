@@ -197,7 +197,12 @@ func helperB64(s string) string {
 // helperUserEnsureCmd baut den Restricted-Ersatz für provisionScript: gleiche
 // Wirkung (Account, LCM-Key-Block, sudo-Grant, optional Name/Passwort), aber
 // über den validierenden Helper statt einer Root-Shell.
-func helperUserEnsureCmd(u *domain.LinuxUser, password string, effect profileEffect) string {
+//
+// Ein Passwort geht NIE als Argument an den Helper: Argumente stehen im
+// SSH-Protokoll, in `ps` auf dem Server und im sudo-Log, und base64 ist keine
+// Verschlüsselung. Es kommt als zweiter Rückgabewert und wird über stdin
+// eingespeist (Conn.RunStdin), das der Mitschnitt nicht aufzeichnet.
+func helperUserEnsureCmd(u *domain.LinuxUser, password string, effect profileEffect) (cmd, stdin string) {
 	shell := u.Shell
 	if shell == "" {
 		shell = "/bin/bash"
@@ -223,11 +228,13 @@ func helperUserEnsureCmd(u *domain.LinuxUser, password string, effect profileEff
 	if u.FullName != "" {
 		fullname = helperB64(u.FullName)
 	}
-	pw := "-"
-	if password != "" {
-		pw = helperB64(password)
+	args := []string{u.Username, shell, helperB64(block.String()), sudoFlag, fullname}
+	if password == "" {
+		return helperCmd("user-ensure", append(args, "-")...), ""
 	}
-	return helperCmd("user-ensure", u.Username, shell, helperB64(block.String()), sudoFlag, fullname, pw)
+	// Ein Helper ohne user-ensure-stdin lehnt das Kommando ab; der Vorlauf
+	// nennt dann den Grund statt „unbekanntes Kommando".
+	return helperCurrentStep(true) + "\n" + helperCmd("user-ensure-stdin", args...), helperB64(password) + "\n"
 }
 
 // sshOptionsApplyCmd liefert das Kommando, das das per-Server-SSH-Drop-in auf

@@ -13,6 +13,9 @@ import (
 
 func TestCustomActionCRUDAndValidation(t *testing.T) {
 	env := newTestEnv(t)
+	// Frisch angelegt bringt LCM schon die Aktionen der mitgelieferten
+	// Anwendungen mit (AdGuard Home: sichern, aktualisieren).
+	mitgeliefert, _ := env.CustomActions.List()
 
 	// Name Pflicht.
 	if _, err := env.CustomActions.Create("", "", "echo hi", "admin"); !errors.Is(err, services.ErrCustomActionNameRequired) {
@@ -33,8 +36,8 @@ func TestCustomActionCRUDAndValidation(t *testing.T) {
 
 	// Liste + Update.
 	list, _ := env.CustomActions.List()
-	if len(list) != 1 {
-		t.Fatalf("erwartet 1 aktion, bekam %d", len(list))
+	if len(list) != len(mitgeliefert)+1 {
+		t.Fatalf("erwartet %d aktionen, bekam %d", len(mitgeliefert)+1, len(list))
 	}
 	if _, err := env.CustomActions.Update(act.ID, "Neustart-Check", "neu", "uptime", "admin"); err != nil {
 		t.Fatalf("update: %v", err)

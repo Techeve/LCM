@@ -7,6 +7,7 @@ import (
 
 	"LCM/internal/core/domain"
 	"LCM/internal/infrastructure/sshx"
+	"LCM/internal/storage/repositories"
 )
 
 // Erkennung der Anwendungen, die nicht aus der Paketverwaltung stammen.
@@ -197,10 +198,16 @@ func decodeVersion(b64 string) string {
 // den LCM-Helper stünde offen, hieße aber, beliebige Kommandos durch die
 // Whitelist zu lassen - genau das, was der eingeschränkte Modus verhindert.
 func (s *ServerService) rescanApps(conn sshx.Conn, server *domain.Server) {
-	if s.apps == nil {
+	rescanAppsInto(s.apps, conn, server)
+}
+
+// rescanAppsInto ist rescanApps ohne ServerService - für die Anwendungs-
+// Aktionen, die nach einem Update die neue Version zeigen sollen.
+func rescanAppsInto(apps *repositories.AppRepository, conn sshx.Conn, server *domain.Server) {
+	if apps == nil {
 		return
 	}
-	entries, err := s.apps.FindEnabled()
+	entries, err := apps.FindEnabled()
 	if err != nil || len(entries) == 0 {
 		return
 	}
@@ -215,7 +222,7 @@ func (s *ServerService) rescanApps(conn sshx.Conn, server *domain.Server) {
 	}
 	// Der Exit-Code zählt hier bewusst nicht: Das Skript endet mit dem Status
 	// des letzten Merkmals, und ein nicht gefundener Pfad ist kein Fehler.
-	apps, unknown := parseAppScan(out, entries)
-	_ = s.apps.ReplaceDetected(server.ID, apps)
-	_ = s.apps.ReplaceUnknown(server.ID, unknown)
+	detected, unknown := parseAppScan(out, entries)
+	_ = apps.ReplaceDetected(server.ID, detected)
+	_ = apps.ReplaceUnknown(server.ID, unknown)
 }

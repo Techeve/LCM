@@ -89,6 +89,30 @@ läuft das Update nicht** - eine fehlgeschlagene Sicherung ist der Moment, in
 dem man ein Update am wenigsten gebrauchen kann.
 :::
 
+### Mitgeliefert für AdGuard Home
+
+Für AdGuard Home bringt LCM Sicherung und Update fertig mit: die Eigenen
+Aktionen **AdGuard Home sichern** und **AdGuard Home aktualisieren**.
+
+- *Sichern* packt `AdGuardHome.yaml` und das Verzeichnis `data` nach
+  `/opt/AdGuardHome/lcm-backup.tgz`. Die Abfrage-Protokolle (`querylog.json`
+  und die rotierte `querylog.json.1`) bleiben draußen, weil sie auf stark
+  genutzten Resolvern sehr groß werden, ebenso die Statistik (`stats.db`), die
+  AdGuard Home laufend schreibt, und die Anmeldesitzungen der Weboberfläche
+  (`sessions.db`). Die Datei ist nur für root lesbar, denn in
+  `AdGuardHome.yaml` stehen der Passwort-Hash und unter Umständen der
+  TLS-Schlüssel. Es gibt genau eine Sicherung; die nächste überschreibt sie.
+- *Aktualisieren* ruft den Updater von AdGuard Home selbst auf
+  (`/opt/AdGuardHome/AdGuardHome --update`), der die Datei ersetzt und den
+  Dienst neu startet.
+
+Beim ersten Start nach dem Update von LCM werden beide Aktionen angelegt und
+am Katalogeintrag eingetragen - **einmal**, und nur, wenn dort noch keine
+Sicherung und kein Update hinterlegt ist. Danach gehören Aktionen und Verweise
+dem Betreiber: Wer die Verknüpfung entfernt oder die Aktionen ändert oder
+löscht, bekommt sie nicht zurück. Eine Aktion, die schon unter demselben
+Namen existiert, bleibt unangetastet und wird nicht verknüpft.
+
 ## Zweisprachige Einträge
 
 Name und Beschreibung stehen je Eintrag einmal deutsch und einmal englisch -
@@ -115,5 +139,9 @@ Wer dauerhaft andere Erkennungsregeln braucht, legt einen eigenen Eintrag an.
   bleibt ohne Antwort. Der Weg über den LCM-Helper stünde offen, hieße aber,
   beliebige Kommandos durch dessen Whitelist zu lassen - genau das, was der
   eingeschränkte Modus verhindert.
+- **Sicherung und Update im eingeschränkten Modus**: Eigene Aktionen brauchen
+  eine Root-Shell, die der Management-Benutzer dort nicht hat. Auf solchen
+  Servern lehnt LCM die Schaltflächen *Sichern* und *Aktualisieren* ab - auch
+  für die mitgelieferten AdGuard-Aktionen.
 - **Eine Anwendung, mehrere Installationen**: Erkannt wird derzeit der erste
   Treffer je Eintrag und Server.

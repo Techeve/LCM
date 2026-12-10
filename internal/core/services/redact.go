@@ -1,6 +1,10 @@
 package services
 
-import "regexp"
+import (
+	"regexp"
+
+	"LCM/internal/core/domain"
+)
 
 // redactPlaceholder ersetzt erkannte Geheimnisse in Protokollen.
 const redactPlaceholder = "«redacted»"
@@ -56,6 +60,9 @@ func redactSecrets(s string) string {
 	s = reShellVarSecret.ReplaceAllString(s, "${1}="+redactPlaceholder)
 	s = reHelperChannelSecret.ReplaceAllString(s, "${1}"+redactPlaceholder+"${2}")
 	s = reHelperCrowdSecSecret.ReplaceAllString(s, "${1}"+redactPlaceholder+"${2}"+redactPlaceholder+"${3}")
+	// Zweite Verteidigungslinie: LCM übergibt das Passwort eines neuen Benutzers
+	// über stdin (helperUserEnsureCmd), frühere Versionen als Argument.
+	s = domain.RedactHelperUserPassword(s)
 	s = reKeyValueSecret.ReplaceAllString(s, "${1}${2}"+redactPlaceholder)
 	s = reURLBasicAuth.ReplaceAllString(s, "${1}"+redactPlaceholder+"${3}")
 	return s

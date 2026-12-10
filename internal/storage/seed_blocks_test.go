@@ -183,6 +183,23 @@ func TestContainerBausteineBleibenEng(t *testing.T) {
 	}
 }
 
+// TestAdGuardProgrammBleibtUnbeschreibbar: AdGuard Home läuft als root, und
+// sein Programm liegt im Installationsverzeichnis. Wer dort schreiben und den
+// Dienst neu starten darf, ersetzt das Programm und ist root. Schreibrecht
+// gibt es deshalb nur auf das Datenverzeichnis.
+func TestAdGuardProgrammBleibtUnbeschreibbar(t *testing.T) {
+	for _, slug := range []string{"adguard-betreiben", "adguard-verwalten"} {
+		for _, v := range findBuiltinBlock(t, slug).Variants {
+			for _, line := range domain.BlockLines(v.PathRules) {
+				mode, path, _ := strings.Cut(line, " ")
+				if mode == domain.PathModeReadWrite && !strings.HasPrefix(path, "/opt/AdGuardHome/data") {
+					t.Errorf("%s gibt Schreibrecht außerhalb des Datenverzeichnisses: %q", slug, line)
+				}
+			}
+		}
+	}
+}
+
 // findBuiltinBlock holt einen Baustein aus dem Katalog.
 func findBuiltinBlock(t *testing.T, slug string) domain.ProfileBlock {
 	t.Helper()

@@ -122,7 +122,8 @@ test.describe('Einstellungen: Allowlists, Aktionen, Anwendungen, Schlüssel', ()
 
   test('eigene Aktionen: Anlegen verlangt Name und Kommando', async ({ page }) => {
     await page.goto('/settings/custom-actions');
-    await expect(page.getByRole('heading', { level: 3, name: 'Noch keine eigene Aktion' })).toBeVisible();
+    // Mitgeliefert: Sicherung und Update für AdGuard Home - die Liste ist nie leer.
+    await expect(page.getByText('AdGuard Home aktualisieren')).toBeVisible();
     await page.getByRole('button', { name: 'Aktion anlegen' }).first().click();
     const neu = fenster(page, 'Neue Aktion');
     await neu.getByRole('button', { name: /Anlegen|Speichern/ }).last().click();

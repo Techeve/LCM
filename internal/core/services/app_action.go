@@ -105,6 +105,12 @@ func (e *Executor) RunAppAction(server *domain.Server, slug, kind string, withBa
 	if e.apps == nil {
 		return nil, errors.New("anwendungskatalog nicht verdrahtet")
 	}
+	// Eigene Aktionen brauchen eine Root-Shell, die der eingeschränkte Modus
+	// nicht hat (restrictedAllowsRule). Ohne diese Prüfung liefe die Sicherung
+	// als Service-User los und das Update scheiterte erst am Zielsystem.
+	if server.RestrictedSudo && !restrictedAllowsRule(domain.RuleTypeCustom) {
+		return nil, ErrRestrictedSudo
+	}
 	plan, err := e.apps.planAppAction(server.ID, slug, kind)
 	if err != nil {
 		return nil, err
@@ -159,6 +165,11 @@ func (e *Executor) runAppActionJob(job *domain.Job, server *domain.Server, plan 
 			log.WriteString("\nAbgebrochen - die folgenden Schritte laufen nicht mehr.\n")
 			break
 		}
+	}
+	// Nach einem Update zeigt die Serverseite sonst bis zum nächsten Scan die
+	// alte Version.
+	if runErr == nil {
+		rescanAppsInto(e.apps.apps, conn, server)
 	}
 	e.finishWithHealth(job, server, log.String(), runErr)
 }
