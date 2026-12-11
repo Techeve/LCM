@@ -57,6 +57,7 @@ func notify(state string) {
 // Anfragen annimmt. Erforderlich für `Type=notify` in der Unit-Datei: Erst
 // danach gilt der Dienst als aktiv, und erst danach läuft der Watchdog an.
 func NotifyReady(status string) {
+	endStartup()
 	notify("READY=1\nSTATUS=" + status)
 }
 

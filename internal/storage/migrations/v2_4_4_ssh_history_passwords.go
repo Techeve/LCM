@@ -1,6 +1,8 @@
 package migrations
 
 import (
+	"log/slog"
+
 	"gorm.io/gorm"
 
 	"LCM/internal/core/domain"
@@ -31,26 +33,44 @@ func init() {
 
 const historyBatchSize = 500
 
+// Auf großen Datenbanken dauert der Lauf Minuten. Ein Fortschritt im
+// Protokoll zeigt, dass LCM arbeitet und nicht hängt.
+const historyProgressEvery = 20 * historyBatchSize
+
 func redactHelperPasswordsInHistory(tx *gorm.DB) error {
 	var batch []domain.SSHCommand
+	checked, redacted := 0, 0
 	// Nur id und Kommando: Die Ausgabe ist groß und hier ohne Nutzen.
-	return tx.Select("id", "command").
+	err := tx.Select("id", "command").
 		FindInBatches(&batch, historyBatchSize, func(tx *gorm.DB, _ int) error {
 			for i := range batch {
-				if err := redactHistoryCommand(tx, &batch[i]); err != nil {
+				changed, err := redactHistoryCommand(tx, &batch[i])
+				if err != nil {
 					return err
 				}
+				if changed {
+					redacted++
+				}
+			}
+			checked += len(batch)
+			if checked%historyProgressEvery == 0 {
+				slog.Info("ssh history redaction running", "checked", checked, "redacted", redacted)
 			}
 			return nil
 		}).Error
+	if err != nil {
+		return err
+	}
+	slog.Info("ssh history redaction finished", "checked", checked, "redacted", redacted)
+	return nil
 }
 
-func redactHistoryCommand(tx *gorm.DB, c *domain.SSHCommand) error {
+func redactHistoryCommand(tx *gorm.DB, c *domain.SSHCommand) (bool, error) {
 	redacted := domain.RedactHelperUserPassword(c.Command)
 	if redacted == c.Command {
-		return nil
+		return false, nil
 	}
 	c.Command = redacted
 	// Über die Struktur schreiben: Nur so läuft der Serializer (Verschlüsselung).
-	return tx.Model(c).Select("command").Updates(c).Error
+	return true, tx.Model(c).Select("command").Updates(c).Error
 }

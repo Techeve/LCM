@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.5.1 - 2026-12-11
+
+### 🐛 Bugfixes
+
+- **update**: LCM startet nach dem Update auch mit großer Datenbank, statt beim Schwärzen der Historie abgebrochen zu werden (cda1fcf0)
+- Abhängigkeiten mit Sicherheitskorrekturen aktualisiert
+
+### 🔧 Sonstiges
+
+- Entwicklungswerkzeuge aktualisiert
+
 ## v2.5.0 - 2026-12-10
 
 ### 🚀 Features
