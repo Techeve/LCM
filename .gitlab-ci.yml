@@ -65,7 +65,7 @@ variables:
   # @playwright/test in ui/package.json passen -- laufen sie
   # auseinander, laedt Playwright die Browser doch wieder selbst nach und der
   # Vorteil ist weg. Renovate haelt beides zusammen (matchDepNames).
-  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.64.1-noble
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.2-noble
   # Go-Werkzeuge mit fester Version statt @latest: Ein neuer Stand kommt als
   # Renovate-MR mit Wartezeit, nicht unbemerkt in den nächsten Lauf. Dieselben
   # Versionen stehen im Makefile und in docker/Dockerfile.

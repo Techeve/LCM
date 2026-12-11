@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.2",
     "happy-dom": "21.0.4",
     "typescript": "7.0.2",
     "vite": "8.4.1",

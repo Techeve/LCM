@@ -315,6 +315,9 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// Betreiber, ob die Umstellung auf ein systemd-Credential greift - und ob
 	// nach einem Restore oder einer Rotation wieder eine Klartext-Datei liegt.
 	slog.Info("master key", "source", keySource)
+	// Datenbankprüfung und Update-Migrationen können auf großen Datenbanken
+	// länger dauern als TimeoutStartSec; bis READY=1 bittet LCM um mehr Zeit.
+	health.ExtendStartup()
 	if crypto.CredentialStale(keySource) {
 		slog.Warn("security", "event", "masterkey.file-overrides-credential",
 			"detail", "lcm.key lies next to the database although a systemd credential exists - "+
