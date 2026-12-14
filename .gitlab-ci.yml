@@ -193,7 +193,7 @@ workflow:
 #                (auch merge/beta-*-nach-develop von merge:up)
 check:mr-source:
   stage: check
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "community" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "beta" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "enterprise")
   script:
@@ -240,7 +240,7 @@ check:mr-source:
 # in einem eigenen hotfix/auto-*-MR, und der unterliegt dieser Prüfung.
 check:release-version:
   stage: check
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && (($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "beta" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "develop") || ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "community" && ($CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "beta" || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^hotfix\//)))
   script:
@@ -291,7 +291,7 @@ check:release-version:
 # jeder MR community -> enterprise an Betreffen, die älter sind als die Liste.
 check:internal-terms:
   stage: check
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
@@ -304,7 +304,7 @@ check:internal-terms:
 # Versionsnummer und Changelog. Format: typ(scope)?: beschreibung
 check:commits:
   stage: check
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
@@ -445,7 +445,7 @@ compat:agents:
 # Skripte damit; "ok" je Fall, am Ende steht "all package script cases passed".
 packaging:shells:
   stage: test
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $RENOVATE_BOT == "true" || $GITHUB_ISSUE_SYNC == "true" || $RELEASE_PATCH == "true" || $MERGE_UP == "true"
       when: never
@@ -463,7 +463,7 @@ packaging:shells:
 # bei falscher Version im veröffentlichten Index.
 packaging:publish:
   stage: test
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $RENOVATE_BOT == "true" || $GITHUB_ISSUE_SYNC == "true" || $RELEASE_PATCH == "true" || $MERGE_UP == "true"
       when: never
@@ -558,7 +558,7 @@ e2e:
 # dotenv und den obersten CHANGELOG.md-Abschnitt als Release-Beschreibung.
 version:
   stage: check
-  image: alpine:3.24
+  image: alpine:3.25
   rules:
     - if: $CI_COMMIT_BRANCH == "community" || $CI_COMMIT_BRANCH == "beta" || $CI_COMMIT_BRANCH == "enterprise"
   script:
@@ -1119,7 +1119,7 @@ deploy:pkgs:
 # nicht - mit Ansage im Log statt stillem Auslassen.
 release:public:
   stage: deploy
-  image: alpine:3.24
+  image: alpine:3.25
   needs: [version, binaries, packages:deb, release, mirror:public]
   rules:
     - if: $RENOVATE_BOT == "true" || $GITHUB_ISSUE_SYNC == "true" || $RELEASE_PATCH == "true" || $MERGE_UP == "true"
@@ -1208,7 +1208,7 @@ release:public:
 # masked).
 mirror:public:
   stage: deploy
-  image: alpine:3.24
+  image: alpine:3.25
   needs:
     - frontend
     - job: backend
