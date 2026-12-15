@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.5.2 - 2026-12-15
+
+### 🐛 Bugfixes
+
+- Abhängigkeiten aktualisiert
+
+### 🔧 Sonstiges
+
+- Entwicklungswerkzeuge aktualisiert
+
 ## v2.5.1 - 2026-12-11
 
 ### 🐛 Bugfixes
