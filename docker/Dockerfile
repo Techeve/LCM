@@ -35,7 +35,7 @@ ARG BIN_SOURCE=prebuilt
 ## ---- Zutaten für das Scratch-Image -------------------------------------------
 # Läuft auf der Bau-Plattform: CA-Zertifikate und leere Verzeichnisse sind
 # nicht architekturabhängig. Damit bleibt der Multi-Arch-Build emulationsfrei.
-FROM --platform=$BUILDPLATFORM alpine:3.24 AS prep
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS prep
 RUN apk add --no-cache ca-certificates \
     # /data nimmt config.json, Datenbank und Zertifikat auf; /tmp braucht LCM
     # für Zwischendateien (Backup-Archive, SBOM). In scratch lassen sich beide
