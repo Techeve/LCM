@@ -48,6 +48,10 @@ var argon2Params = &argon2id.Params{
 type Claims struct {
 	Username     string `json:"username"`
 	TwoFAPending bool   `json:"twofa_pending,omitempty"`
+	// PasswordStamp ist der Passwortstand bei der Ausstellung (siehe
+	// passwordStamp). Der Ausstellzeitpunkt taugt dafür nicht: Er zählt nur in
+	// ganzen Sekunden.
+	PasswordStamp int64 `json:"pws,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -170,7 +174,16 @@ func (s *AuthService) CompleteLogin(user *domain.User) error {
 // IssueChallenge erzeugt ein kurzlebiges Token für den 2FA-Zwischenschritt.
 // Es trägt TwoFAPending und autorisiert nur den Verify-Endpunkt.
 func (s *AuthService) IssueChallenge(user *domain.User) (string, error) {
-	return s.sign(Claims{Username: user.Username, TwoFAPending: true}, user.ID, challengeTTL)
+	claims := Claims{Username: user.Username, TwoFAPending: true, PasswordStamp: passwordStamp(user)}
+	return s.sign(claims, user.ID, challengeTTL)
+}
+
+// passwordStamp kennzeichnet den Stand des Passworts eines Kontos.
+func passwordStamp(user *domain.User) int64 {
+	if user.PasswordChangedAt == nil {
+		return 0
+	}
+	return user.PasswordChangedAt.UnixNano()
 }
 
 // ValidateChallenge prüft ein 2FA-Challenge-Token und liefert den User.
@@ -265,10 +278,9 @@ func (s *AuthService) userFromClaims(claims *Claims) (*domain.User, error) {
 	if !user.Active {
 		return nil, ErrUserInactive
 	}
-	// Token-Invalidierung bei Passwortänderung: vor der letzten Änderung
-	// ausgestellte Tokens werden abgelehnt (alle Alt-Sessions sind damit tot).
-	if user.PasswordChangedAt != nil && claims.IssuedAt != nil &&
-		claims.IssuedAt.Time.Before(*user.PasswordChangedAt) {
+	// Token-Invalidierung bei Passwortänderung: Was zum früheren Stand
+	// ausgestellt wurde, wird abgelehnt.
+	if claims.PasswordStamp != passwordStamp(user) {
 		return nil, ErrInvalidToken
 	}
 	return user, nil

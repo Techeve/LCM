@@ -109,6 +109,9 @@ func Migrate(db *gorm.DB) error {
 	if err := migrateEncryptUserFields(db); err != nil {
 		return err
 	}
+	if err := repairUserEmailIndex(db); err != nil {
+		return err
+	}
 	if err := migrateEncryptLinuxUserFields(db); err != nil {
 		return err
 	}
@@ -240,10 +243,7 @@ func migrateEncryptUserFields(db *gorm.DB) error {
 		}
 		for _, r := range rows {
 			ubidx := repositories.BlindIndex(r.Username)
-			ebidx := ""
-			if strings.TrimSpace(r.Email) != "" {
-				ebidx = repositories.BlindIndex(r.Email)
-			}
+			ebidx := repositories.EmailIndex(r.Email)
 			enc := map[string]string{}
 			for k, v := range map[string]string{
 				"username": r.Username, "email": r.Email, "first_name": r.FirstName,

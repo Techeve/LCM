@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -65,5 +66,33 @@ func TestTargetsNameNichtAufloesbar(t *testing.T) {
 	lookup := func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("nxdomain") }
 	if _, err := Targets(context.Background(), "weg.example", nil, lookup); err == nil || errors.Is(err, ErrNoTarget) {
 		t.Fatalf("erwartet Auflösungsfehler, bekam %v", err)
+	}
+}
+
+// Eine gemeldete Adresse aus einem privaten Netz zählt nur, wenn auch die
+// Host-Angabe in einem liegt: Ein Server im Internet lenkt den Scan so nicht
+// in das Netz von LCM.
+func TestTargetsGemeldeteIPv6JeNetz(t *testing.T) {
+	cases := []struct {
+		name, host string
+		known      []string
+		want       []string
+	}{
+		{"öffentlich, gemeldet privat und global", "192.0.2.10", []string{"fd00::5", "2001:db8::10"},
+			[]string{"192.0.2.10", "2001:db8::10"}},
+		{"öffentlich, gemeldet nur privat", "192.0.2.10", []string{"fd00::5"}, []string{"192.0.2.10"}},
+		{"privates Netz", "10.0.0.5", []string{"fd00::5"}, []string{"10.0.0.5", "fd00::5"}},
+		{"Overlay-Netz", "100.64.1.1", []string{"fd7a:115c::5"}, []string{"100.64.1.1", "fd7a:115c::5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Targets(context.Background(), tc.host, tc.known, noLookup(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(strs(got), tc.want) {
+				t.Errorf("Ziele %v, erwartet %v", strs(got), tc.want)
+			}
+		})
 	}
 }

@@ -15,19 +15,38 @@ import (
 // steckt vollständig in buildServerView - Geheimnisse werden hier bewusst
 // nicht kopiert.
 type MCPProvider struct {
-	svc *ServerService
+	svc   *ServerService
+	scope repositories.AccessScope
 }
 
-// MCPProvider liefert die Provider-Sicht für die MCP-Schnittstelle. Die
-// MCP-Tools sehen die Server im Rechte-Kontext ALLER Server (der MCP-Key wird
-// von einem settings:manage-Admin erzeugt); Zugangsdaten werden nie exponiert.
-func (s *ServerService) MCPProvider() mcp.Provider {
-	return &MCPProvider{svc: s}
+// MCPProvider liefert die Sicht einer Anfrage: Die MCP-Tools sehen genau die
+// Server im Sichtbereich des Key-Besitzers; Zugangsdaten werden nie exponiert.
+func (s *ServerService) MCPProvider(scope repositories.AccessScope) mcp.Provider {
+	return &MCPProvider{svc: s, scope: scope}
 }
 
-// Servers liefert die Sichten aller Server.
+// MCPAuth prüft die Keys der MCP-Schnittstelle. Jede Anfrage bestimmt Rechte
+// und Sichtbereich des Besitzers neu: Ein Key kann nie mehr als sein Besitzer.
+func MCPAuth(keys *APIKeyService, servers *ServerService, settings *SettingsService) mcp.AuthFunc {
+	return func(token string) (mcp.Provider, error) {
+		user, key, err := keys.Validate(token)
+		if err != nil {
+			return nil, err
+		}
+		if !key.IsMCP() {
+			return nil, ErrAPIKeyInvalid
+		}
+		needPassword, need2FA := PendingRemediation(settings, user)
+		if needPassword || need2FA || !user.HasPermission(domain.PermServersRead) {
+			return nil, mcp.ErrForbidden
+		}
+		return servers.MCPProvider(ScopeOfUser(user)), nil
+	}
+}
+
+// Servers liefert die Sichten aller Server im Sichtbereich.
 func (p *MCPProvider) Servers() ([]mcp.ServerView, error) {
-	servers, err := p.svc.List(repositories.ScopeAll())
+	servers, err := p.svc.List(p.scope)
 	if err != nil {
 		return nil, err
 	}
@@ -38,25 +57,14 @@ func (p *MCPProvider) Servers() ([]mcp.ServerView, error) {
 	return views, nil
 }
 
-// Server liefert eine Server-Sicht per numerischer ID oder exaktem Namen.
+// Server liefert eine Server-Sicht per numerischer ID oder exaktem Namen. Ein
+// Server außerhalb des Sichtbereichs gilt wie ein unbekannter als nicht gefunden.
 func (p *MCPProvider) Server(idOrName string) (*mcp.ServerView, bool, error) {
 	idOrName = strings.TrimSpace(idOrName)
 	if idOrName == "" {
 		return nil, false, nil
 	}
-	// Erst als numerische ID versuchen, sonst über den Namen suchen.
-	if id, err := strconv.ParseUint(idOrName, 10, 64); err == nil {
-		server, err := p.svc.servers.FindByID(repositories.ScopeAll(), uint(id))
-		if err != nil {
-			if isNotFound(err) {
-				return nil, false, nil
-			}
-			return nil, false, err
-		}
-		v := p.buildServerView(server)
-		return &v, true, nil
-	}
-	server, err := p.svc.servers.FindByName(idOrName)
+	server, err := p.find(idOrName)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, false, nil
@@ -65,6 +73,19 @@ func (p *MCPProvider) Server(idOrName string) (*mcp.ServerView, bool, error) {
 	}
 	v := p.buildServerView(server)
 	return &v, true, nil
+}
+
+// find versucht zuerst die numerische ID, sonst den Namen. Auch der Treffer
+// über den Namen wird mit dem Sichtbereich geladen.
+func (p *MCPProvider) find(idOrName string) (*domain.Server, error) {
+	if id, err := strconv.ParseUint(idOrName, 10, 64); err == nil {
+		return p.svc.servers.FindByID(p.scope, uint(id))
+	}
+	named, err := p.svc.servers.FindByName(idOrName)
+	if err != nil {
+		return nil, err
+	}
+	return p.svc.servers.FindByID(p.scope, named.ID)
 }
 
 // isNotFound kapselt die Repository-NotFound-Prüfung (errors.Is, damit auch
@@ -116,7 +137,7 @@ func (p *MCPProvider) buildServerView(s *domain.Server) mcp.ServerView {
 	}
 
 	// Ampel-Status + Insights (identische Berechnung wie die REST-Statussicht).
-	if status, insights, _, err := p.svc.Status(repositories.ScopeAll(), s.ID); err == nil {
+	if status, insights, _, err := p.svc.Status(p.scope, s.ID); err == nil {
 		v.Status = status
 		for _, in := range insights {
 			v.Insights = append(v.Insights, in.Message)

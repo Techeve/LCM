@@ -25,6 +25,11 @@ export function emptyUserForm(defaultRoles: string[] = []): UserForm {
   return { username: '', email: '', firstName: '', lastName: '', password: '', confirm: '', current: '', roles: defaultRoles, access: 'password' };
 }
 
+/** Rollen vergibt nur, wer roles:write hat - sonst lehnt der Server sie ab. */
+export function initialRoles(can: (permission: string) => boolean, defaults: string[]): string[] {
+  return can('roles:write') ? defaults : [];
+}
+
 export function userFormOf(user: LoginUser): UserForm {
   return { username: user.username, email: user.email, firstName: user.firstName, lastName: user.lastName, password: '', confirm: '', current: '', roles: [...user.roles], access: 'password' };
 }
@@ -185,7 +190,8 @@ export function userActions(user: LoginUser, selfId: number | undefined, can: (p
   return {
     edit: !user.isSystem && (can('users:write') || self),
     roles: !user.isSystem && can('roles:write') && can('roles:read'),
-    invite: write && !self,
+    // Ein gesperrtes Konto könnte den Link nicht einlösen.
+    invite: write && !self && user.active,
     password: write && !self,
     block: write && !self,
     remove: write && !self && user.username !== 'admin',

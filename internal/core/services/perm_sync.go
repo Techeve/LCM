@@ -136,13 +136,12 @@ func hardenedFix(p *domain.HardenedPath, is *pathState) []string {
 		// Welt-Zugriff.
 		want = is.mode &^ 0o007
 	}
-	path := shellQuote(p.Path)
 	groupDrift := p.Group != "" && is.group != p.Group
 	if is.mask == "" {
 		if !groupDrift && is.mode == want {
 			return nil
 		}
-		return withChgrp(p, []string{fmt.Sprintf("chmod %05o %s", want, path)})
+		return withChgrp(p, []string{fmt.Sprintf("chmod %05o %s", want, boundPath)})
 	}
 	keep := (want &^ 0o070) | (is.mode & 0o070)
 	allowed := aclBits(is.groupEntry) & (want >> 3 & 0o7)
@@ -150,22 +149,21 @@ func hardenedFix(p *domain.HardenedPath, is *pathState) []string {
 	if !groupDrift && is.mode == keep && !entryDrift {
 		return nil
 	}
-	cmds := []string{fmt.Sprintf("chmod %05o %s", keep, path)}
+	cmds := []string{fmt.Sprintf("chmod %05o %s", keep, boundPath)}
 	if entryDrift {
-		cmds = append(cmds, fmt.Sprintf("setfacl -m g::%s %s", aclPerms(allowed), path))
+		cmds = append(cmds, fmt.Sprintf("setfacl -m g::%s %s", aclPerms(allowed), boundPath))
 	}
 	return withChgrp(p, cmds)
 }
 
 // withChgrp stellt den Gruppenwechsel VOR die übrigen Befehle: chgrp löscht
 // auf ausführbaren Dateien setuid/setgid, das chmod danach setzt sie wieder.
-// `-h` fasst einen inzwischen untergeschobenen Symlink selbst an, nicht sein
-// Ziel.
+// Alle Befehle wirken auf das gebundene Objekt (boundPath).
 func withChgrp(p *domain.HardenedPath, cmds []string) []string {
 	if p.Group == "" {
 		return cmds
 	}
-	chgrp := fmt.Sprintf("chgrp -h %s %s", shellQuote(p.Group), shellQuote(p.Path))
+	chgrp := fmt.Sprintf("chgrp %s %s", shellQuote(p.Group), boundPath)
 	return append([]string{chgrp}, cmds...)
 }
 
@@ -193,20 +191,23 @@ func aclPerms(bits uint64) string {
 
 // hardenedFixScript stellt das Soll der abweichenden Pfade her. Vor dem
 // Eingriff wird der Symlink-Test wiederholt: Zwischen Prüfung und Korrektur
-// liegt ein Rundweg, und chmod folgt einem Symlink immer. Je Pfad meldet eine
+// liegt ein Rundweg, und chmod folgt einem Symlink immer. Geändert wird nur
+// das geöffnete und geprüfte Objekt (lcm_bind), je Pfad in einer Subshell, die
+// den Deskriptor wieder schließt. Je Pfad meldet eine
 // Zeile `LCM-FIX|<nr>|ok|fehler|link`, ob der Eingriff gelang - im
 // eingeschränkten Modus laufen chmod und chgrp ohne root und scheitern an
 // fremden Pfaden. Das darf nicht als „neu abgeschottet" durchgehen.
 func hardenedFixScript(paths []domain.HardenedPath, fixes map[int][]string) string {
-	var steps []string
+	steps := []string{bindPathFunction}
 	for i := range paths {
 		cmds, found := fixes[i]
 		if !found {
 			continue
 		}
 		steps = append(steps, fmt.Sprintf(
-			"if [ -L %s ]; then echo 'LCM-FIX|%d|link'; elif %s; then echo 'LCM-FIX|%d|ok'; else echo 'LCM-FIX|%d|fehler'; fi",
-			shellQuote(paths[i].Path), i, strings.Join(cmds, " && "), i, i))
+			"if [ -L %[1]s ]; then echo 'LCM-FIX|%[2]d|link'; elif ( lcm_bind %[1]s && %[3]s ); "+
+				"then echo 'LCM-FIX|%[2]d|ok'; else echo 'LCM-FIX|%[2]d|fehler'; fi",
+			quotedCleanPath(paths[i].Path), i, strings.Join(cmds, " && ")))
 	}
 	return strings.Join(steps, "\n")
 }

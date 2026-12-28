@@ -32,6 +32,10 @@ type MergeRequest struct {
 	SourceBranch string `json:"source_branch"`
 	TargetBranch string `json:"target_branch"`
 	WebURL       string `json:"web_url"`
+	// SourceProjectID weicht bei einem MR aus einem Fork ab.
+	SourceProjectID int      `json:"source_project_id"`
+	TargetProjectID int      `json:"target_project_id"`
+	Labels          []string `json:"labels"`
 }
 
 // Issue ist der Teil eines Issues, der interessiert.

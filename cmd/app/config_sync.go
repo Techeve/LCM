@@ -112,13 +112,28 @@ func orDefault(value, def int) int {
 }
 
 // listenHostOf ist der Bind-Host einer Listen-Adresse wie "127.0.0.1:8443";
-// leer ohne Host oder bei einer unlesbaren Adresse.
+// leer ohne Host. Eine unlesbare Adresse ergibt Loopback: Wer dort einen Host
+// eintrug, wollte einschränken, und ein Tippfehler darf den Port nicht auf alle
+// Adressen legen.
 func listenHostOf(addr string) string {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return ""
+	if !listenAddressReadable(addr) {
+		return "127.0.0.1"
 	}
+	host, _, _ := net.SplitHostPort(addr)
 	return host
+}
+
+// listenAddressReadable lässt neben „host:port" den leeren Wert und eine reine
+// Portnummer zu - beide nennen keinen Host.
+func listenAddressReadable(addr string) bool {
+	if addr == "" {
+		return true
+	}
+	if _, err := strconv.ParseUint(addr, 10, 16); err == nil {
+		return true
+	}
+	_, _, err := net.SplitHostPort(addr)
+	return err == nil
 }
 
 // canonical liefert jeden Schlüssel als kompaktes JSON, zum Vergleichen.

@@ -43,6 +43,9 @@ addresses are `https://<name>:<port>`, without the port at 443. Without a name
 (call by IP) and for any unknown name, the connection goes to the web UI. A
 service without a name is off, see
 [Switching agent and MCP on and off](#switching-agent-and-mcp-on-and-off).
+Per source address (per /64 for IPv6), at most 64 connections may be in the TLS
+handshake at the same time; this limit does not apply to the host itself and to
+trusted proxies.
 
 When you switch modes, what is already in the form stays. Empty ports get their
 default, and when you switch to mode C the page cuts the addresses down to their

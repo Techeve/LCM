@@ -45,3 +45,35 @@ func TestEventTicketExpires(t *testing.T) {
 		t.Error("eine abgelaufene Fahrkarte wurde angenommen")
 	}
 }
+
+// Das Aufräumen geht alle Fahrkarten durch und läuft darum höchstens einmal je
+// Sekunde; eine abgelaufene wird trotzdem nie angenommen.
+func TestTicketAufraeumenHoechstensJeSekunde(t *testing.T) {
+	tickets := NewEventTickets()
+	now := time.Now()
+	tickets.store.now = func() time.Time { return now }
+	issue := func() string {
+		t.Helper()
+		token, err := tickets.Issue(7, "sitzung-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	old := issue()
+	now = now.Add(ticketTTL - 100*time.Millisecond)
+	issue() // räumt auf, old gilt noch
+	now = now.Add(200 * time.Millisecond)
+	issue()
+	if len(tickets.store.tickets) != 3 {
+		t.Errorf("%d fahrkarten: innerhalb einer sekunde erneut aufgeräumt", len(tickets.store.tickets))
+	}
+	if _, _, ok := tickets.Redeem(old); ok {
+		t.Error("eine abgelaufene Fahrkarte wurde angenommen")
+	}
+	now = now.Add(purgeInterval)
+	issue()
+	if len(tickets.store.tickets) != 3 {
+		t.Errorf("%d fahrkarten: die abgelaufene blieb liegen", len(tickets.store.tickets))
+	}
+}

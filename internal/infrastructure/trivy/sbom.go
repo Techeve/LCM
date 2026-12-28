@@ -1,8 +1,13 @@
 package trivy
 
 import (
+	"cmp"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
+
+	"LCM/internal/core/domain"
 )
 
 // CycloneDX-SBOM-Erzeugung. Trivy scannt Dritt-SBOMs im CycloneDX-Format:
@@ -32,6 +37,13 @@ type cdxComponent struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
 	PURL    string `json:"purl,omitempty"`
+	// Properties nennt Trivy das Quellpaket (sourceProperties).
+	Properties []cdxProperty `json:"properties,omitempty"`
+}
+
+type cdxProperty struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type cdxDependency struct {
@@ -52,21 +64,23 @@ func BuildSBOM(target Target) ([]byte, error) {
 
 	pkgRefs := make([]string, 0, len(target.Packages))
 	seen := map[string]bool{}
+	source := sourceLookup(target)
 	for _, p := range target.Packages {
 		if p.Name == "" {
 			continue
 		}
-		purl := PurlFor(target, p.Name, p.Version)
+		purl := sbomPurl(target, p)
 		if seen[purl] {
 			continue
 		}
 		seen[purl] = true
 		components = append(components, cdxComponent{
-			BOMRef:  purl,
-			Type:    "library",
-			Name:    p.Name,
-			Version: p.Version,
-			PURL:    purl,
+			BOMRef:     purl,
+			Type:       "library",
+			Name:       p.Name,
+			Version:    p.Version,
+			PURL:       purl,
+			Properties: sourceProperties(p, source),
 		})
 		pkgRefs = append(pkgRefs, purl)
 	}
@@ -87,10 +101,73 @@ func BuildSBOM(target Target) ([]byte, error) {
 	return json.MarshalIndent(bom, "", "  ")
 }
 
+// sourceLookup liefert zu einem Paket Name und Version, unter denen die
+// Distribution seine Lücken führt. Bei deb ist das das Quellpaket. Lücken im Kernel
+// stehen nur am neuesten Kernel, gesucht beim Kernel selbst statt bei der
+// signierten Hülle; die übrigen Kernel-Pakete brächten dieselben Funde noch einmal.
+func sourceLookup(target Target) func(p domain.Package) (name, version string) {
+	if purlType(target.PackageManager) != "deb" {
+		return func(p domain.Package) (string, string) { return p.Name, p.Version }
+	}
+	kernels, newest := domain.KernelLines(target.Packages), newestKernel(target)
+	return func(p domain.Package) (string, string) {
+		if !domain.IsKernelPart(&p, kernels) {
+			return p.Source(), cmp.Or(p.SourceVersion, p.Version)
+		}
+		if p.Name == newest {
+			return domain.KernelLine(p.Source()), p.Version
+		}
+		return p.Name, p.Version
+	}
+}
+
+// newestKernel nennt das Paket des neuesten installierten Kernels. Läuft noch ein
+// älterer, sind dessen Lücken mit dem Neustart behoben, und den meldet LCM eigens.
+// Leer heißt: Der laufende Kernel gehört zu keinem Paket, etwa in einem Container.
+func newestKernel(target Target) string {
+	var images []domain.KernelPackage
+	for _, p := range target.Packages {
+		if strings.HasPrefix(p.Name, domain.KernelImagePrefix) && domain.KernelReleaseFromPackage(p.Name) != "" {
+			images = append(images, domain.KernelPackage{Name: p.Name, Version: p.Version})
+		}
+	}
+	info := domain.BuildKernelInfo(target.RunningKernel, "", images)
+	if !slices.ContainsFunc(info.Installed, func(k domain.KernelPackage) bool { return k.Running }) {
+		return ""
+	}
+	return info.Installed[0].Name
+}
+
+// sourceProperties nennt Trivy das Quellpaket, wenn es vom Paket abweicht. Die
+// Version steht zerlegt darin wie in Trivys eigenen SBOMs.
+func sourceProperties(p domain.Package, source func(domain.Package) (name, version string)) []cdxProperty {
+	name, version := source(p)
+	if name == p.Name && version == p.Version {
+		return nil
+	}
+	epoch, upstream, found := strings.Cut(version, ":")
+	if !found {
+		epoch, upstream = "", version
+	}
+	revision := ""
+	if i := strings.LastIndexByte(upstream, '-'); i >= 0 {
+		upstream, revision = upstream[:i], upstream[i+1:]
+	}
+	const prefix = "aquasecurity:trivy:"
+	out := []cdxProperty{{prefix + "SrcName", name}, {prefix + "SrcVersion", upstream}}
+	if revision != "" {
+		out = append(out, cdxProperty{prefix + "SrcRelease", revision})
+	}
+	if epoch != "" {
+		out = append(out, cdxProperty{prefix + "SrcEpoch", epoch})
+	}
+	return out
+}
+
 // PurlFor baut die package URL eines Pakets. Den Typ (deb, rpm, apk) bestimmt
 // die Paketverwaltung; der distro-Qualifier nennt Trivy die Distribution.
 // Exportiert, weil die Frühwarnung (Etappe B) dieselben purls fuer ihre
-// Online-Abfragen braucht - eine Quelle fuer SBOM, Scan-Cache und Poller.
+// Online-Abfragen braucht. SBOM und Scan-Cache nehmen sbomPurl.
 func PurlFor(target Target, name, version string) string {
 	typ := purlType(target.PackageManager)
 	namespace := purlNamespace(target.OSID)
@@ -100,6 +177,46 @@ func PurlFor(target Target, name, version string) string {
 		purl += "@" + version
 	}
 	return purl + "?distro=" + distro
+}
+
+// reArch ist die Form einer RPM-Architektur (x86_64, noarch). Den Bestand meldet
+// ein Server, anderes käme als eigener Qualifier in die package URL.
+var reArch = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// sbomPurl ist die package URL im SBOM. Bei RPM stehen dort Architektur und
+// Epoche als Qualifier: Trivy führt Meldungen je Architektur. Ohne Angabe findet
+// es für Rocky nichts und nennt für AlmaLinux auch Lücken fremder Architekturen.
+// Eine Epoche in der Version übergeht es und meldet dann jedes Paket mit Epoche
+// als verwundbar. In der Fundzeile nennt Trivy die Version wieder mit Epoche,
+// also wie der Bestand.
+func sbomPurl(target Target, p domain.Package) string {
+	if purlType(target.PackageManager) != "rpm" {
+		return PurlFor(target, p.Name, p.Version)
+	}
+	epoch, version, found := strings.Cut(p.Version, ":")
+	if !found {
+		epoch, version = "0", p.Version
+	}
+	namespace := trivyNamespace(target.OSID)
+	// Qualifier nach Namen sortiert, wie es die purl-Spezifikation verlangt.
+	purl := "pkg:rpm/" + namespace + "/" + p.Name + "@" + version + "?"
+	if reArch.MatchString(p.Arch) {
+		purl += "arch=" + p.Arch + "&"
+	}
+	purl += "distro=" + namespace + "-" + osVersion(target.OSID, target.OSVersionID)
+	if epoch != "0" {
+		purl += "&epoch=" + epoch
+	}
+	return purl
+}
+
+// trivyNamespace ist purlNamespace in Trivys Schreibweise: AlmaLinux heißt dort
+// alma. Die Online-Quelle der Frühwarnung (PurlFor) kennt nur almalinux.
+func trivyNamespace(osID string) string {
+	if osFamily(osID) == "alma" {
+		return "alma"
+	}
+	return purlNamespace(osID)
 }
 
 // purlType ist der purl-Typ der Paketverwaltung. Alpine lief früher als deb

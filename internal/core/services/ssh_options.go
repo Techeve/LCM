@@ -385,6 +385,11 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 	} else {
 		out += "\n" + verifyOut
 		effective, sources := parseRootLoginVerification(verifyOut)
+		// Im eingeschränkten Modus misst nur der Helper (als root); ohne
+		// Rechte liefert die Prüfung nichts.
+		if effective == "" && server.RestrictedSudo {
+			effective, _ = parseRootLoginVerification(applyOut)
+		}
 		mismatch := rootLoginMismatch(disabled, effective, sources)
 
 		// Greift die Sperre nicht, liegt es an einer vorrangigen Zeile in der
@@ -392,7 +397,7 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 		// dieser zweite Anlauf entscheidet. Angefasst wird sie also nur, wenn
 		// sie nachweislich im Weg steht; eine Zeile hinter dem Include ist
 		// wirkungslos und bleibt unberührt.
-		if mismatch != nil && disabled {
+		if mismatch != nil && disabled && !server.RestrictedSudo {
 			out += "\n" + mismatch.Error()
 			fixOut, fixCode, fixErr := conn.Run(privRun(server, plan.neutralize))
 			out += "\n" + fixOut
@@ -524,11 +529,15 @@ func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, n
 	// Neu-Anwendung des Regelsatzes mit dem neuen SSH-Port; benannte
 	// Allowlists werden dabei aufgelöst.
 	if plan.firewallActive {
-		script, fwWarnings := plan.firewallNarrow(server, s.ipAllowlistExpand)
+		script, fwWarnings, err := plan.firewallNarrow(server, s.ipAllowlistExpand)
 		for _, w := range fwWarnings {
 			fmt.Fprintf(&log, "%s\n", w)
 		}
-		_, _ = run("Firewall: auf neuen Port verengen", script)
+		if err != nil {
+			fmt.Fprintf(&log, "LCM-WARNUNG: Die Firewall bleibt unverändert, der alte Port %d ist noch freigegeben (%v). Wende die Firewall-Regeln des Servers erneut an.\n", oldPort, err)
+		} else {
+			_, _ = run("Firewall: auf neuen Port verengen", script)
+		}
 	}
 	s.audit.Log(actor, "server.ssh-port", "server", id, fmt.Sprintf("%s: SSH-Port %d → %d", server.Name, oldPort, newPort))
 	fmt.Fprintf(&log, "\nSSH-Port erfolgreich auf %d umgestellt.\n", newPort)
@@ -552,11 +561,15 @@ func (p sshPortPlan) unchanged() bool { return p.newPort == p.oldPort }
 
 // firewallNarrow baut die Neu-Anwendung des Regelsatzes mit dem neuen
 // SSH-Port. Die Allowlists werden erst hier aufgelöst - im Lauf nach der
-// erfolgreichen Umstellung, so wie bisher.
-func (p sshPortPlan) firewallNarrow(server *domain.Server, expand func([]uint) ([]string, error)) (string, []string) {
+// erfolgreichen Umstellung, so wie bisher. Scheitert das, gibt es kein Skript:
+// Ohne die Quellen stünde SSH für alle offen.
+func (p sshPortPlan) firewallNarrow(server *domain.Server, expand func([]uint) ([]string, error)) (string, []string, error) {
 	sshRule := sshFirewallRule(p.newPort, parseSSHSources(server.FirewallSSHSources))
-	sshRule, applied, warnings, _ := expandSSHAndRules(sshRule, firewallRulesFromServer(server), expand)
-	return firewallBackendOf(server, firewallBackendFor(server)).enableScript(sshRule, applied), warnings
+	sshRule, applied, warnings, err := expandSSHAndRules(sshRule, firewallRulesFromServer(server), expand)
+	if err != nil {
+		return "", nil, fmt.Errorf("allowlists auflösen: %w", err)
+	}
+	return firewallBackendOf(server, firewallBackendFor(server)).enableScript(sshRule, applied), warnings, nil
 }
 
 // planSSHPort prüft Server und Port und baut die Skripte des Wechsels.

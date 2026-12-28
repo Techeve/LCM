@@ -30,7 +30,7 @@ func startGuarded(t *testing.T, holder *netfilter.Holder, trust *netfilter.Proxy
 	port := probe.Addr().(*net.TCPAddr).Port
 	_ = probe.Close()
 
-	handler := mcp.NewHandler(noServers{}, func(string) bool { return true }, "LCM", "test")
+	handler := mcp.NewHandler(func(string) (mcp.Provider, error) { return noServers{}, nil }, "LCM", "test")
 	server := mcp.NewServer(handler, slog.New(slog.DiscardHandler)).WithGuards(
 		middlewares.ResolveClientIP(trust),
 		middlewares.IPAllowlist(holder, netfilter.EndpointMCP, nil),

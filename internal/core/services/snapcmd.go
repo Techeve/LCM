@@ -104,7 +104,7 @@ func snapRefreshScript(names []string) string {
 // seinen eigenen Exit-Code.
 func snapPendingCheck(names []string) string {
 	return `__rc=$?
-__left=$( { snap list 2>/dev/null | sed 's/^/L /'; snap refresh --list 2>/dev/null | sed 's/^/R /'; } | awk -v want="` + strings.Join(names, " ") + `" '
+__left=$( { LC_ALL=C snap list 2>/dev/null | sed 's/^/L /'; LC_ALL=C snap refresh --list 2>/dev/null | sed 's/^/R /'; } | awk -v want="` + strings.Join(names, " ") + `" '
   BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) wanted[w[i]] = 1 }
   $1 == "L" && $7 ~ /held/ { held[$2] = 1 }
   $1 == "R" && NF >= 7 && $2 != "Name" && !($2 in held) && (n == 0 || ($2 in wanted)) { printf "%s ", $2 }')

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"LCM/internal/core/domain"
-	"LCM/internal/cron"
 	"LCM/internal/storage/repositories"
 )
 
@@ -172,8 +171,9 @@ func applyGroupPriority(group *domain.ServerGroup, priority *int) error {
 }
 
 // Disband löst eine Gruppe auf: Server bleiben bestehen (nur die Zuordnung
-// entfällt), Schedules und Rules der Gruppe werden mit gelöscht. Die
-// System-Gruppe ist geschützt.
+// entfällt), Schedules und Rules der Gruppe werden mit gelöscht. Konten, zu
+// denen nur diese Gruppe berechtigt hat, werden von ihren Servern entfernt.
+// Die System-Gruppe ist geschützt.
 func (s *GroupService) Disband(scope repositories.AccessScope, id uint, actor string) error {
 	group, err := s.groups.FindByID(scope, id)
 	if err != nil {
@@ -182,12 +182,37 @@ func (s *GroupService) Disband(scope repositories.AccessScope, id uint, actor st
 	if group.IsSystem {
 		return ErrProtectedGroup
 	}
+	// Vor dem Löschen festhalten, wer wo berechtigt war.
+	servers, before, err := s.entitledPerGroupServer(id)
+	if err != nil {
+		return err
+	}
 	if err := s.groups.Disband(id); err != nil {
 		return err
 	}
 	s.audit.Log(actor, "group.disband", "group", id, group.Name)
 	_ = s.reload()
+	if s.prov != nil {
+		s.prov.ReconcileServers(servers, before, actor)
+	}
 	return nil
+}
+
+// entitledPerGroupServer liefert die Server einer Gruppe und je Server die
+// aktuell berechtigten Konten.
+func (s *GroupService) entitledPerGroupServer(groupID uint) ([]domain.Server, map[uint][]string, error) {
+	if s.prov == nil {
+		return nil, nil, nil
+	}
+	servers, err := s.groups.ServersOfGroup(groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	before := make(map[uint][]string, len(servers))
+	for i := range servers {
+		before[servers[i].ID] = s.prov.EntitledUsernames(servers[i].ID)
+	}
+	return servers, before, nil
 }
 
 // AssignServer / RemoveServer verwalten die Mitgliedschaft von Servern.
@@ -302,7 +327,10 @@ func (s *GroupService) DefineSchedule(scope repositories.AccessScope, groupID ui
 	if _, err := s.groups.FindByID(scope, groupID); err != nil {
 		return nil, err
 	}
-	if err := validateSchedule(cronExpr, spreadMinutes); err != nil {
+	if err := validateCronExpr(cronExpr); err != nil {
+		return nil, err
+	}
+	if err := validateSpread(cronExpr, spreadMinutes); err != nil {
 		return nil, err
 	}
 	sched := &domain.Schedule{GroupID: groupID, Name: name, CronExpr: cronExpr, SpreadMinutes: spreadMinutes, Enabled: true}
@@ -321,13 +349,18 @@ func (s *GroupService) UpdateSchedule(scope repositories.AccessScope, id uint, n
 	if err != nil {
 		return nil, err
 	}
-	if cronExpr != "" {
+	// Nur ein neuer Ausdruck wird geprüft: Ein gespeicherter, inzwischen
+	// unzulässiger soll sich noch umbenennen lassen.
+	if cronExpr != "" && cronExpr != sched.CronExpr {
+		if err := validateCronExpr(cronExpr); err != nil {
+			return nil, err
+		}
 		sched.CronExpr = cronExpr
 	}
 	if spreadMinutes != nil {
 		sched.SpreadMinutes = *spreadMinutes
 	}
-	if err := validateSchedule(sched.CronExpr, sched.SpreadMinutes); err != nil {
+	if err := validateSpread(sched.CronExpr, sched.SpreadMinutes); err != nil {
 		return nil, err
 	}
 	if name != "" {
@@ -341,11 +374,22 @@ func (s *GroupService) UpdateSchedule(scope repositories.AccessScope, id uint, n
 	return sched, nil
 }
 
-// validateSchedule prüft Cron-Ausdruck und Zeitfenster gemeinsam: Das
-// Fenster muss enden, bevor der nächste Lauf beginnt.
-func validateSchedule(cronExpr string, spreadMinutes int) error {
-	if _, err := cron.Parse(cronExpr); err != nil {
+// validateCronExpr ordnet die Prüfung einer Eingabe den Fehlern der
+// Zeitpläne zu.
+func validateCronExpr(cronExpr string) error {
+	switch err := checkCronInput(cronExpr); {
+	case errors.Is(err, ErrCronTooFrequent):
+		return err
+	case err != nil:
 		return ErrInvalidCron
+	}
+	return nil
+}
+
+// validateSpread: Das Zeitfenster muss enden, bevor der nächste Lauf beginnt.
+func validateSpread(cronExpr string, spreadMinutes int) error {
+	if spreadMinutes == 0 {
+		return nil
 	}
 	if spreadMinutes < 0 || time.Duration(spreadMinutes)*time.Minute >= cronInterval(cronExpr) {
 		return ErrInvalidSpread
@@ -456,16 +500,11 @@ func (s *GroupService) DefineRule(scope repositories.AccessScope, groupID uint, 
 	}
 	// Custom-Aktionen referenzieren im Command eine existierende CustomAction-ID.
 	if ruleType == domain.RuleTypeCustom {
-		if s.customActions == nil {
-			return nil, ErrInvalidRuleType
-		}
-		aid, err := strconv.ParseUint(strings.TrimSpace(command), 10, 64)
+		ref, err := s.customActionRef(command)
 		if err != nil {
-			return nil, ErrCustomActionNotSelected
+			return nil, err
 		}
-		if _, err := s.customActions.FindByID(uint(aid)); err != nil {
-			return nil, ErrCustomActionNotSelected
-		}
+		command = ref
 	}
 	if scheduleID != nil {
 		sched, err := s.groups.FindSchedule(scope, *scheduleID)
@@ -527,6 +566,11 @@ func (s *GroupService) UpdateRule(scope repositories.AccessScope, id uint, name,
 				return nil, err
 			}
 		}
+		if rule.Type == domain.RuleTypeCustom {
+			if command, err = s.customActionRef(command); err != nil {
+				return nil, err
+			}
+		}
 		rule.Command = command
 	}
 	if err := s.groups.UpdateRule(rule); err != nil {
@@ -535,6 +579,22 @@ func (s *GroupService) UpdateRule(scope repositories.AccessScope, id uint, name,
 	s.audit.Log(actor, "rule.update", "rule", id, rule.Name)
 	_ = s.reload()
 	return rule, nil
+}
+
+// customActionRef prüft die Aktions-ID einer Custom-Rule und liefert sie in
+// kanonischer Form, so wie der Löschschutz der Aktion sie erwartet.
+func (s *GroupService) customActionRef(command string) (string, error) {
+	if s.customActions == nil {
+		return "", ErrInvalidRuleType
+	}
+	id, err := strconv.ParseUint(strings.TrimSpace(command), 10, 64)
+	if err != nil {
+		return "", ErrCustomActionNotSelected
+	}
+	if _, err := s.customActions.FindByID(uint(id)); err != nil {
+		return "", ErrCustomActionNotSelected
+	}
+	return strconv.FormatUint(id, 10), nil
 }
 
 // validateEnforceFirewallSpec stellt sicher, dass eine Firewall-Grundsatz-

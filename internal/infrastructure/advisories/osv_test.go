@@ -3,11 +3,16 @@ package advisories
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 )
@@ -73,7 +78,6 @@ func TestQueryPurlUebersetztDebian(t *testing.T) {
 		"pkg:deb/debian/bash@5.2-15?distro=debian-99": "pkg:deb/debian/bash@5.2-15",
 		// Andere Distributionen: Qualifier weg, OSV wertet ihn nicht aus.
 		"pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1.10?distro=ubuntu-22.04": "pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1.10",
-		"pkg:rpm/rocky/openssl@3.0.7-24.el9?distro=rocky-9":            "pkg:rpm/rocky/openssl@3.0.7-24.el9",
 		// Ohne Qualifier bleibt alles, wie es ist.
 		"pkg:npm/left-pad@1.0.0": "pkg:npm/left-pad@1.0.0",
 	}
@@ -84,16 +88,58 @@ func TestQueryPurlUebersetztDebian(t *testing.T) {
 	}
 }
 
+// TestQueriesForRPMNennenDasOekosystem: Die Quelle kennt die RPM-Distributionen
+// im purl unter anderen Namen und mischt dann ihre Hauptversionen.
+func TestQueriesForRPMNennenDasOekosystem(t *testing.T) {
+	cases := map[string][]string{
+		"rocky/bash@5.1-1?distro=rocky-9":                    {"Rocky Linux:9"},
+		"almalinux/bash@5.1-1?distro=almalinux-9":            {"AlmaLinux:9"},
+		"opensuse.leap/bash@5.1-1?distro=opensuse.leap-15.6": {"openSUSE:Leap 15.6"},
+		"rhel/bash@5.1-1?distro=rhel-9":                      {"Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Red Hat:enterprise_linux:9::crb"},
+	}
+	for purl, ecosystems := range cases {
+		var want []osvQuery
+		for _, eco := range ecosystems {
+			want = append(want, osvQuery{Package: osvPackage{Name: "bash", Ecosystem: eco}, Version: "5.1-1"})
+		}
+		if got := queriesFor("pkg:rpm/" + purl); !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, erwartet %+v", purl, got, want)
+		}
+	}
+}
+
+// TestQueryFuehrtBereicheZusammen: Red Hat braucht mehrere Abfragen je Paket.
+// Ihre Antworten gehören zu demselben purl, jede Meldung nur einmal, und der
+// nächste purl darf nicht verrutschen.
+func TestQueryFuehrtBereicheZusammen(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"results":[{"vulns":[{"id":"RHSA-1"}]},{"vulns":[{"id":"RHSA-1"},{"id":"RHSA-2"}]},{},{"vulns":[{"id":"DSA-1"}]}]}`)
+	}))
+	defer srv.Close()
+
+	const rhel, deb = "pkg:rpm/rhel/bash@5.1-1?distro=rhel-9", "pkg:deb/debian/bash@5.2-15?distro=debian-12"
+	got, err := NewOSV(srv.URL).Query(context.Background(), []string{rhel, deb})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(got[rhel]) != 2 || got[rhel][0].ID != "RHSA-1" || got[rhel][1].ID != "RHSA-2" {
+		t.Errorf("rhel: %+v", got[rhel])
+	}
+	if len(got[deb]) != 1 || got[deb][0].ID != "DSA-1" {
+		t.Errorf("debian: %+v", got[deb])
+	}
+}
+
 // TestQueryForAlpineNenntDasOekosystem: Für einen apk-purl liefert
 // api.osv.dev nichts, mit oder ohne Qualifier. Alpine fragt deshalb über
 // Name, Ökosystem und Version; alle anderen bleiben beim purl.
 func TestQueryForAlpineNenntDasOekosystem(t *testing.T) {
-	got := queryFor("pkg:apk/alpine/openssl@3.1.4-r0?distro=alpine-3.19")
+	got := queriesFor("pkg:apk/alpine/openssl@3.1.4-r0?distro=alpine-3.19")[0]
 	want := osvQuery{Package: osvPackage{Name: "openssl", Ecosystem: "Alpine:v3.19"}, Version: "3.1.4-r0"}
 	if got != want {
 		t.Errorf("alpine-abfrage = %+v, erwartet %+v", got, want)
 	}
-	deb := queryFor("pkg:deb/debian/bash@5.2-15?distro=debian-12")
+	deb := queriesFor("pkg:deb/debian/bash@5.2-15?distro=debian-12")[0]
 	if deb.Package.Purl != "pkg:deb/debian/bash@5.2-15?distro=bookworm" || deb.Version != "" {
 		t.Errorf("debian-abfrage verändert: %+v", deb)
 	}
@@ -204,5 +250,60 @@ func TestOSVQueryTeiltGrosseMengenAuf(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("erwartet 2 Aufrufe, waren %d", calls)
+	}
+}
+
+// TestOSVDetailsGleichzeitig: Der erste Durchgang braucht Tausende Beschreibungen,
+// einzeln nacheinander dauerte er viele Minuten. Mehr als osvDetailWorkers gehen
+// nie zugleich hinaus, und eine fehlende hält die übrigen nicht auf.
+func TestOSVDetailsGleichzeitig(t *testing.T) {
+	var active, peak atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		time.Sleep(20 * time.Millisecond)
+		id := strings.TrimPrefix(r.URL.Path, "/v1/vulns/")
+		if id == "ID-7" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%q}`, id)
+	}))
+	defer srv.Close()
+
+	var ids []string
+	for i := range 40 {
+		ids = append(ids, fmt.Sprintf("ID-%d", i))
+	}
+	got, err := NewOSV(srv.URL).Details(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 39 || got["ID-39"].ID != "ID-39" {
+		t.Errorf("%d Beschreibungen, erwartet 39", len(got))
+	}
+	if p := peak.Load(); p < 2 || p > osvDetailWorkers {
+		t.Errorf("%d Abrufe zugleich, erlaubt 2 bis %d", p, osvDetailWorkers)
+	}
+}
+
+// TestDetailFromNenntFixJeDistribution: Dieselbe Lücke ist in Debian 12 behoben und
+// in Debian 13 noch offen oder in anderer Version. Erweiterte Ausgaben, die LCM
+// nicht abfragt, bleiben weg.
+func TestDetailFromNenntFixJeDistribution(t *testing.T) {
+	var v osvVuln
+	record := `{"id":"CVE-1","affected":[
+		{"package":{"name":"openssl","ecosystem":"Debian:12"},"ranges":[{"events":[{"fixed":"3.0.22"}]}]},
+		{"package":{"name":"openssl","ecosystem":"Debian:13"},"ranges":[{"events":[{"fixed":"3.5.7"}]}]},
+		{"package":{"name":"openssl","ecosystem":"Debian:14"},"ranges":[{"events":[{"introduced":"0"}]}]},
+		{"package":{"name":"openssl","ecosystem":"Ubuntu:Pro:20.04:LTS"},"ranges":[{"events":[{"fixed":"1.1.1"}]}]}]}`
+	if err := json.Unmarshal([]byte(record), &v); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"openssl": "3.0.22", "Debian:12/openssl": "3.0.22", "Debian:13/openssl": "3.5.7", "Debian:14/openssl": ""}
+	if got := detailFrom(v).FixedVersions; !maps.Equal(got, want) {
+		t.Errorf("fix-versionen = %v, erwartet %v", got, want)
 	}
 }

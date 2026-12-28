@@ -24,6 +24,9 @@ var (
 	// entfernen - das nächste Verteilen legte es ohnehin wieder an. Dafür ist
 	// die Deprovisionierung über die Linux-Benutzer-Verwaltung da.
 	ErrServerUserManaged = errors.New("dieses Konto wird von LCM verteilt - endgültig entfernen geht nur über die Linux-Benutzer-Verwaltung (sperren ist hier möglich)")
+	// ErrServerUserUnknown: Aktionen gelten nur für Konten der Übersicht -
+	// System- und Dienstkonten stehen dort nicht.
+	ErrServerUserUnknown = errors.New("dieses Konto steht nicht in der Benutzer-Übersicht des Servers")
 	// ErrInvalidServerUsername: der Name ist kein gültiger Linux-Account-Name.
 	ErrInvalidServerUsername = errors.New("ungültiger Benutzername")
 )
@@ -33,18 +36,21 @@ var (
 // usermod -L sperrt nur das Passwort, SSH-Key-Logins gehen weiter durch;
 // erst ein abgelaufenes Konto blockiert jeden Login. (Gegenstück im
 // eingeschränkten Modus: Helper-Unterkommando user-disable.)
+// Offene Sitzungen enden mit; ein zweites Konto mit UID 0 behält sie, seine
+// Prozesse sind von denen root nicht zu unterscheiden.
 func disableUserScript(username string) string {
-	return strings.Join([]string{
-		fmt.Sprintf("id -u %s >/dev/null 2>&1 || { echo 'unbekanntes konto: %s' >&2; exit 1; }", username, username),
+	return accountFunctions() + "\n" + strings.Join([]string{
+		fmt.Sprintf("lcm_require_login_account %s || exit 1", username),
 		fmt.Sprintf("usermod -L %s 2>/dev/null || passwd -l %s 2>/dev/null || true", username, username),
 		fmt.Sprintf("usermod -e 1970-01-02 %s 2>/dev/null || chage -E 1 %s 2>/dev/null || true", username, username),
+		fmt.Sprintf("[ \"$(id -u %s)\" = 0 ] || lcm_end_sessions %s", username, username),
 	}, "; ")
 }
 
 // enableUserScript hebt Passwortsperre und Ablaufdatum wieder auf.
 func enableUserScript(username string) string {
-	return strings.Join([]string{
-		fmt.Sprintf("id -u %s >/dev/null 2>&1 || { echo 'unbekanntes konto: %s' >&2; exit 1; }", username, username),
+	return accountFunctions() + "\n" + strings.Join([]string{
+		fmt.Sprintf("lcm_require_login_account %s || exit 1", username),
 		fmt.Sprintf("usermod -U %s 2>/dev/null || passwd -u %s 2>/dev/null || true", username, username),
 		fmt.Sprintf("usermod -e '' %s 2>/dev/null || chage -E -1 %s 2>/dev/null || true", username, username),
 	}, "; ")
@@ -238,7 +244,7 @@ func (s *ProvisioningService) planRemoveServerUser(server *domain.Server, userna
 	if server.RestrictedSudo {
 		return helperCmd("user-remove", username), nil
 	}
-	return removeUserScript(username), nil
+	return removeUserScript(username, server.ServiceUser), nil
 }
 
 // runUserActionAndRescan führt das Aktions-Skript aus und erhebt die Konten
@@ -290,19 +296,34 @@ func (s *ProvisioningService) guardServerUserAction(server *domain.Server, usern
 	if err := ensureNotRouterOS(server); err != nil {
 		return err
 	}
-	if allowManaged {
-		return nil
-	}
-	assigned, err := s.linux.AssignedForServer(server.ID)
+	managed, err := s.isManaged(server.ID, username)
 	if err != nil {
 		return err
 	}
-	for i := range assigned {
-		if assigned[i].Username == username {
-			return ErrServerUserManaged
+	if managed {
+		// Verteilte Konten ohne Login-Shell fehlen in der Übersicht, sperrbar
+		// bleiben sie.
+		if allowManaged {
+			return nil
+		}
+		return ErrServerUserManaged
+	}
+	return s.requireListed(server.ID, username)
+}
+
+// requireListed verlangt, dass der letzte Scan das Konto erfasst hat. Er
+// nimmt nur anmeldefähige Konten auf, System- und Dienstkonten bleiben so tabu.
+func (s *ProvisioningService) requireListed(serverID uint, username string) error {
+	users, err := s.servers.FindServerUsers(serverID)
+	if err != nil {
+		return err
+	}
+	for i := range users {
+		if users[i].Username == username {
+			return nil
 		}
 	}
-	return nil
+	return ErrServerUserUnknown
 }
 
 // isManaged meldet, ob das Konto von LCM auf diesen Server verteilt wird.

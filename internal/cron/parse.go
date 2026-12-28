@@ -8,9 +8,11 @@
 // Administratoren haben ihre Ausdrücke unter der alten Bibliothek
 // gespeichert. Deshalb gleichen Annahme, Fehlertexte und Termine ihr bis in
 // die Eigenheiten hinein; testdata/golden.jsonl hält ihr Verhalten fest
-// (Generator in testdata/gen), und golden_test.go prüft dagegen. Einzige
-// Abweichung: Ein Zeitzonen-Präfix ohne folgendes Leerzeichen („TZ=UTC") ließ
-// die alte Bibliothek in einen Panic laufen, hier ist es ein Fehler.
+// (Generator in testdata/gen), und golden_test.go prüft dagegen. Zwei
+// Abweichungen: Ein Zeitzonen-Präfix ohne folgendes Leerzeichen („TZ=UTC")
+// ließ die alte Bibliothek in einen Panic laufen, hier ist es ein Fehler. Und
+// ein Feld nur aus Kommas, das nie träfe, wird abgelehnt: Die Suche nach einem
+// Termin liefe damit Minute für Minute fünf Jahre weit.
 package cron
 
 import (
@@ -95,8 +97,7 @@ func splitLocation(spec string) (*time.Location, string, error) {
 }
 
 // parseField liest eine kommagetrennte Liste von Bereichen. Leere Einträge
-// („1,,15" oder nur „,") überspringt es; ein Feld ohne jeden Eintrag trifft
-// nie.
+// („1,,15") überspringt es; ein Feld ohne jeden Eintrag ist ein Fehler.
 func parseField(field string, r bounds) (uint64, error) {
 	var bits uint64
 	for expr := range strings.SplitSeq(field, ",") {
@@ -108,6 +109,9 @@ func parseField(field string, r bounds) (uint64, error) {
 			return 0, err
 		}
 		bits |= bit
+	}
+	if bits == 0 {
+		return 0, fmt.Errorf("field without any value: %s", field)
 	}
 	return bits, nil
 }

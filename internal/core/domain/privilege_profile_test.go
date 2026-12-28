@@ -108,6 +108,127 @@ func TestAusbruchsArgumenteBrauchenBestaetigung(t *testing.T) {
 	}
 }
 
+// TestStartprogrammeBrauchenArgumente: Ohne Argumente erlaubt sudo jeden
+// Aufruf - bei diesen Programmen heißt das, beliebige Befehle zu starten.
+func TestStartprogrammeBrauchenArgumente(t *testing.T) {
+	for _, cmd := range []string{
+		"/usr/bin/find", "/usr/bin/tar", "/usr/bin/rsync", "/usr/bin/cpio", "/usr/bin/zip",
+		"/usr/bin/git", "/usr/bin/make", "/usr/bin/ssh", "/usr/bin/scp", "/usr/bin/curl",
+		"/usr/bin/wget", "/usr/bin/dpkg", "/usr/bin/rpm", "/usr/bin/dnf5", "/usr/bin/microdnf",
+	} {
+		for _, confirmed := range []bool{false, true} {
+			if err := ValidateSudoCommand(cmd, confirmed); !errors.Is(err, ErrSudoCommandNoArgs) {
+				t.Errorf("%q (bestätigt=%v): erwartet ErrSudoCommandNoArgs, bekam %v", cmd, confirmed, err)
+			}
+		}
+	}
+	for _, cmd := range []string{"/usr/bin/rsync -a /srv/www /backup", "/usr/bin/tar -cf /backup/etc.tar /etc/nginx"} {
+		if err := ValidateSudoCommand(cmd, false); err != nil {
+			t.Errorf("%q abgewiesen: %v", cmd, err)
+		}
+	}
+}
+
+// TestStartprogrammeSindRootGleich: Sie führen aus, was in ihren Argumenten
+// steht - auch unter versionierten Namen und als dynamischer Linker.
+func TestStartprogrammeSindRootGleich(t *testing.T) {
+	for _, cmd := range []string{
+		"/usr/bin/timeout 0 /bin/bash", "/usr/bin/systemd-run /bin/bash", "/usr/bin/nice /bin/bash",
+		"/usr/bin/nohup /bin/bash", "/usr/bin/setsid /bin/bash", "/usr/bin/stdbuf -o0 /bin/bash",
+		"/usr/bin/flock /tmp/l /bin/bash", "/usr/bin/ionice /bin/bash", "/usr/sbin/runuser -u root /bin/bash",
+		"/lib64/ld-linux-x86-64.so.2 /bin/bash", "/lib/ld-musl-x86_64.so.1 /bin/bash",
+		"/usr/bin/ld.so /bin/bash", "/usr/bin/perl5.36-x86_64-linux-gnu /opt/x.pl",
+	} {
+		var rootEquivalent *ErrRootEquivalent
+		if err := ValidateSudoCommand(cmd, false); !errors.As(err, &rootEquivalent) {
+			t.Errorf("%q: erwartet root-gleichwertig, bekam %v", cmd, err)
+		}
+		if err := ValidateSudoCommand(cmd, true); err != nil {
+			t.Errorf("%q muss mit bestätigung durchgehen, bekam %v", cmd, err)
+		}
+	}
+}
+
+// TestUnterkommandosMitRootWirkung: Einige Unteraktionen von systemctl und
+// der Container-Werkzeuge führen am Wirt zu Root, der Rest bleibt frei.
+func TestUnterkommandosMitRootWirkung(t *testing.T) {
+	for cmd, root := range map[string]bool{
+		"/usr/bin/systemctl --no-pager edit nginx":                true,
+		"/usr/bin/systemctl --no-pager link /tmp/x.service":       true,
+		"/usr/bin/systemctl --no-pager enable /tmp/x.service":     true,
+		"/usr/bin/docker run -v /:/host alpine":                   true,
+		"/usr/bin/docker container create alpine":                 true,
+		"/usr/bin/docker cp web:/tmp/x /etc/cron.d/x":             true,
+		"/usr/bin/podman run alpine":                              true,
+		"/usr/bin/docker compose -f /opt/x/compose.yml run web":   true,
+		"/usr/bin/systemctl --no-pager enable nginx":              false,
+		"/usr/bin/systemctl --no-pager restart nginx":             false,
+		"/usr/bin/docker restart web":                             false,
+		"/usr/bin/docker exec web nginx -t":                       false,
+		"/usr/bin/docker compose -f /opt/x/docker-compose.yml ps": false,
+		"/usr/local/bin/backup create":                            false,
+	} {
+		var rootEquivalent *ErrRootEquivalent
+		err := ValidateSudoCommand(cmd, false)
+		if got := errors.As(err, &rootEquivalent); got != root {
+			t.Errorf("%q: root-gleichwertig=%v erwartet, bekam %v", cmd, root, err)
+		}
+	}
+}
+
+// TestPaketverwaltungUndStartskripteSindGesperrt: Eine eigene Paketquelle
+// installiert beim nächsten Lauf als root, und diese Verzeichnisse führt das
+// System als root aus.
+func TestPaketverwaltungUndStartskripteSindGesperrt(t *testing.T) {
+	for _, p := range []string{
+		"/etc/yum.conf", "/etc/yum.repos.d", "/etc/yum/vars", "/etc/dnf", "/etc/zypp/repos.d",
+		"/etc/pacman.conf", "/etc/pacman.d", "/etc/apk/repositories", "/etc/rpm", "/var/lib/rpm",
+		"/etc/kernel", "/etc/grub.d", "/etc/default/grub", "/etc/local.d", "/etc/conf.d",
+		"/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/passwd-", "/etc/group-",
+	} {
+		if err := ValidatePathRule(p, PathModeReadWrite); err == nil {
+			t.Errorf("%s: Schreibrecht angenommen", p)
+		}
+		if err := ValidateEditPath(p); err == nil {
+			t.Errorf("%s: sudoedit angenommen", p)
+		}
+	}
+	if err := ValidateEditPath("/etc/default/minio"); err != nil {
+		t.Errorf("/etc/default/minio abgelehnt: %v", err)
+	}
+}
+
+// Wer die Konfiguration von LCM oder seinem Agent ändert, hat alle verwalteten
+// Server; die Netzwerk-Skripte von RHEL und SUSE laufen als root.
+func TestLCMKonfigurationUndNetzwerkSkripteSindGesperrt(t *testing.T) {
+	for _, p := range []string{
+		"/etc/lcm", "/etc/lcm/config.json", "/etc/lcm-agent", "/etc/lcm-agent/config.json",
+		"/etc/sysconfig/network-scripts", "/etc/sysconfig/network/scripts/x",
+	} {
+		if ValidatePathRule(p, PathModeRead) == nil || ValidateEditPath(p) == nil {
+			t.Errorf("%s: Freigabe angenommen", p)
+		}
+	}
+	for _, p := range []string{"/etc/default", "/etc/sysconfig"} {
+		if ValidatePathRule(p, PathModeReadWrite) == nil {
+			t.Errorf("%s: Schreibrecht auf das ganze Verzeichnis angenommen", p)
+		}
+	}
+	if err := ValidateEditPath("/etc/sysconfig/memcached"); err != nil {
+		t.Errorf("einzelne Datei abgelehnt: %v", err)
+	}
+}
+
+// TestSudoersSchreibweise: In sudoers muss ein Doppelpunkt in den Argumenten
+// maskiert stehen, sonst verwirft visudo die ganze Datei.
+func TestSudoersSchreibweise(t *testing.T) {
+	got := SudoersCommand("/usr/bin/apt-get -o Dpkg::Options::=--force-confold upgrade")
+	want := `/usr/bin/apt-get -o Dpkg\:\:Options\:\:=--force-confold upgrade`
+	if got != want {
+		t.Errorf("bekam %q, erwartet %q", got, want)
+	}
+}
+
 // TestPagerBekommtNoPager: `systemctl status` schickt seine Ausgabe durch
 // einen Pager, der dann ALS ROOT läuft - in `less` genügt `!sh` für eine
 // Root-Shell. Ein vermeintlich lesendes Kommando wäre damit ein voller

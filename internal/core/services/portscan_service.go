@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/netguard"
 	"LCM/internal/infrastructure/portscan"
 	"LCM/internal/storage/repositories"
 )
@@ -131,7 +133,11 @@ func (s *PortScanService) run(job *domain.Job, server *domain.Server) {
 
 // scan bestimmt die Adressen und prüft die Ports.
 func (s *PortScanService) scan(ctx context.Context, jobID string, server *domain.Server) (domain.PortScanResult, error) {
-	addrs, err := portscan.Targets(ctx, server.Host, splitAddresses(server.IPAddresses), s.lookup)
+	reported, err := s.reportedAddresses(ctx, server)
+	if err != nil {
+		return domain.PortScanResult{}, err
+	}
+	addrs, err := portscan.Targets(ctx, server.Host, reported, s.lookup)
 	if err != nil {
 		return domain.PortScanResult{}, err
 	}
@@ -145,6 +151,36 @@ func (s *PortScanService) scan(ctx context.Context, jobID string, server *domain
 		return domain.PortScanResult{}, err
 	}
 	return buildResult(addrs, probes), nil
+}
+
+// reportedAddresses sind die vom Server gemeldeten Adressen, ohne die anderer
+// verwalteter Server und ohne die des LCM-Rechners: Die Angabe stammt vom
+// Server selbst und bestimmt, wohin LCM verbindet.
+func (s *PortScanService) reportedAddresses(ctx context.Context, server *domain.Server) ([]string, error) {
+	all, err := s.servers.FindAllUnscoped()
+	if err != nil {
+		return nil, err
+	}
+	taken := map[netip.Addr]bool{}
+	for _, other := range all {
+		if other.ID == server.ID {
+			continue
+		}
+		for _, raw := range append(splitAddresses(other.IPAddresses), other.Host) {
+			if addr, ok := portscan.ParseReported(raw); ok {
+				taken[addr] = true
+			}
+		}
+	}
+	// Ist der Server der LCM-Rechner selbst, sind dessen Adressen die eigenen.
+	self := domain.PointsToOwnMachine(server.Host)
+	return slices.DeleteFunc(splitAddresses(server.IPAddresses), func(raw string) bool {
+		addr, ok := portscan.ParseReported(raw)
+		if !ok || taken[addr] {
+			return true
+		}
+		return !self && errors.Is(netguard.Guard{}.Check(ctx, addr.String(), true), netguard.ErrBlocked)
+	}), nil
 }
 
 // splitAddresses zerlegt das kommagetrennte Adress-Inventar des Servers.

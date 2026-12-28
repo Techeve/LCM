@@ -10,10 +10,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// startTestSSHServer startet einen minimalen In-Process-SSH-Server für genau
-// eine Verbindung (Handshake + Auth, keine Sessions) und liefert Adresse +
-// Host-Key-Fingerprint zurück.
-func startTestSSHServer(t *testing.T, config *ssh.ServerConfig) (addr, fingerprint string) {
+// testSigner erzeugt einen Host-Key für einen Testserver.
+func testSigner(t *testing.T) ssh.Signer {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -23,6 +21,15 @@ func startTestSSHServer(t *testing.T, config *ssh.ServerConfig) (addr, fingerpri
 	if err != nil {
 		t.Fatalf("signer: %v", err)
 	}
+	return signer
+}
+
+// startTestSSHServer startet einen minimalen In-Process-SSH-Server für genau
+// eine Verbindung (Handshake + Auth, keine Sessions) und liefert Adresse +
+// Host-Key-Fingerprint zurück.
+func startTestSSHServer(t *testing.T, config *ssh.ServerConfig) (addr, fingerprint string) {
+	t.Helper()
+	signer := testSigner(t)
 	config.AddHostKey(signer)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

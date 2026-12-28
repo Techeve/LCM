@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -67,11 +68,11 @@ func TestSSHLoggingRedactsPasswords(t *testing.T) {
 	if _, _, err := env.LinuxUsers.ConsumeActivation(token, services.LinuxActivationInput{Password: secret}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Sync erzeugt das chpasswd-Kommando - im Protokoll muss das Passwort weg sein.
+	// Das Passwort geht über stdin, und den schreibt das Protokoll nicht mit.
 	if _, err := env.Prov.SyncUsers(server, "admin"); err != nil {
 		t.Fatal(err)
 	}
@@ -95,12 +96,9 @@ func TestSSHLoggingRedactsPasswords(t *testing.T) {
 			// "chpasswd -e" (setzt das unbrauchbare '*' auf BusyBox).
 			if strings.Contains(cmd.Command, "chpasswd") && strings.Contains(cmd.Command, "deployer") {
 				checkedChpasswd = true
-				if !strings.Contains(cmd.Command, "«redacted»") {
-					t.Errorf("chpasswd-kommando nicht redigiert: %q", cmd.Command)
-				}
-				// Der übrige Kontext (z.B. das chown des Home-Verzeichnisses)
+				// Der übrige Kontext (z.B. das Schreiben der Schlüssel)
 				// muss erhalten bleiben - Redaction darf nicht überschießen.
-				if !strings.Contains(cmd.Command, "chown -R deployer") {
+				if !strings.Contains(cmd.Command, "lcm_authorized_keys deployer") {
 					t.Errorf("redaction hat nützlichen kontext verschluckt: %q", cmd.Command)
 				}
 			}
@@ -213,4 +211,43 @@ func truncateForMsg(s string) string {
 		return s[:1500] + " …"
 	}
 	return s
+}
+
+// TestFremdeSSHSitzungIstWieUnbekannt: Wer den Server nicht sieht, bekommt für
+// seine Sitzung dieselbe Antwort wie für eine Kennung, die es nicht gibt - so
+// lassen sich keine Sitzungen abzählen. Das gilt auch für Alt-Sitzungen ohne
+// Server, die nur Admins sehen.
+func TestFremdeSSHSitzungIstWieUnbekannt(t *testing.T) {
+	env := newTestEnv(t)
+	server := joinTestServer(t, env, "web01")
+	sessions, err := env.SSHLogs.ServerSessions(repositories.ScopeAll(), server, 0)
+	if err != nil || len(sessions) == 0 {
+		t.Fatalf("keine Sitzung vom Join: %v", err)
+	}
+	legacy := domain.SSHSession{ID: "alt-ohne-server", Purpose: "join:alt"}
+	if err := env.DB().Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		scope repositories.AccessScope
+		id    string
+		found bool
+	}{
+		{"Admin, Sitzung eines Servers", repositories.ScopeAll(), sessions[0].ID, true},
+		{"Admin, Alt-Sitzung", repositories.ScopeAll(), legacy.ID, true},
+		{"fremder Verwalter", repositories.ScopeManager(999), sessions[0].ID, false},
+		{"Verwalter, Alt-Sitzung", repositories.ScopeManager(999), legacy.ID, false},
+		{"unbekannte Kennung", repositories.ScopeManager(999), "gibt-es-nicht", false},
+	}
+	for _, tc := range cases {
+		session, err := env.SSHLogs.Session(tc.scope, tc.id)
+		if tc.found && (err != nil || session == nil) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if !tc.found && !errors.Is(err, repositories.ErrNotFound) {
+			t.Errorf("%s: %v, erwartet ErrNotFound", tc.name, err)
+		}
+	}
 }

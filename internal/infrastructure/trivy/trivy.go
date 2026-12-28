@@ -49,6 +49,9 @@ type Target struct {
 	OSVersionID    string // VERSION_ID, z.B. "22.04"/"12"/"9.3"
 	PackageManager string // apt/dnf/yum/zypper
 	Packages       []domain.Package
+	// RunningKernel ist der laufende Kernel (`uname -r`). Gehört er zu einem Paket,
+	// sucht der Scan auch nach Lücken im Kernel (newestKernel).
+	RunningKernel string
 }
 
 // Trivy ist die Scanner-Implementierung. Sie besitzt alles, was unabhängig
@@ -283,6 +286,11 @@ func parseReport(out []byte, mgr string) ([]domain.Vulnerability, error) {
 	for _, res := range report.Results {
 		for _, v := range res.Vulnerabilities {
 			if v.VulnerabilityID == "" {
+				continue
+			}
+			// Am Kernel sind stets Tausende Lücken ohne Fix offen. Sie blähten
+			// die Datenbank auf, und niemand kann etwas tun.
+			if v.FixedVersion == "" && strings.HasPrefix(v.PkgName, domain.KernelImagePrefix) {
 				continue
 			}
 			vulns = append(vulns, domain.Vulnerability{

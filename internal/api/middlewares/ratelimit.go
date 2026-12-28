@@ -40,13 +40,24 @@ const apiKeySweepInterval = time.Second
 // Für Multi-Instanz-Deployments hinter einem Load-Balancer gehört das
 // Limit stattdessen in den Proxy oder einen geteilten Store (z.B. Redis).
 func APIKeyRateLimit(maxPerMinute int) fiber.Handler {
+	return keyRateLimit(maxPerMinute, "X-API-Key")
+}
+
+// MCPKeyRateLimit ist dasselbe Limit für den MCP-Listener, dessen Schlüssel
+// als Bearer-Token in Authorization steht.
+func MCPKeyRateLimit(maxPerMinute int) fiber.Handler {
+	return keyRateLimit(maxPerMinute, fiber.HeaderAuthorization)
+}
+
+// keyRateLimit zählt je Inhalt der Kopfzeile header; ohne sie zählt nichts.
+func keyRateLimit(maxPerMinute int, header string) fiber.Handler {
 	if maxPerMinute <= 0 {
 		return func(c fiber.Ctx) error { return c.Next() }
 	}
 	limiter := newAPIKeyLimiter(maxAPIKeyBuckets)
 
 	return func(c fiber.Ctx) error {
-		apiKey := c.Get("X-API-Key")
+		apiKey := c.Get(header)
 		if apiKey == "" {
 			return c.Next()
 		}

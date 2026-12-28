@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/netguard"
 )
 
 // Checker abstrahiert den Update-Check (Fake in Tests, analog trivy.Scanner).
@@ -65,10 +66,18 @@ type cachedToken struct {
 	expires time.Time
 }
 
-// New erstellt einen Registry-Client (15 s Timeout pro Request).
-func New() *Client {
+// maxTokenBody begrenzt die Antwort des Token-Endpunkts. Anonyme Token sind
+// wenige Kilobyte groß; der Endpunkt ist fremd, und gecacht wird je Scope.
+const maxTokenBody = 64 << 10
+
+// New erstellt einen Registry-Client (15 s Timeout pro Request). Registry und
+// Token-Endpunkt nennt das Inventar verwalteter Server bzw. die Antwort der
+// Registry, deshalb laufen beide durch die Netzregel.
+func New() *Client { return newClient(netguard.Guard{}) }
+
+func newClient(guard netguard.Guard) *Client {
 	return &Client{
-		http:    &http.Client{Timeout: 15 * time.Second},
+		http:    guard.Client(15 * time.Second),
 		tokens:  map[string]cachedToken{},
 		baseURL: func(host string) string { return "https://" + apiHost(host) },
 	}
@@ -81,6 +90,9 @@ func (c *Client) CheckDigest(ctx context.Context, ref string) Result {
 		return Result{Status: domain.DockerCheckError, Err: err.Error()}
 	}
 	manifestURL := c.baseURL(host) + "/v2/" + repo + "/manifests/" + url.PathEscape(tag)
+	// Die Registry darf im eigenen Netz liegen, ihr Token-Endpunkt nur, wenn
+	// er zu ihr gehört.
+	ctx = netguard.Named(ctx, hostname(apiHost(host)))
 
 	// 1. Versuch ohne Token - offene Registries antworten direkt, alle
 	// anderen mit 401 + WWW-Authenticate (Bearer-Realm für anonyme Token).
@@ -161,7 +173,7 @@ func (c *Client) anonymousToken(ctx context.Context, challenge, repo string) (st
 	params := parseWWWAuthenticate(challenge)
 	realm := params["realm"]
 	if realm == "" {
-		return "", fmt.Errorf("keine bearer-challenge (WWW-Authenticate: %q)", challenge)
+		return "", fmt.Errorf("keine bearer-challenge (WWW-Authenticate: %.200q)", challenge)
 	}
 	scope := params["scope"]
 	if scope == "" {
@@ -198,8 +210,9 @@ func (c *Client) anonymousToken(ctx context.Context, challenge, repo string) (st
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", err
+	// Die Grenze gilt für die entpackten Bytes: net/http packt gzip selbst aus.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenBody)).Decode(&body); err != nil {
+		return "", fmt.Errorf("antwort des token-endpunkts: %w", err)
 	}
 	token := body.Token
 	if token == "" {
@@ -216,6 +229,12 @@ func (c *Client) anonymousToken(ctx context.Context, challenge, repo string) (st
 	c.tokens[cacheKey] = cachedToken{token: token, expires: time.Now().Add(ttl - 5*time.Second)}
 	c.mu.Unlock()
 	return token, nil
+}
+
+// hostname nimmt einer Registry-Angabe den Port und die Klammern.
+func hostname(hostport string) string {
+	u := url.URL{Host: hostport}
+	return u.Hostname()
 }
 
 // parseWWWAuthenticate zerlegt eine Bearer-Challenge wie

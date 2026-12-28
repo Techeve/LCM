@@ -164,7 +164,7 @@ func uninstallScript(restricted bool, mgr, tool string) string {
 func allowlistUpdateScript(restricted bool, tool, srcIP string, extra []string) string {
 	ips := allowlistIPs(srcIP, extra)
 	if tool == SecurityToolCrowdSec {
-		step, _ := crowdsecConfigureStep(restricted, "", CrowdSecConfig{}, ips)
+		step, _, _ := crowdsecConfigureStep(restricted, "", CrowdSecConfig{}, ips)
 		return step
 	}
 	return fail2banConfigStep(restricted, ips)

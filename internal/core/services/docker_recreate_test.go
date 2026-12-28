@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -95,8 +94,7 @@ func TestRecreateBodyRejectsOtherThanOneContainer(t *testing.T) {
 // erstellt den neuen aus dem Body und stellt bei jedem Fehler den alten wieder
 // her. Das überholte Image geht ohne -f weg.
 func TestRecreateScriptOrderAndRollback(t *testing.T) {
-	body := []byte(`{"Image":"redis:7"}`)
-	script := recreateScript("cache", "redis:7", "sha256:old", body)
+	script := recreateScript("cache", "redis:7", "sha256:old")
 
 	pull := strings.Index(script, "docker pull 'redis:7'")
 	stop := strings.Index(script, "docker stop 'cache'")
@@ -113,15 +111,19 @@ func TestRecreateScriptOrderAndRollback(t *testing.T) {
 	if !strings.Contains(script, "docker image rm 'sha256:old' >/dev/null 2>&1") || strings.Contains(script, "image rm -f") {
 		t.Errorf("überholtes image muss ohne -f entfernt werden:\n%s", script)
 	}
-	// Der Body steckt base64-kodiert im Skript - und kommt unverändert an.
-	enc := base64.StdEncoding.EncodeToString(body)
-	if !strings.Contains(script, enc) {
-		t.Errorf("create-body fehlt im skript")
+	// Der Body kommt von stdin, und kein Schritt davor verbraucht sie.
+	if !strings.Contains(script, "--data-binary @-") {
+		t.Errorf("create-anfrage wird nicht von stdin gelesen:\n%s", script)
+	}
+	for _, step := range []string{"docker pull 'redis:7' >/dev/null </dev/null", "docker stop 'cache' >/dev/null </dev/null"} {
+		if !strings.Contains(script, step) {
+			t.Errorf("%q fehlt:\n%s", step, script)
+		}
 	}
 }
 
 func TestRecreateScriptWithoutOldImageID(t *testing.T) {
-	script := recreateScript("cache", "redis:7", "", []byte(`{}`))
+	script := recreateScript("cache", "redis:7", "")
 	if strings.Contains(script, "docker image rm") {
 		t.Errorf("ohne alte image-id darf nichts gelöscht werden:\n%s", script)
 	}

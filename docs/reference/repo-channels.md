@@ -112,15 +112,16 @@ curl -fsSL https://repo.techeve.de/setup.sh | sudo sh -s -- --beta
 curl -fsSL https://repo.techeve.de/setup.sh | sudo sh -s -- --uninstall
 ```
 
-`setup.sh` nimmt die erste Paketverwaltung, die es findet (Reihenfolge: apt,
-dnf, zypper, apk, pacman), legt Schlüssel und Quelle an und liest den Index
-einmal ein. Es lässt sich wiederholen.
+`setup.sh` wählt die Paketverwaltung nach der Distribution (`/etc/os-release`).
+Nur wenn die Distribution unbekannt ist, nimmt es die erste, die es findet
+(Reihenfolge: apt, dnf, zypper, apk, pacman). Dann legt es Schlüssel und Quelle
+an und liest den Index einmal ein. Es lässt sich wiederholen.
 
 | Aufruf | Wirkung |
 |---|---|
 | ohne Option | Kanal Community |
 | `--beta` | Kanal Beta statt Community |
-| `--uninstall` (auch `--remove`) | entfernt Quelle und Schlüssel, nicht die installierten Pakete |
+| `--uninstall` (auch `--remove`) | entfernt Quelle und Schlüssel aus allen Paketverwaltungen des Rechners, nicht die installierten Pakete |
 | `--help` | zeigt die Hilfe |
 | `SUITE=beta` (nur apt) | wählt wie `--beta` den Kanal Beta |
 | `TECHEVE_REPO_URL=<Adresse>` | ersetzt `https://repo.techeve.de`, zum Beispiel für Tests oder einen eigenen Server |
@@ -132,15 +133,18 @@ Was du wissen solltest:
   apt tauscht es die Suite in `techeve.sources` aus. Willst du bei apt Beta
   **neben** Community, nimm den Wechsel in LCM (siehe
   [Beta-Kanal: ohne Subscription, ohne Konsole](#beta-kanal-ohne-subscription-ohne-konsole)).
+  Bei dnf und zypper ersetzt es nur den Abschnitt `[techeve-lcm]` der Repo-Datei,
+  andere Abschnitte bleiben stehen.
 - **Der Agent bleibt auf seiner Version.** Das Paket `lcm-agent` hält sich nach
   der Installation selbst fest, damit ein Systemupdate ihn nicht verschiebt
   (apt, ab Agent 2.4: Datei in `/etc/apt/preferences.d/`, dnf: `exclude=lcm-agent` in der
   Quelle, zypper: Paketsperre, pacman: `IgnorePkg`). `setup.sh` trägt das nicht
   vorab ein, damit die erste Installation ohne Umweg geht; ein erneuter Lauf
-  behält ein vorhandenes `exclude`. Aktualisiert wird der Agent über LCM (ab LCM 2.4), siehe
+  behält alle vorhandenen `exclude`-Zeilen der Quelle. Aktualisiert wird der Agent über LCM (ab LCM 2.4), siehe
   [Unterstützte Systeme](/reference/supported-systems/#lcm-agent).
-- **dnf und zypper:** `--uninstall` entfernt nur die Quelle. Den importierten
-  Schlüssel behält die rpm-Datenbank.
+- **dnf und zypper:** `--uninstall` entfernt die Quelle und auch den
+  Techeve-Schlüssel aus der rpm-Datenbank. Nutzt eine andere Paketquelle (eine
+  `.repo`-Datei) noch denselben Schlüssel, bleibt er.
 - **pacman:** `--uninstall` entfernt den Abschnitt `[techeve]` und genau den
   Techeve-Schlüssel, dessen Fingerabdruck in `/etc/pacman.d/techeve-packages.asc`
   steht. Ist der Fingerabdruck nicht zu ermitteln, bleibt der Schlüsselbund
@@ -289,8 +293,9 @@ Die Subscription wird direkt in der LCM-Oberfläche verwaltet. Dazu fragt LCM de
    vollständiger Rückbau. Der Rückweg („Community-Kanal") bricht ab, statt
    eine Maschine ohne Paketquelle zurückzulassen.
 
-Key und Zugangsschlüssel liegen AES-GCM-verschlüsselt in der Datenbank; im
-SSH-Protokoll des Umstell-Jobs wird der Zugangsschlüssel redigiert.
+Key und Zugangsschlüssel liegen AES-GCM-verschlüsselt in der Datenbank. Beim
+Umstellen geht der Zugangsschlüssel über die Standardeingabe und steht in keinem
+Befehl.
 
 ### Beta-Kanal: ohne Subscription, ohne Konsole
 

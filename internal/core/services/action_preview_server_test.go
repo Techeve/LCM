@@ -321,7 +321,7 @@ func TestPreviewMatchesRunSecurityTools(t *testing.T) {
 func TestPreviewSecurityToolMasksLapiSecrets(t *testing.T) {
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
-	env.Servers.WithCrowdSecConfig(func(uint) (services.CrowdSecConfig, error) {
+	env.Servers.WithCrowdSecConfig(func(uint, bool) (services.CrowdSecConfig, error) {
 		return services.CrowdSecConfig{LapiURL: "https://lapi.test", LapiLogin: "lcm", LapiPassword: "hunter2geheim"}, nil
 	})
 	in := services.SecurityToolInput{Tool: "crowdsec", LapiMode: "remote"}
@@ -336,8 +336,8 @@ func TestPreviewSecurityToolMasksLapiSecrets(t *testing.T) {
 	if strings.Contains(shown, "aHVudGVyMmdlaGVpbQ") || strings.Contains(shown, "hunter2geheim") {
 		t.Errorf("LAPI-Passwort in der Vorschau:\n%s", shown)
 	}
-	if !hasNote(p, "preview.secrets_masked") {
-		t.Errorf("Hinweis preview.secrets_masked fehlt: %+v", p.Notes)
+	if !hasNote(p, "preview.secret_via_stdin") {
+		t.Errorf("Hinweis preview.secret_via_stdin fehlt: %+v", p.Notes)
 	}
 }
 
@@ -708,6 +708,7 @@ func TestPreviewMatchesRunServerUsers(t *testing.T) {
 		t.Run(tc.action, func(t *testing.T) {
 			env := newTestEnv(t)
 			id := joinTestServer(t, env, "web01")
+			listServerUser(t, env, id, "alice")
 			server, _ := env.Servers.Get(repositories.ScopeAll(), id)
 			assertActionMatchesPreview(t, env, id, tc.action, services.PreviewArgs{Username: "alice"}, false,
 				syncRun(func() (string, error) { return tc.run(env, server) }))
@@ -753,5 +754,16 @@ func TestPreviewReposSecureNenntDieAuswahl(t *testing.T) {
 	}
 	if _, err := env.Servers.PreviewAction(repositories.ScopeAll(), id, services.PreviewReposSecure, services.PreviewArgs{URIs: []string{"http://evil.example/x"}}); !errors.Is(err, services.ErrRepoNotSecurable) {
 		t.Errorf("fremde auswahl: %v", err)
+	}
+}
+
+// listServerUser legt ein Konto in die Benutzer-Übersicht eines Servers.
+func listServerUser(t *testing.T, env *testEnv, serverID uint, name string) {
+	t.Helper()
+	err := repositories.NewServerRepository(env.DB()).ReplaceServerUsers(serverID, []domain.ServerUser{
+		{ServerID: serverID, Username: name, UID: 1000, Shell: "/bin/bash"},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

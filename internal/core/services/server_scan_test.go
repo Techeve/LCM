@@ -2,6 +2,7 @@ package services
 
 import (
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -142,6 +143,22 @@ openssh 9.6p1-150600.3.3`
 	}
 }
 
+// Der CVE-Scan braucht für Rocky und AlmaLinux die Architektur je Paket, die
+// Frühwarnung für openSUSE das Quellpaket.
+func TestParseRPMListLiestArchitekturUndQuellpaket(t *testing.T) {
+	pkgs := parseRPMList("openssl-libs 1:3.0.7-24.el9 x86_64 openssl-3.0.7-24.el9.src.rpm\n" +
+		"tzdata 2024a-1.el9 noarch tzdata-2024a-1.el9.src.rpm\ngpg-pubkey 25db7ae0-63c8b8f1 (none) (none)\nbash 5.1.8-6.el9\n")
+
+	want := []domain.Package{
+		{Name: "openssl-libs", Version: "1:3.0.7-24.el9", Arch: "x86_64", SourceName: "openssl"},
+		{Name: "tzdata", Version: "2024a-1.el9", Arch: "noarch"},
+		{Name: "bash", Version: "5.1.8-6.el9"},
+	}
+	if !reflect.DeepEqual(pkgs, want) {
+		t.Errorf("parseRPMList = %+v, erwartet %+v", pkgs, want)
+	}
+}
+
 // Ein doppelter Paketname darf die Aufnahme nie zum Scheitern bringen -
 // unabhängig von der Paketverwaltung (Sicherheitsnetz zu BUG-006).
 func TestParseDpkgListDeduplicatesByName(t *testing.T) {
@@ -152,6 +169,22 @@ func TestParseDpkgListDeduplicatesByName(t *testing.T) {
 	}
 	if pkgs[0].Name != "bash" || pkgs[0].Version != "5.2.15" {
 		t.Errorf("erster Treffer je Name soll gewinnen, bekam %+v", pkgs[0])
+	}
+}
+
+// Debian und Ubuntu führen Sicherheitslücken unter dem Quellpaket.
+func TestParseDpkgListLiestQuellpaket(t *testing.T) {
+	pkgs := parseDpkgList("openssl 3.0.11-1 openssl 3.0.11-1\nlibssl3 3.0.11-1 openssl 3.0.11-1\nbsdutils 1:2.38.1-5 util-linux 2.38.1-5\nbash 5.2-2+b1 bash 5.2-2\npacman-paket 1.0-1\n")
+
+	want := []domain.Package{
+		{Name: "openssl", Version: "3.0.11-1"},
+		{Name: "libssl3", Version: "3.0.11-1", SourceName: "openssl"},
+		{Name: "bsdutils", Version: "1:2.38.1-5", SourceName: "util-linux", SourceVersion: "2.38.1-5"},
+		{Name: "bash", Version: "5.2-2+b1", SourceVersion: "5.2-2"},
+		{Name: "pacman-paket", Version: "1.0-1"},
+	}
+	if !reflect.DeepEqual(pkgs, want) {
+		t.Errorf("parseDpkgList = %+v, erwartet %+v", pkgs, want)
 	}
 }
 
@@ -248,7 +281,7 @@ func TestDetectProxmoxRecognizesDatacenterManager(t *testing.T) {
 // blieb. Solche Pakete dürfen nicht im Bestand landen, sonst meldet der CVE-Scan
 // Lücken in Software, die gar nicht mehr installiert ist.
 func TestDpkgBestandOhneEntferntePakete(t *testing.T) {
-	status := "ii  curl 8.5.0\nrc  ubuntu-advantage-tools 31.2.3\nhi  nginx 1.24.0\niF  crowdsec 1.8.2\npn  altlast 1.0\n"
+	status := "ii  curl 8.5.0 curl 8.5.0\nrc  ubuntu-advantage-tools 31.2.3 x 1\nhi  nginx 1.24.0 nginx 1.24.0\niF  crowdsec 1.8.2 crowdsec 1.8.2\npn  altlast 1.0 altlast 1.0\n"
 	cmd := exec.Command("sh", "-c", dpkgInstalledFilter)
 	cmd.Stdin = strings.NewReader(status)
 	out, err := cmd.Output()

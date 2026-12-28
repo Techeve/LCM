@@ -38,6 +38,7 @@ func appScanScript(entries []domain.AppCatalogEntry, mgr string) string {
 	var b strings.Builder
 	b.WriteString("TO=''\ncommand -v timeout >/dev/null 2>&1 && TO='timeout " +
 		strconv.Itoa(appVersionTimeout) + "'\n")
+	b.WriteString(appRunFuncs)
 	for _, entry := range entries {
 		markers, err := domain.ParseAppMarkers(entry.Markers)
 		if err != nil {
@@ -80,14 +81,7 @@ func entryScript(entry domain.AppCatalogEntry, markers []domain.AppMarker, mgr s
 	}
 	b.WriteString(`if [ -n "$p" ]; then` + "\n")
 	if cmd := strings.TrimSpace(entry.VersionCommand); cmd != "" {
-		// {path} ist der Fundort. Ohne Treffer eines path-Merkmals steht dort
-		// die Unit-Datei bzw. das Binary - beides brauchbare Bezugspunkte.
-		//
-		// Ausgeführt in einer eigenen Shell mit dem Fundort als Argument: So
-		// wirkt $TO auf das GANZE Kommando und nicht nur auf dessen erstes
-		// Glied, und der Pfad wird übergeben statt in den Text geklebt.
-		inner := strings.ReplaceAll(cmd, "{path}", `"$1"`)
-		b.WriteString("  v=$($TO sh -c " + shellQuote(inner) + ` _ "$p" 2>/dev/null | head -c 4000)` + "\n")
+		b.WriteString(versionRun(cmd))
 		b.WriteString(`  v=$(printf '%s' "$v" | base64 2>/dev/null | tr -d '\n')` + "\n")
 	} else {
 		b.WriteString("  v=''\n")

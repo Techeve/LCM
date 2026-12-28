@@ -7,6 +7,7 @@ import (
 
 	"LCM/internal/core/services"
 	"LCM/internal/infrastructure/sshx"
+	"LCM/internal/storage/repositories"
 )
 
 // TestEnsureOnboardingKeyIdempotent: der Onboarding-Key wird einmal erzeugt
@@ -58,7 +59,7 @@ func TestJoinWithSystemKey(t *testing.T) {
 	env.Dialer.FailPassword = errors.New("password auth disabled")
 
 	server, err := env.Servers.Join(services.JoinRequest{
-		Name: "hardened01", Host: "10.0.0.9", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "hardened01", Host: "10.0.0.9", Port: 22, LoginUser: "root",
 		AuthMethod: services.AuthMethodKey, ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if err != nil {
@@ -79,7 +80,7 @@ func TestPasswordAuthUnavailableMessage(t *testing.T) {
 	env := newTestEnv(t)
 	env.Dialer.FailPassword = errors.New("ssh: handshake failed: ssh: unable to authenticate, attempted methods [none], no supported methods remain")
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "x", Host: "10.0.0.9", LoginUser: "root", LoginPassword: "egal",
 		AuthMethod: services.AuthMethodPassword, ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -94,7 +95,7 @@ func TestJoinKeyWithoutOnboardingKey(t *testing.T) {
 	env := newTestEnv(t)
 	// EnsureOnboardingKey NICHT aufgerufen → kein Key vorhanden.
 	_, err := env.Servers.Join(services.JoinRequest{
-		Name: "x", Host: "10.0.0.9", LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "x", Host: "10.0.0.9", LoginUser: "root",
 		AuthMethod: services.AuthMethodKey, ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if !errors.Is(err, services.ErrNoOnboardingKey) {

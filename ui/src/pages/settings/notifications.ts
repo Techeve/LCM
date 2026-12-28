@@ -35,6 +35,7 @@ const FIELDS: Record<string, string> = {
   'field:port': 'port',
   'field:from': 'from',
   'notification.name_required': 'name',
+  'notification.secret_renew': 'secret',
   'notification.name_taken': 'name',
 };
 

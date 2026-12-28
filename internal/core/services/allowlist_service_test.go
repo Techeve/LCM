@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -87,5 +88,48 @@ func TestDeleteIPAllowlist(t *testing.T) {
 	}
 	if err := env.Settings.DeleteIPAllowlist(l.ID, "admin"); !errors.Is(err, repositories.ErrNotFound) {
 		t.Errorf("doppeltes löschen: erwartet ErrNotFound, bekam %v", err)
+	}
+}
+
+// Eine Liste, die die SSH-Freigabe eines Servers einschränkt oder in einer
+// Gruppenregel ohne Zeitplan steht, lässt sich nicht löschen: Ohne sie ginge
+// SSH für alle auf, oder die Regel schlüge bei jedem Abgleich fehl.
+func TestAllowlistLoeschsperreKenntAlleVerweise(t *testing.T) {
+	cases := []struct {
+		name string
+		use  func(t *testing.T, env *testEnv, listID uint)
+	}{
+		{"SSH-Freigabe eines Servers", func(t *testing.T, env *testEnv, listID uint) {
+			id := joinTestServer(t, env, "web01")
+			sources := fmt.Sprintf(`{"allowlist_ids":[%d]}`, listID)
+			if err := env.DB().Model(&domain.Server{ID: id}).Updates(&domain.Server{FirewallSSHSources: sources}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"Gruppenregel ohne Zeitplan", func(t *testing.T, env *testEnv, listID uint) {
+			groups := repositories.NewGroupRepository(env.DB())
+			group := &domain.ServerGroup{Name: "Web"}
+			if err := groups.Create(group); err != nil {
+				t.Fatal(err)
+			}
+			rule := &domain.Rule{GroupID: group.ID, Name: "Ports", Type: domain.RuleTypeFirewall, Enforce: true,
+				Command: fmt.Sprintf(`[{"port":443,"proto":"tcp","allowlist_ids":[%d]}]`, listID)}
+			if err := groups.CreateRule(rule); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			list, err := env.Settings.SaveIPAllowlist(domain.IPAllowlist{Name: "Büro", Entries: "10.0.0.0/24"}, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.use(t, env, list.ID)
+			if err := env.Settings.DeleteIPAllowlist(list.ID, "admin"); !errors.Is(err, services.ErrAllowlistInUse) {
+				t.Errorf("fehler %v, erwartet ErrAllowlistInUse", err)
+			}
+		})
 	}
 }

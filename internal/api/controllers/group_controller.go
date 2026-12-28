@@ -5,6 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"LCM/internal/api/middlewares"
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/storage/repositories"
@@ -50,7 +51,7 @@ func (ctrl *GroupController) Get(c fiber.Ctx) error {
 	if err != nil {
 		return mapGroupError(err)
 	}
-	return c.JSON(group)
+	return c.JSON(viewGroup(middlewares.CurrentUser(c), group))
 }
 
 type groupRequest struct {

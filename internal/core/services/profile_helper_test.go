@@ -249,6 +249,57 @@ func TestHelperNimmtLCMsEigeneRegelnAn(t *testing.T) {
 	}
 }
 
+// TestSudoersMitDoppelpunktBleibtGueltig: Argumente mit Doppelpunkt stehen
+// maskiert in der Datei; visudo und der Helper nehmen sie so an.
+func TestSudoersMitDoppelpunktBleibtGueltig(t *testing.T) {
+	profile := &domain.PrivilegeProfile{Slug: "web", Name: "Web", SudoRules: []domain.ProfileSudoRule{
+		{Command: "/usr/bin/apt-get -y -o Dpkg::Options::=--force-confold upgrade"},
+	}}
+	content := profileSudoersContent(profile)
+	if !strings.Contains(content, `Dpkg\:\:Options`) {
+		t.Fatalf("doppelpunkt nicht maskiert:\n%s", content)
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if ok, out := profilRegelGeprueft(t, "lcm-prof-web", lines[len(lines)-1]); !ok {
+		t.Errorf("helper lehnt ab:\n%s", out)
+	}
+	visudo, err := exec.LookPath("visudo")
+	if err != nil {
+		t.Skip("kein visudo")
+	}
+	file := filepath.Join(t.TempDir(), "profil")
+	if err := os.WriteFile(file, []byte(content), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(visudo, "-cf", file).CombinedOutput(); err != nil {
+		t.Errorf("visudo: %v\n%s\n%s", err, out, content)
+	}
+}
+
+// TestHelperLehntStartprogrammeAb: Programme ohne feste Argumente, die
+// beliebige Befehle starten, und Startprogramme unter jedem Namen.
+func TestHelperLehntStartprogrammeAb(t *testing.T) {
+	const g = "%lcm-prof-web ALL=(root) NOPASSWD: "
+	for _, cmd := range []string{
+		"/usr/bin/find", "/usr/bin/tar", "/usr/bin/dnf5", "/usr/bin/systemctl --no-pager",
+		"/usr/bin/timeout 0 /bin/bash", "/usr/bin/systemd-run /bin/bash",
+		"/lib64/ld-linux-x86-64.so.2 /bin/bash", "/usr/bin/ld.so /bin/bash",
+		"/usr/bin/perl5.36-x86_64-linux-gnu /opt/x.pl",
+	} {
+		if ok, out := profilRegelGeprueft(t, "lcm-prof-web", g+cmd); ok {
+			t.Errorf("angenommen: %q\n%s", cmd, out)
+		}
+	}
+	for _, cmd := range []string{
+		"/usr/bin/find /srv -name core", "/usr/bin/systemctl --no-pager restart nginx",
+		"/usr/bin/ldapsearch -x", "/usr/local/bin/backup.sh",
+	} {
+		if ok, out := profilRegelGeprueft(t, "lcm-prof-web", g+cmd); !ok {
+			t.Errorf("abgelehnt: %q\n%s", cmd, out)
+		}
+	}
+}
+
 // TestHelperProfilDateiOhneInclude: Kommentar ist nur "#" mit Leerzeichen.
 // "#include" liest eine fremde Datei ein - etwa eine aus dem Home des
 // Service-Users -, "#1000" ist für sudo eine Benutzer-ID.
@@ -306,7 +357,7 @@ func TestRootRegelnFallenImEingeschraenktenModusWeg(t *testing.T) {
 		{Command: "/usr/bin/systemctl --no-pager restart nginx"},
 		{Command: "/usr/bin/vim /etc/nginx/nginx.conf", AllowRootEquivalent: true},
 	}}
-	kept, notes := helperAcceptedRules(profile)
+	kept, notes := helperAcceptedRules(profile, false)
 	if len(kept.SudoRules) != 1 || kept.SudoRules[0].Command != "/usr/bin/systemctl --no-pager restart nginx" {
 		t.Errorf("falsche regeln behalten: %+v", kept.SudoRules)
 	}
@@ -315,6 +366,23 @@ func TestRootRegelnFallenImEingeschraenktenModusWeg(t *testing.T) {
 	}
 	if len(profile.SudoRules) != 2 {
 		t.Error("das profil selbst darf nicht verändert werden")
+	}
+}
+
+// TestRegelnOhneHelperZustimmungFallenSichtbarWeg: Nackte Aufrufe aus
+// früheren Fassungen und - bei veraltetem Helper - Regeln mit Doppelpunkt
+// lehnte der Helper ab. Sie fallen vorher weg, der Rest wird eingerichtet.
+func TestRegelnOhneHelperZustimmungFallenSichtbarWeg(t *testing.T) {
+	profile := &domain.PrivilegeProfile{Slug: "web", SudoRules: []domain.ProfileSudoRule{
+		{Command: "/usr/bin/find"},
+		{Command: "/usr/bin/apt-get -y -o Dpkg::Options::=--force-confold upgrade"},
+		{Command: "/usr/bin/apt-get update"},
+	}}
+	for outdated, want := range map[bool]int{false: 2, true: 1} {
+		kept, notes := helperAcceptedRules(profile, outdated)
+		if len(kept.SudoRules) != want || len(notes) != len(profile.SudoRules)-want {
+			t.Errorf("veraltet=%v: behalten %+v, gemeldet %v", outdated, kept.SudoRules, notes)
+		}
 	}
 }
 
@@ -329,7 +397,8 @@ func TestHelperSperrtDieselbenPfadeWieDieDomaene(t *testing.T) {
 		"/var/lib/lcm", "/var/www", "/home", "/home/anna", "/home/" + domain.DefaultServiceUser + "/.ssh",
 		"/etc/ld.so.preload", "/etc/profile.d/x.sh", "/etc/environment", "/etc/sudoers.d/x",
 		"/etc/sudo.conf", "/etc/pam.d", "/usr/local/bin", "/srv/www", "/root", "/run", "/run/systemd",
-		"/etc/ssh", "/etc/apt/sources.list.d", "/etc/apt/apt.conf.d",
+		"/etc/ssh", "/etc/apt/sources.list.d", "/etc/apt/apt.conf.d", "/etc/yum.repos.d",
+		"/etc/pacman.conf", "/etc/apk", "/var/lib/rpm", "/etc/default/grub", "/etc/shadow-",
 	}
 	for _, p := range paths {
 		for _, mode := range []string{"edit", domain.PathModeRead, domain.PathModeReadWrite, domain.PathModeDeny} {
@@ -386,47 +455,10 @@ func TestHelperNimmtAltesRechtAuchAufGesperrtemPfadZurueck(t *testing.T) {
 	}
 }
 
-// TestHelperSperreLaeuftAbUndVerlaesstProfilgruppen: user-lock setzt im
-// eingeschränkten Modus dasselbe wie der Voll-Modus - Ablaufdatum und
-// Austritt aus den Profilgruppen -, user-ensure hebt LCMs Ablaufdatum auf.
-func TestHelperSperreLaeuftAbUndVerlaesstProfilgruppen(t *testing.T) {
-	lock := helperFunktion(t, "user_lock")
-	for _, must := range []string{`usermod -e 1 "$name"`, `leave_profile_groups "$name"`} {
-		if !strings.Contains(lock, must) {
-			t.Errorf("user-lock ohne %s:\n%s", must, lock)
-		}
-	}
+// TestHelperEntsperrenHebtAblaufAuf: user-ensure hebt LCMs Ablaufdatum auf.
+func TestHelperEntsperrenHebtAblaufAuf(t *testing.T) {
 	if ensure := helperFunktion(t, "user_ensure"); !strings.Contains(ensure, `chage -E -1 "$name"`) {
 		t.Errorf("user-ensure hebt das ablaufdatum nicht auf:\n%s", ensure)
-	}
-}
-
-// TestHelperVerlaesstNurProfilgruppen: Das Konto verlässt alle
-// lcm-prof-Gruppen außer der behaltenen - fremde Gruppen fasst LCM nicht an.
-func TestHelperVerlaesstNurProfilgruppen(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("kein sh")
-	}
-	bin := t.TempDir()
-	log := filepath.Join(bin, "log")
-	for name, body := range map[string]string{
-		"id":      "#!/bin/sh\necho 'anna lcm-prof-web lcm-prof-db users'\n",
-		"gpasswd": "#!/bin/sh\necho \"$*\" >> " + log + "\n",
-	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	script := helperDefinitionen(t) + "\nleave_profile_groups anna lcm-prof-db\n"
-	cmd := exec.Command(sh, "-c", script)
-	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	got, _ := os.ReadFile(log)
-	if strings.TrimSpace(string(got)) != "-d anna lcm-prof-web" {
-		t.Errorf("ausgetreten: %q", got)
 	}
 }
 

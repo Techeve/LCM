@@ -60,9 +60,23 @@ func main() {
 
 	srv := newServer(*binary, *cacheDir, token)
 	slog.Info("trivyd gestartet", "address", *addr, "cache", *cacheDir)
-	if err := http.ListenAndServe(*addr, srv.routes()); err != nil { //nolint:gosec // Zeitlimits setzt der Aufrufer; hier zaehlt der lange DB-Download
+	if err := newHTTPServer(*addr, srv.routes()).ListenAndServe(); err != nil {
 		slog.Error("trivyd beendet", "error", err)
 		os.Exit(1)
+	}
+}
+
+// newHTTPServer begrenzt, wie lange eine Anfrage zum Ankommen braucht. Eine
+// Schreibfrist gibt es nicht: Scan und Datenbank-Download dauern Minuten, ihre
+// Grenzen setzen die Handler selbst.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute, // ein SBOM von 32 MiB aus dem Container-Netz
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    16 << 10,
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/infrastructure/sshx"
+	"LCM/internal/storage/repositories"
 )
 
 // scanAntwort ist eine plausible Ausgabe des Benutzer-Scans.
@@ -21,7 +22,7 @@ func joinPlainServer(t *testing.T, env *testEnv, name string) *domain.Server {
 	env.Dialer.Responses["sudo -n id -u"] = sshx.FakeResponse{Output: "0\n"}
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "apt-get\n"}
 	env.Dialer.Responses["os-release"] = sshx.FakeResponse{Output: "NAME=\"Debian GNU/Linux\"\n"}
-	server, err := env.Servers.Join(services.JoinRequest{
+	server, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: name, Host: name + ".test", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -43,7 +44,7 @@ func TestServerUsersRefreshUndListe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatalf("zuordnen: %v", err)
 	}
 
@@ -86,7 +87,7 @@ func TestServerUserGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,6 +119,7 @@ func TestServerUserDisableLaeuftUndErhebtNeu(t *testing.T) {
 	env.Dialer.Responses["getent passwd"] = sshx.FakeResponse{Output: scanResponse}
 	server := joinPlainServer(t, env, "disablesrv")
 
+	listServerUser(t, env, server.ID, "gast")
 	env.Dialer.Commands = nil
 	if _, err := env.Prov.SetServerUserDisabled(server, "gast", true, "admin"); err != nil {
 		t.Fatalf("deaktivieren: %v", err)
@@ -195,5 +197,29 @@ func TestZugangsbenutzerZeigtSeineAnmeldungen(t *testing.T) {
 		if users[i].Username == "root" && (users[i].LoginsFromLCM || users[i].LoginCount != 0) {
 			t.Errorf("root fälschlich aus dem LCM-Protokoll gefüllt: %+v", users[i])
 		}
+	}
+}
+
+// TestServerUserNurAusDerUebersicht: System- und Dienstkonten stehen nicht in
+// der Übersicht und lassen sich darüber weder sperren noch entfernen.
+func TestServerUserNurAusDerUebersicht(t *testing.T) {
+	env := newTestEnv(t)
+	env.Dialer.Responses["getent passwd"] = sshx.FakeResponse{Output: scanResponse}
+	server := joinPlainServer(t, env, "syssrv")
+	if _, err := env.Prov.RefreshServerUsers(server, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.Commands = nil
+
+	for _, name := range []string{"www-data", "postgres"} {
+		if _, err := env.Prov.RemoveServerUser(server, name, "admin"); !errors.Is(err, services.ErrServerUserUnknown) {
+			t.Errorf("%s entfernbar: %v", name, err)
+		}
+		if _, err := env.Prov.SetServerUserDisabled(server, name, true, "admin"); !errors.Is(err, services.ErrServerUserUnknown) {
+			t.Errorf("%s sperrbar: %v", name, err)
+		}
+	}
+	if got := env.recordedCommands(); len(got) != 0 {
+		t.Errorf("server angefasst: %v", got)
 	}
 }

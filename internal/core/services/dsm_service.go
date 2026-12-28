@@ -40,15 +40,20 @@ type DSMRequest struct {
 	Password string
 	// ConfirmedFingerprint ist der in der Oberfläche bestätigte
 	// SHA-256-Fingerprint des TLS-Zertifikats (Trust-on-First-Use wie beim
-	// SSH-Host-Key). Leer = LCM übernimmt den vorgefundenen Fingerprint.
+	// SSH-Host-Key). Ohne ihn wird nicht angemeldet.
 	ConfirmedFingerprint string
 	Actor                string
+	Scope                repositories.AccessScope // Sichtbereich des Aufrufers
 }
 
 // ProbeDSM liest den Zertifikats-Fingerprint eines DSM-Geräts - für die
 // Bestätigung im Onboarding-Dialog, bevor Zugangsdaten übertragen werden.
-func (s *ServerService) ProbeDSM(host string, port int) (string, error) {
-	return synology.ProbeFingerprint(strings.TrimSpace(host), port)
+func (s *ServerService) ProbeDSM(scope repositories.AccessScope, host string, port int) (string, error) {
+	host = strings.TrimSpace(host)
+	if err := ensureAddressAllowed(scope, host); err != nil {
+		return "", err
+	}
+	return synology.ProbeFingerprint(host, port)
 }
 
 // CreateDSMServer legt ein Synology-DSM-Gerät an (OSID=dsm): Zertifikat
@@ -56,6 +61,9 @@ func (s *ServerService) ProbeDSM(host string, port int) (string, error) {
 func (s *ServerService) CreateDSMServer(req DSMRequest) (*domain.Server, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Host = strings.TrimSpace(req.Host)
+	if err := ensureAddressAllowed(req.Scope, req.Host); err != nil {
+		return nil, err
+	}
 	req.Account = strings.TrimSpace(req.Account)
 	if req.Name == "" || req.Host == "" || req.Account == "" || req.Password == "" {
 		return nil, errors.New("name, host, konto und passwort sind erforderlich")
@@ -73,25 +81,31 @@ func (s *ServerService) CreateDSMServer(req DSMRequest) (*domain.Server, error) 
 	}
 	// Host-Eindeutigkeit über den DSM-Port: dasselbe Gerät soll nicht zweimal
 	// im Bestand stehen.
-	if taken, err := s.servers.HostExists(req.Host, req.Port, 0); err != nil {
+	foreign, err := s.checkAddress(req.Scope, req.Host, req.Port, 0)
+	if err != nil {
 		return nil, err
-	} else if taken {
-		return nil, ErrServerHostTaken
 	}
 
-	// Zertifikat: vorgefundenen Fingerprint holen und - falls der Admin einen
-	// bestätigt hat - abgleichen. Danach ist er gepinnt.
+	// Zertifikat: vorgefundenen Fingerprint holen und mit dem bestätigten
+	// abgleichen. Danach ist er gepinnt.
 	fp, err := synology.ProbeFingerprint(req.Host, req.Port)
 	if err != nil {
 		return nil, fmt.Errorf("DSM nicht erreichbar: %w", err)
 	}
-	if req.ConfirmedFingerprint != "" &&
-		!strings.EqualFold(strings.ReplaceAll(req.ConfirmedFingerprint, ":", ""), fp) {
-		return nil, ErrFingerprintMismatch
+	// Die Schreibweise mit Doppelpunkten und Großbuchstaben gilt auch.
+	confirmed := strings.ToLower(strings.ReplaceAll(req.ConfirmedFingerprint, ":", ""))
+	if err := confirmFingerprint(confirmed, fp); err != nil {
+		return nil, err
+	}
+	if foreign {
+		return nil, ErrJoinRejected
 	}
 
 	client := synology.New(synology.Config{Host: req.Host, Port: req.Port, CertFingerprint: fp})
 	if err := client.Login(req.Account, req.Password); err != nil {
+		if errors.Is(err, synology.ErrAuth) {
+			return nil, loginError(req.Scope, err)
+		}
 		return nil, err
 	}
 	defer client.Logout()

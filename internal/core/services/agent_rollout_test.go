@@ -432,6 +432,7 @@ func TestRegelEingabePruefen(t *testing.T) {
 	}{
 		{"Modus", AgentUpdateInput{Mode: "manchmal"}, ErrAgentUpdateMode},
 		{"Cron", AgentUpdateInput{Mode: "auto", CronExpr: "nie"}, ErrAgentUpdateCron},
+		{"Cron zu dicht", AgentUpdateInput{Mode: "auto", CronExpr: "@every 1s"}, ErrAgentUpdateCron},
 		{"Fenster negativ", AgentUpdateInput{Mode: "auto", WindowMinutes: -1}, ErrAgentUpdateWindow},
 		{"Fenster zu lang", AgentUpdateInput{Mode: "auto", WindowMinutes: 1441}, ErrAgentUpdateWindow},
 	}
@@ -497,5 +498,19 @@ func TestOnLCMUpdatedStartetNurImFenster(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("Lauf startete im Fenster nicht")
+	}
+}
+
+// TestGespeicherterZeitpunktLaesstSichAbschalten: Eine früher erlaubte Regel
+// bleibt bedienbar, nur neue Ausdrücke werden geprüft.
+func TestGespeicherterZeitpunktLaesstSichAbschalten(t *testing.T) {
+	f := newRolloutFixture(t)
+	old := &domain.AgentUpdatePolicy{GroupID: 1, Mode: domain.AgentUpdateAuto, CronExpr: "@every 1s"}
+	if err := f.policies.SaveSettings(old); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.svc.Save(1, AgentUpdateInput{Mode: "off", CronExpr: "@every 1s"}, "test")
+	if err != nil || view.Mode != domain.AgentUpdateOff {
+		t.Errorf("abschalten: %+v, %v", view, err)
 	}
 }

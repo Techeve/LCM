@@ -2,11 +2,13 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/netguard"
 	"LCM/internal/infrastructure/registry"
 )
 
@@ -33,7 +35,7 @@ func (e *Executor) runDockerCheck(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	demo, err := e.demoServerIDs()
+	skipped, err := e.skippedServerIDs()
 	if err != nil {
 		return "", err
 	}
@@ -45,7 +47,7 @@ func (e *Executor) runDockerCheck(ctx context.Context) (string, error) {
 	var local int
 	for i := range images {
 		img := &images[i]
-		if demo[img.ServerID] {
+		if skipped[img.ServerID] {
 			continue
 		}
 		if img.RepoDigest == "" || img.Tag == "" {
@@ -87,7 +89,7 @@ func (e *Executor) runDockerCheck(ctx context.Context) (string, error) {
 	}
 
 	summary := dockerCheckSummary(len(byRef), updates, unverifiable, errored, local)
-	summary += "\n" + e.scanDockerImages(ctx, images, demo)
+	summary += "\n" + e.scanDockerImages(ctx, images, skipped)
 	return summary, nil
 }
 
@@ -126,12 +128,27 @@ func imagesToScan(images []domain.DockerImage) []*domain.DockerImage {
 	return out
 }
 
+// scanImage prüft zuerst das Ziel: Die Registry nennt der verwaltete Server.
+// Ein Registry im eigenen Netz bleibt erreichbar, der LCM-Rechner und
+// Link-Local nicht.
+func (e *Executor) scanImage(ctx context.Context, ref string) ([]domain.Vulnerability, error) {
+	host, err := registry.TargetHost(ref)
+	if err != nil {
+		return nil, err
+	}
+	// Was sich nicht auflösen lässt, scheitert bei Trivy von selbst.
+	if err := (netguard.Guard{}).Check(ctx, host, true); errors.Is(err, netguard.ErrBlocked) {
+		return nil, err
+	}
+	return e.scanner.ScanImage(ctx, ref)
+}
+
 // scanDockerImages prüft die Images aus imagesToScan mit Trivy auf CVEs -
 // dedupliziert pro (Referenz, Digest) - und ersetzt die Docker-CVE-Funde
 // der betroffenen Server. Server, bei denen ein Image-Scan fehlschlug,
 // behalten ihren bisherigen Bestand (kein Flackern durch transiente
 // Registry-Fehler). Liefert die Zeile fürs Job-Protokoll.
-func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerImage, demo map[uint]bool) string {
+func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerImage, skipped map[uint]bool) string {
 	if e.scanner == nil || !e.scanner.Available() {
 		return "Image-CVE-Scan übersprungen: Trivy nicht verfügbar."
 	}
@@ -145,7 +162,7 @@ func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerI
 	// gescannt.
 	var live []domain.DockerImage
 	for i := range images {
-		if !demo[images[i].ServerID] {
+		if !skipped[images[i].ServerID] {
 			live = append(live, images[i])
 		}
 	}
@@ -159,7 +176,7 @@ func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerI
 	failedKeys := map[string]bool{}
 	var scanned, failed int
 	for k := range byKey {
-		vulns, err := e.scanner.ScanImage(ctx, k)
+		vulns, err := e.scanImage(ctx, k)
 		if err != nil {
 			failed++
 			failedKeys[k] = true
@@ -192,7 +209,7 @@ func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerI
 		}
 	}
 	var crit, high int
-	for serverID := range e.dockerServerIDs(images, demo) {
+	for serverID := range e.dockerServerIDs(images, skipped) {
 		if skipServer[serverID] {
 			continue
 		}
@@ -214,32 +231,32 @@ func (e *Executor) scanDockerImages(ctx context.Context, images []domain.DockerI
 		scanned, failed, crit, high)
 }
 
-// dockerServerIDs liefert die IDs aller Nicht-Demo-Server mit
+// dockerServerIDs liefert die IDs aller nicht ausgenommenen Server mit
 // Docker-Inventar (die Bezugsmenge des CVE-Fan-outs).
-func (e *Executor) dockerServerIDs(images []domain.DockerImage, demo map[uint]bool) map[uint]bool {
+func (e *Executor) dockerServerIDs(images []domain.DockerImage, skipped map[uint]bool) map[uint]bool {
 	ids := map[uint]bool{}
 	for i := range images {
-		if !demo[images[i].ServerID] {
+		if !skipped[images[i].ServerID] {
 			ids[images[i].ServerID] = true
 		}
 	}
 	return ids
 }
 
-// demoServerIDs liefert die IDs aller Demo-Server (deren Inventar wird
-// nie gegen echte Registries geprüft).
-func (e *Executor) demoServerIDs() (map[uint]bool, error) {
+// skippedServerIDs liefert die Server, deren Images nicht geprüft werden: Das
+// Demo-Inventar ist erfunden, und was in Wartung ist, fasst kein Lauf an.
+func (e *Executor) skippedServerIDs() (map[uint]bool, error) {
 	servers, err := e.servers.FindAllUnscoped()
 	if err != nil {
 		return nil, err
 	}
-	demo := map[uint]bool{}
+	skipped := map[uint]bool{}
 	for i := range servers {
-		if servers[i].IsDemo {
-			demo[servers[i].ID] = true
+		if servers[i].IsDemo || servers[i].InMaintenance() {
+			skipped[servers[i].ID] = true
 		}
 	}
-	return demo, nil
+	return skipped, nil
 }
 
 // dockerCheckSummary formatiert die Job-Zusammenfassung des Update-Checks.

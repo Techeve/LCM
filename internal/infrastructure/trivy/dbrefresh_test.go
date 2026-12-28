@@ -314,3 +314,35 @@ func TestDatenbankAbgleichBrauchtKeinenScanPlatz(t *testing.T) {
 		t.Errorf("update %+v, fehler %v", update, err)
 	}
 }
+
+// Der Cache ist für den Scanner beschreibbar, LCM selbst ist nicht
+// eingesperrt: Ein untergeschobener Link darf den Schreibzugriff nicht aus
+// dem Cache lenken.
+func TestDBRefreshSchreibtDenDigestNichtDurchEinenLink(t *testing.T) {
+	f := newDBFixture(t)
+	victim := filepath.Join(t.TempDir(), "opfer")
+	if err := os.WriteFile(victim, []byte("unversehrt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	download := f.refresher.download
+	f.refresher.download = func(ctx context.Context, cacheDir string) (string, error) {
+		if err := os.Symlink(victim, filepath.Join(f.dir, dbDigestName)); err != nil {
+			t.Fatal(err)
+		}
+		return download(ctx, cacheDir)
+	}
+
+	if _, err := f.refresher.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(victim); err != nil || string(content) != "unversehrt" {
+		t.Errorf("Ziel des Links = %q, %v", content, err)
+	}
+	info, err := os.Lstat(filepath.Join(f.dir, dbDigestName))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("db-digest ist keine Datei: %v, %v", info, err)
+	}
+	if got := f.refresher.storedDigest(); got != "sha256:neu" {
+		t.Errorf("gespeicherter Digest = %q", got)
+	}
+}

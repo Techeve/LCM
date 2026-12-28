@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"LCM/internal/core/domain"
-	"LCM/internal/cron"
 	"LCM/internal/infrastructure/crypto"
 	"LCM/internal/infrastructure/notify"
 	"LCM/internal/infrastructure/sshx"
@@ -50,7 +49,7 @@ type SettingsService struct {
 	// applier setzt geänderte Ports und Modi zur Laufzeit um. Optional.
 	applier AddressApplier
 	// writeMu hält Lesen, Ändern und Speichern der Einstellungen zusammen
-	// (UpdateGlobal, SetMCP): Zwei gleichzeitige Änderungen überschreiben sich
+	// (jedes Speichern der ganzen Zeile): Zwei gleichzeitige Änderungen überschreiben sich
 	// sonst gegenseitig, und die Listener folgten dem einen, die Datenbank dem anderen.
 	writeMu sync.Mutex
 	// defaultBackupDir ist das effektive Standard-Backup-Verzeichnis
@@ -200,6 +199,8 @@ func (s *SettingsService) DisableSelfRegistration() error {
 // gespeichert, der Public Key im Klartext (zur Anzeige). Idempotent - bei
 // jedem weiteren Start passiert nichts.
 func (s *SettingsService) EnsureOnboardingKey() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	settings, err := s.settings.Get()
 	if err != nil {
 		return err
@@ -542,8 +543,11 @@ func (s *SettingsService) UpdateGlobal(in GlobalSettingsInput, actor string) (*d
 		// Cron-Ausdruck sofort validieren - ein Tippfehler fiele sonst erst
 		// als Log-Zeile beim Scheduler-Reload auf und der CVE-Scan liefe
 		// still nie.
-		if _, err := cron.Parse(*in.CVEScanCron); err != nil {
-			return nil, fmt.Errorf("%w: ungültiger CVE-Scan-Zeitplan %q: %v", ErrSettingInvalid, *in.CVEScanCron, err)
+		// Ein unverändert mitgeschickter Ausdruck bleibt ungeprüft.
+		if *in.CVEScanCron != settings.CVEScanCron {
+			if err := checkCronInput(*in.CVEScanCron); err != nil {
+				return nil, fmt.Errorf("%w: ungültiger CVE-Scan-Zeitplan %q: %v", ErrSettingInvalid, *in.CVEScanCron, err)
+			}
 		}
 		settings.CVEScanCron = *in.CVEScanCron
 		touch("cve_scan_cron")
@@ -882,6 +886,8 @@ func (s *SettingsService) BackupPassphraseStored() bool {
 // über das Backup-Formular geleert hat. Teil-Formulare bekommen deshalb
 // eigene, feld-scharfe Update-Methoden.
 func (s *SettingsService) UpdateBackupSettings(in BackupSettingsInput, actor string) (*domain.GlobalSettings, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	settings, err := s.settings.Get()
 	if err != nil {
 		return nil, err

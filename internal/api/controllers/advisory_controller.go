@@ -64,14 +64,14 @@ func (ctrl *AdvisoryController) List(c fiber.Ctx) error {
 		"page":      res.Page,
 		"page_size": res.PageSize,
 		"summary":   res.Summary,
-		"status":    ctrl.status(),
+		"status":    ctrl.status(c),
 	})
 }
 
 // Status - GET /api/v1/security/advisories/status (packages:read)
 // Betriebszustand der Frühwarnung, ohne die Fundliste.
 func (ctrl *AdvisoryController) Status(c fiber.Ctx) error {
-	return c.JSON(ctrl.status())
+	return c.JSON(ctrl.status(c))
 }
 
 // status bündelt, was die Oberfläche über den Zustand wissen muss.
@@ -79,7 +79,7 @@ func (ctrl *AdvisoryController) Status(c fiber.Ctx) error {
 // Die Zeitstempel sind kein Beiwerk: Eine leere Fundliste ist ohne sie nicht
 // von „noch nie nachgesehen" zu unterscheiden - und im lokalen Betrieb
 // bestimmt der Stand des Spiegels, wie alt die Aussage überhaupt ist.
-func (ctrl *AdvisoryController) status() fiber.Map {
+func (ctrl *AdvisoryController) status(c fiber.Ctx) fiber.Map {
 	out := fiber.Map{
 		"enabled":    ctrl.advisories.Enabled(),
 		"local_copy": ctrl.advisories.UsesLocalCopy(),
@@ -92,8 +92,11 @@ func (ctrl *AdvisoryController) status() fiber.Map {
 	}
 	// Ohne einen einzigen Server mit erfasstem Paketbestand gibt es nichts
 	// zu spiegeln - die Oberfläche kann den scheinbar wirkungslosen Knopf
-	// damit erklären, statt den Betreiber raten zu lassen.
-	out["mirrorable"] = ctrl.advisories.MirrorableEcosystems()
+	// damit erklären, statt den Betreiber raten zu lassen. Die Liste ergibt sich
+	// aus allen Servern und geht deshalb nur an Aufrufer, die alle sehen.
+	if scopeFor(c).All {
+		out["mirrorable"] = ctrl.advisories.MirrorableEcosystems()
+	}
 	return out
 }
 

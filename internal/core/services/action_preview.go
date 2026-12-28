@@ -136,6 +136,7 @@ type ActionPreview struct {
 type previewStep struct {
 	script string
 	root   bool
+	secret string // geht beim Lauf über stdin, siehe rootSecretCmd
 }
 
 // PreviewAction liefert die Befehlsvorschau einer Aktion. Der Zugriff wird wie
@@ -228,7 +229,8 @@ func (p *ActionPreview) commandsFor(server *domain.Server) []string {
 	out := make([]string, 0, len(p.steps))
 	for _, st := range p.steps {
 		if st.root {
-			out = append(out, privRun(server, st.script))
+			cmd, _ := rootSecretCmd(server, st.script, st.secret)
+			out = append(out, cmd)
 		} else {
 			out = append(out, st.script)
 		}
@@ -270,19 +272,27 @@ func (p *ActionPreview) note(code string, params ...any) {
 }
 
 // addRoot nimmt ein Skript auf, das der Lauf über privRun ausführt.
-func (p *ActionPreview) addRoot(script string) { p.add(script, true) }
+func (p *ActionPreview) addRoot(script string) { p.add(script, true, "") }
+
+// addRootSecret ist addRoot für ein Skript, das ein Geheimnis über stdin bekommt.
+func (p *ActionPreview) addRootSecret(script, secret string) {
+	p.add(script, true, secret)
+	if secret != "" {
+		p.note("preview.secret_via_stdin")
+	}
+}
 
 // addLogin nimmt ein Kommando auf, das der Lauf ohne privRun ausführt.
-func (p *ActionPreview) addLogin(cmd string) { p.add(cmd, false) }
+func (p *ActionPreview) addLogin(cmd string) { p.add(cmd, false, "") }
 
-func (p *ActionPreview) add(script string, root bool) {
+func (p *ActionPreview) add(script string, root bool, secret string) {
 	shown, wrapped := displayScript(script)
 	masked := maskPreviewSecrets(shown)
 	as := previewAsLogin
 	if root {
 		as = previewAsRoot
 	}
-	p.steps = append(p.steps, previewStep{script: script, root: root})
+	p.steps = append(p.steps, previewStep{script: script, root: root, secret: secret})
 	p.Commands = append(p.Commands, PreviewCommand{Run: masked, As: as})
 	if wrapped {
 		p.note("preview.apt_wrapper")
@@ -694,7 +704,7 @@ func (s *ServerService) previewRule(server *domain.Server, rule *domain.Rule) (*
 	if server.RestrictedSudo && !restrictedAllowsRule(rule.Type) {
 		return nil, ErrRestrictedSudo
 	}
-	if script, ok := ruleScript(s.settings, s.servers, server, rule); ok {
+	if script, ok := ruleScript(s.settings, s.servers, server, rule, s.effectivePins(server)); ok {
 		p := newActionPreview(PreviewRetry, server)
 		p.addRoot(script)
 		p.note("preview.restart_services")

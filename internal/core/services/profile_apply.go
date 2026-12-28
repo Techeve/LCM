@@ -1,9 +1,11 @@
 package services
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,6 +32,8 @@ import (
 // Je Regel eine eigene Zeile statt einer kommagetrennten Liste: In sudoers
 // trennt das Komma die Kommandos, und eine Zeile je Regel ist auch beim
 // Nachlesen auf dem Server die verständlichere Form.
+//
+// Kommandos stehen maskiert darin (domain.SudoersCommand), auch für den Helper.
 func profileSudoersContent(profile *domain.PrivilegeProfile) string {
 	group := "%" + domain.ProfileGroupName(profile.Slug)
 	lines := []string{
@@ -45,13 +49,13 @@ func profileSudoersContent(profile *domain.PrivilegeProfile) string {
 		if rule.RequirePassword {
 			tag = "PASSWD:"
 		}
-		lines = append(lines, fmt.Sprintf("%s ALL=(%s) %s %s", group, runAs, tag, rule.Command))
+		lines = append(lines, fmt.Sprintf("%s ALL=(%s) %s %s", group, runAs, tag, domain.SudoersCommand(rule.Command)))
 	}
 	// sudoedit-Regeln laufen ohne Passwort: Der Editor startet als der
 	// Benutzer, zurückgeschrieben wird als root - es gibt keine Root-Shell,
 	// aus der jemand ausbrechen könnte.
 	for _, rule := range profile.EditRules {
-		lines = append(lines, fmt.Sprintf("%s ALL=(root) NOPASSWD: sudoedit %s", group, rule.Path))
+		lines = append(lines, fmt.Sprintf("%s ALL=(root) NOPASSWD: sudoedit %s", group, domain.SudoersCommand(rule.Path)))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -81,26 +85,30 @@ func ensureProfileGroupScript(slug string) string {
 // Ohne die Prüfung genügt EIN Syntaxfehler in /etc/sudoers.d, um sudo auf dem
 // gesamten System lahmzulegen - auch für LCMs eigenen Zugang. Dasselbe Muster
 // nutzt bereits das Umschalten in den eingeschränkten Modus.
+//
+// Gelingt das nicht, verschwindet auch die bisherige Datei: Sie kann Rechte
+// enthalten, die der Betreiber gerade entzogen hat. Lieber bis zum nächsten
+// gelungenen Abgleich keine Rechte aus dem Profil als die alten.
 func writeProfileSudoersScript(profile *domain.PrivilegeProfile) string {
 	sudoersPath := domain.ProfileSudoersPath(profile.Slug)
 	tmp := sudoersPath + ".tmp"
-	return strings.Join([]string{
+	steps := strings.Join([]string{
 		// Fehlt visudo, bricht die Kette sonst mit einem rohen
 		// "visudo: command not found" ab - der Grund (sudo ist gar nicht
 		// installiert) steht dann nirgends. Der Join meldet genau diesen Fall
 		// seit jeher im Klartext; hier fehlte er (Etappe G, 20.08.2026).
-		"command -v visudo >/dev/null 2>&1 || { " +
+		"{ command -v visudo >/dev/null 2>&1 || { " +
 			"echo 'FEHLER: visudo nicht gefunden - ohne sudo lassen sich " +
 			"Berechtigungsprofile nicht anwenden. Auf dem Zielsystem sudo " +
-			"installieren (z.B. apt-get install sudo, pacman -S sudo).' >&2; exit 1; }",
+			"installieren (z.B. apt-get install sudo, pacman -S sudo).' >&2; false; }; }",
 		writeFileB64(profileSudoersContent(profile), tmp),
 		fmt.Sprintf("chmod 440 %s", tmp),
-		// Scheitert die Pruefung, muss die .tmp weg: Sie bliebe sonst bei
-		// jedem Versuch erneut liegen. Harmlos (sudo ignoriert Dateinamen mit
-		// Punkt), aber sie sammelt sich an und sieht nach Fehler aus.
-		fmt.Sprintf("{ visudo -cf %s >/dev/null || { rm -f %s; false; }; }", tmp, tmp),
+		fmt.Sprintf("visudo -cf %s >/dev/null", tmp),
 		fmt.Sprintf("mv %s %s", tmp, sudoersPath),
 	}, " && ")
+	// Die .tmp muss ebenfalls weg: Sie bliebe sonst bei jedem Versuch liegen.
+	return fmt.Sprintf("{ %s; } || { rm -f %s %s; echo 'LCM: sudo-Regeln des Profils %s nicht eingerichtet, "+
+		"die alte Datei ist entfernt.' >&2; false; }", steps, tmp, sudoersPath, profile.Slug)
 }
 
 // removeProfileSudoersScript entfernt die Datei eines Profils, das auf diesem
@@ -109,36 +117,11 @@ func removeProfileSudoersScript(slug string) string {
 	return fmt.Sprintf("rm -f %s", domain.ProfileSudoersPath(slug))
 }
 
-// setProfileMembershipScript setzt die Profil-Mitgliedschaft eines Kontos:
-// Es gehört in GENAU EINE Profilgruppe. Übrige `lcm-prof-*`-Mitgliedschaften
-// werden gelöst - sonst summierten sich Rechte auf, sobald jemand das Profil
-// wechselt, und genau das soll dieses Feature abschaffen.
-//
-// slug leer = in keiner Profilgruppe (mitgelieferte Profile).
-func setProfileMembershipScript(username, slug string) string {
-	want := ""
-	if slug != "" {
-		want = domain.ProfileGroupName(slug)
-	}
-	steps := []string{
-		// Fremde Profilgruppen verlassen.
-		fmt.Sprintf("for g in $(id -nG %s 2>/dev/null); do "+
-			"case \"$g\" in lcm-prof-*) [ \"$g\" = '%s' ] || "+
-			// delgroup als dritter Weg ist fuer BusyBox noetig: Dort gibt es
-			// kein gpasswd, und deluser kennt NUR die Form "deluser USER" --
-			// mit zwei Argumenten bricht es mit Usage ab, ohne etwas zu tun.
-			// Ohne diesen Zweig bliebe der Benutzer auf Alpine in der alten
-			// Profilgruppe und behielte deren sudo-Rechte zusaetzlich zu den
-			// neuen (im Langzeittest Etappe G auf Alpine 3.23 nachgewiesen).
-			"{ gpasswd -d %s \"$g\" >/dev/null 2>&1 || deluser %s \"$g\" >/dev/null 2>&1 || "+
-			"delgroup %s \"$g\" >/dev/null 2>&1 || true; };; esac; done",
-			username, want, username, username, username),
-	}
-	if want != "" {
-		steps = append(steps, fmt.Sprintf(
-			"usermod -aG %s %s 2>/dev/null || addgroup %s %s 2>/dev/null || true", want, username, username, want))
-	}
-	return strings.Join(steps, "; ")
+// joinProfileGroupStep nimmt ein Konto in seine Profilgruppe auf. Die übrigen
+// hat lcm_leave_profile_groups vorher gelöst: Es gehört in GENAU EINE, sonst
+// summierten sich Rechte beim Profilwechsel auf.
+func joinProfileGroupStep(username, group string) string {
+	return fmt.Sprintf("usermod -aG %[2]s %[1]s 2>/dev/null || addgroup %[1]s %[2]s 2>/dev/null || true", username, group)
 }
 
 // pruneProfilesScript entfernt sudoers-Dateien und Gruppen von Profilen, die
@@ -180,25 +163,34 @@ func pruneProfilesScript(wantedSlugs []string) string {
 // wanted enthält die Profile, die auf diesem Server tatsächlich gebraucht
 // werden - mitgelieferte Profile gehören NICHT dazu (sie laufen über den
 // bisherigen per-Benutzer-Weg).
+//
+// Jeder Schritt läuft für sich: Ein gescheitertes Profil hält die anderen
+// nicht auf, der Lauf endet aber mit Fehler.
 func profileApplyScript(wanted []*domain.PrivilegeProfile) string {
-	var steps []string
+	steps := []string{"LCM_RC=0"}
 	slugs := make([]string, 0, len(wanted))
 	for _, profile := range wanted {
 		slugs = append(slugs, profile.Slug)
-		steps = append(steps, ensureProfileGroupScript(profile.Slug))
+		steps = append(steps, isolatedStep(ensureProfileGroupScript(profile.Slug)))
 		if profileHasSudoers(profile) {
-			steps = append(steps, writeProfileSudoersScript(profile))
+			steps = append(steps, isolatedStep(writeProfileSudoersScript(profile)))
 		} else {
-			steps = append(steps, removeProfileSudoersScript(profile.Slug))
+			steps = append(steps, isolatedStep(removeProfileSudoersScript(profile.Slug)))
 		}
 	}
 	steps = append(steps, pruneProfilesScript(slugs))
 	// Kontotyp „nur Dateizugriff": Der sshd bekommt sein Drop-in immer neu
 	// gerechnet - auch wenn KEIN Profil (mehr) sftp verlangt, denn dann muss
 	// die Datei verschwinden.
-	steps = append(steps, profileSSHDScript(wanted))
-	steps = append(steps, checkBlanketRule)
+	steps = append(steps, isolatedStep(profileSSHDScript(wanted)))
+	steps = append(steps, checkBlanketRule, "exit $LCM_RC")
 	return strings.Join(steps, "\n")
+}
+
+// isolatedStep lässt einen Schritt in einer Subshell laufen: Sein exit oder
+// Fehlschlag beendet nicht den ganzen Lauf, merkt ihn aber als gescheitert.
+func isolatedStep(step string) string {
+	return "( " + step + "\n) || LCM_RC=1"
 }
 
 // pauschalRegelPruefen meldet eine sudo-Regel, die JEDEM alles erlaubt.
@@ -287,6 +279,8 @@ func profileLabel(profile *domain.PrivilegeProfile) string {
 // richtet die dafür nötigen Gruppen und sudoers-Dateien ein.
 //
 // Liefert die Zuordnung Benutzername → Profil (nil = keines) und den Bericht.
+// Die Zuordnung ist nur dann nil, wenn sie sich nicht ermitteln ließ; scheitert
+// erst der Server, kommt sie zusammen mit dem Fehler.
 func (s *ProvisioningService) applyProfiles(conn sshx.Conn, server *domain.Server, users []domain.LinuxUser) (map[string]*domain.PrivilegeProfile, string, error) {
 	byUser := make(map[string]*domain.PrivilegeProfile, len(users))
 	if s.profiles == nil {
@@ -336,15 +330,19 @@ func (s *ProvisioningService) applyProfiles(conn sshx.Conn, server *domain.Serve
 	// setfacl kennt sie nur beim Namen. Nach dem Aufräumen (groupdel) blieb der
 	// Eintrag an der nackten GID hängen, und eine später angelegte Gruppe mit
 	// derselben GID erbte die Rechte.
-	if _, err := runPathSteps(conn, server, paths.revoke); err != nil {
-		return nil, "", err
+	//
+	// Ab hier scheitert nichts mehr das Ganze: Die Konten bekommen ihre
+	// Zuordnung in jedem Fall, die Fehler werden gesammelt.
+	var failed []error
+	if err := paths.runRevokes(conn, server); err != nil {
+		failed = append(failed, err)
 	}
-	groupNotes, err := applyProfileGroups(conn, server, expanded)
+	groupNotes, err := applyProfileGroups(conn, server, paths.openGroups(expanded))
 	if err != nil {
-		return nil, "", err
+		failed = append(failed, err)
 	}
 	report := ""
-	if len(expanded) > 0 {
+	if len(expanded) > 0 && err == nil {
 		report = "Berechtigungsprofile eingerichtet: " + strings.Join(names, ", ") + "\n"
 		for _, note := range append(notes, groupNotes...) {
 			report += "  " + note + "\n"
@@ -354,9 +352,9 @@ func (s *ProvisioningService) applyProfiles(conn sshx.Conn, server *domain.Serve
 	// davor entstanden ist.
 	pathReport, err := s.grantPathRules(conn, server, paths)
 	if err != nil {
-		return nil, report, err
+		failed = append(failed, err)
 	}
-	return byUser, report + pathReport, nil
+	return byUser, report + pathReport, errors.Join(failed...)
 }
 
 // applyProfileGroups richtet Gruppen und sudoers-Dateien der Profile ein und
@@ -374,32 +372,46 @@ func applyProfileGroups(conn sshx.Conn, server *domain.Server, profiles []*domai
 	var notes []string
 	accepted := make([]*domain.PrivilegeProfile, 0, len(profiles))
 	for _, profile := range profiles {
-		kept, dropped := helperAcceptedRules(profile)
+		kept, dropped := helperAcceptedRules(profile, server.HelperOutdated())
 		accepted = append(accepted, kept)
 		notes = append(notes, dropped...)
 	}
-	for _, cmd := range helperProfileApplyCmds(accepted) {
-		out, code, runErr := conn.Run(privRun(server, cmd))
-		if runErr != nil || code != 0 {
-			return nil, profileScriptError(runErr, code, out)
+	var failed []error
+	for i, cmd := range helperProfileApplyCmds(accepted) {
+		err := runProfileStep(conn, server, cmd)
+		if err == nil {
+			continue
+		}
+		failed = append(failed, err)
+		// Die ersten Kommandos sind die Profile: Ein nicht eingerichtetes
+		// verliert seine alte Datei. Das tut auch ein Helper, der sie bei
+		// Ablehnung noch stehen lässt.
+		if i < len(accepted) {
+			failed = append(failed, runProfileStep(conn, server,
+				helperCmd("profile-apply", accepted[i].Slug, helperB64(""))))
 		}
 	}
-	return notes, nil
+	return notes, errors.Join(failed...)
+}
+
+func runProfileStep(conn sshx.Conn, server *domain.Server, cmd string) error {
+	out, code, runErr := conn.Run(privRun(server, cmd))
+	if runErr != nil || code != 0 {
+		return profileScriptError(runErr, code, out)
+	}
+	return nil
 }
 
 // helperAcceptedRules lässt im eingeschränkten Modus die Kommandos weg, die
-// faktisch Root gewähren. Im Voll-Modus gelten sie nach ausdrücklicher
-// Bestätigung; der Helper nimmt sie nie an, und eine einzige solche Regel ließe
-// sonst den ganzen Abgleich scheitern. Jede wird gemeldet, damit niemand eine
-// Regel sucht, die es auf diesem Server nicht gibt.
-func helperAcceptedRules(profile *domain.PrivilegeProfile) (*domain.PrivilegeProfile, []string) {
+// der Helper ablehnt: Eine einzige solche Regel ließe sonst den ganzen
+// Abgleich scheitern. Jede wird gemeldet, damit niemand eine Regel sucht, die
+// es auf diesem Server nicht gibt.
+func helperAcceptedRules(profile *domain.PrivilegeProfile, helperOutdated bool) (*domain.PrivilegeProfile, []string) {
 	var notes []string
 	kept := make([]domain.ProfileSudoRule, 0, len(profile.SudoRules))
 	for _, rule := range profile.SudoRules {
-		var rootEquivalent *domain.ErrRootEquivalent
-		if errors.As(domain.ValidateSudoCommand(rule.Command, false), &rootEquivalent) {
-			notes = append(notes, fmt.Sprintf("Regel %q gilt im eingeschränkten Modus nicht: %s gewährt faktisch Root-Rechte (%s)",
-				rule.Command, rootEquivalent.Binary, rootEquivalent.Reason))
+		if reason := helperRejects(rule.Command, helperOutdated); reason != "" {
+			notes = append(notes, fmt.Sprintf("Regel %q gilt im eingeschränkten Modus nicht: %s", rule.Command, reason))
 			continue
 		}
 		kept = append(kept, rule)
@@ -407,6 +419,24 @@ func helperAcceptedRules(profile *domain.PrivilegeProfile) (*domain.PrivilegePro
 	filtered := *profile
 	filtered.SudoRules = kept
 	return &filtered, notes
+}
+
+// helperRejects nennt den Grund, aus dem der Helper ein Kommando nicht nimmt
+// (leer = er nimmt es). Bestätigte Root-gleichwertige Regeln gelten nur im
+// Voll-Modus; ein Helper aus einer früheren Fassung kennt keine maskierten
+// Doppelpunkte.
+func helperRejects(command string, helperOutdated bool) string {
+	err := domain.ValidateSudoCommand(command, false)
+	var rootEquivalent *domain.ErrRootEquivalent
+	switch {
+	case errors.As(err, &rootEquivalent):
+		return fmt.Sprintf("%s gewährt faktisch Root-Rechte (%s)", rootEquivalent.Binary, rootEquivalent.Reason)
+	case errors.Is(err, domain.ErrSudoCommandNoArgs):
+		return "ohne feste Argumente erlaubt sie jeden Aufruf"
+	case helperOutdated && strings.Contains(command, ":"):
+		return "der LCM-Helper auf diesem Server ist veraltet - bitte den Server neu verbinden"
+	}
+	return ""
 }
 
 // profileScriptError macht aus Fehlschlag und Ausgabe eine sprechende Meldung.
@@ -555,42 +585,53 @@ func aclSpecFor(mode string) string {
 //
 //   - `-P` (physical): Ohne das folgt setfacl Symlinks. Ein Benutzer mit
 //     Schreibrecht im freigegebenen Baum könnte vor dem nächsten Abgleich
-//     einen Link auf /etc legen und bekäme dessen Ziel mitfreigegeben.
+//     einen Link auf /etc legen und bekäme dessen Ziel mitfreigegeben. Gegen
+//     Links weiter oben und gegen Tausch während des Durchlaufs sichert
+//     lcm_path_acl (path_binding.go).
 //   - Die Default-ACL (`-d`) ist die Vererbung: Was unter dem Pfad NEU
 //     entsteht, erbt die Rechte automatisch. Das `-R` zieht einmalig den
-//     Bestand nach. Für eine Verweigerung ergibt eine Vererbung keinen Sinn -
-//     dort bleibt es beim einfachen Eintrag.
+//     Bestand nach. Eine Verweigerung vererbt nichts und entfernt, was eine
+//     Freigabe darüber dort an Vererbung hinterlassen hat.
 func profilePathScript(profile *domain.PrivilegeProfile) string {
-	group := "g:" + domain.ProfileGroupName(profile.Slug)
-	var steps []string
-	for _, rule := range profile.PathRules {
-		spec := group + ":" + aclSpecFor(rule.Mode)
+	group := domain.ProfileGroupName(profile.Slug)
+	var calls []string
+	for _, rule := range sortedPathRules(profile.PathRules) {
 		// Ein fehlender Pfad ist kein Fehler des Profils - er wird gemeldet
 		// und übersprungen, damit ein einzelnes Verzeichnis nicht den ganzen
 		// Abgleich anhält.
-		steps = append(steps, fmt.Sprintf(
-			"if [ ! -d %s ]; then echo 'pfad fehlt: %s'; elif [ -L %s ]; then echo 'pfad ist ein symlink, uebersprungen: %s'; else",
-			rule.Path, rule.Path, rule.Path, rule.Path))
-		steps = append(steps, fmt.Sprintf("  setfacl -RP -m %s %s", spec, rule.Path))
-		if rule.Mode != domain.PathModeDeny {
-			steps = append(steps, fmt.Sprintf("  setfacl -RP -d -m %s %s", spec, rule.Path))
-		}
-		steps = append(steps, "fi")
+		calls = append(calls, pathACLStep(group, aclSpecFor(rule.Mode), rule.Path))
 	}
-	return strings.Join(steps, "\n")
+	return pathACLCall(calls...)
+}
+
+func pathACLStep(group, spec, dir string) string {
+	return fmt.Sprintf("lcm_path_acl %s %s %s || LCM_RC=1", group, spec, shellQuote(dir))
+}
+
+// sortedPathRules ordnet die Regeln so, dass die speziellere zuletzt wirkt:
+// Jede Regel wird rekursiv gesetzt, ein Elternpfad nach seinem Unterpfad nähme
+// dessen Verweigerung wieder zurück. Bei gleichem Pfad gewinnt die
+// Verweigerung.
+func sortedPathRules(rules []domain.ProfilePathRule) []domain.ProfilePathRule {
+	sorted := slices.Clone(rules)
+	depth := func(rule domain.ProfilePathRule) int { return strings.Count(path.Clean(rule.Path), "/") }
+	rank := map[string]int{domain.PathModeRead: 0, domain.PathModeReadWrite: 1, domain.PathModeDeny: 2}
+	slices.SortStableFunc(sorted, func(a, b domain.ProfilePathRule) int {
+		return cmp.Or(cmp.Compare(depth(a), depth(b)), cmp.Compare(rank[a.Mode], rank[b.Mode]))
+	})
+	return sorted
 }
 
 // removeProfilePathScript nimmt die ACL-Einträge eines Profils auf einem Pfad
-// zurück - für Pfade, die aus dem Profil verschwunden sind.
+// zurück - für Pfade, die aus dem Profil verschwunden sind. Scheitert das,
+// endet das Skript mit Fehler.
 //
 // Anders als bei den sudoers-Dateien lässt sich das NICHT am Server ablesen:
 // ACL-Einträge tragen keinen Kommentar und keine Namenskonvention, über die
 // man sie aufzählen könnte. Deshalb merkt sich LCM, welche Pfade es je Server
 // gesetzt hat (AppliedProfilePath).
-func removeProfilePathScript(slug, path string) string {
-	group := "g:" + domain.ProfileGroupName(slug)
-	return fmt.Sprintf("[ -d %s ] && { setfacl -RP -x %s %s 2>/dev/null; setfacl -RP -d -x %s %s 2>/dev/null; } || true",
-		path, group, path, group, path)
+func removeProfilePathScript(slug, dir string) string {
+	return pathACLCall(pathACLStep(domain.ProfileGroupName(slug), "remove", dir))
 }
 
 // pathPlan ist der Abgleich der Verzeichnisrechte eines Servers, getrennt in
@@ -598,13 +639,64 @@ func removeProfilePathScript(slug, path string) string {
 // vergeben nach ihrem Anlegen.
 type pathPlan struct {
 	soll   []domain.AppliedProfilePath
-	revoke []string
+	revoke []pathRevoke
 	grant  []string
+	// open sind die Einträge, deren Rücknahme noch aussteht. Sie bleiben
+	// gemerkt, und ihre Gruppe bleibt bestehen: setfacl kennt sie nur beim
+	// Namen.
+	open []domain.AppliedProfilePath
+	// stuck meldet Rücknahmen, die auf diesem Server gerade nicht möglich sind.
+	stuck []error
 	// report sammelt, was übersprungen wurde und warum.
 	report string
 	// apply ist gesetzt, wenn der Server ACLs trägt und es etwas abzugleichen
 	// gibt - erst dann wird soll fortgeschrieben.
 	apply bool
+}
+
+// pathRevoke ist ein zurückzunehmender Eintrag samt Kommando.
+type pathRevoke struct {
+	row  domain.AppliedProfilePath
+	step string
+}
+
+// runRevokes nimmt jeden Eintrag einzeln zurück; gescheiterte bleiben offen.
+func (p *pathPlan) runRevokes(conn sshx.Conn, server *domain.Server) error {
+	failed := slices.Clone(p.stuck)
+	for _, revoke := range p.revoke {
+		if _, err := runPathStep(conn, server, revoke.step); err != nil {
+			failed = append(failed, fmt.Errorf("verzeichnisrecht auf %s nicht zurückgenommen: %w", revoke.row.Path, err))
+			p.open = append(p.open, revoke.row)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// openGroups ergänzt die Profile um die Gruppen ausstehender Rücknahmen: ohne
+// Regeln, damit keine sudo-Rechte zurückkommen, nur damit die Gruppe bleibt.
+func (p *pathPlan) openGroups(profiles []*domain.PrivilegeProfile) []*domain.PrivilegeProfile {
+	known := map[string]bool{}
+	for _, profile := range profiles {
+		known[profile.Slug] = true
+	}
+	all := slices.Clone(profiles)
+	for _, row := range p.open {
+		if row.Slug != "" && !known[row.Slug] {
+			known[row.Slug] = true
+			all = append(all, &domain.PrivilegeProfile{Slug: row.Slug})
+		}
+	}
+	return all
+}
+
+// rows ist der fortzuschreibende Stand: das Soll und was noch offen ist.
+func (p *pathPlan) rows() []domain.AppliedProfilePath {
+	rows := slices.Clone(p.soll)
+	for _, row := range p.open {
+		row.ID = 0
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // planPathRules plant die Verzeichnisrechte der auf diesem Server wirksamen
@@ -638,6 +730,14 @@ func (s *ProvisioningService) planPathRules(server *domain.Server, wanted []*dom
 			}
 			plan.report += fmt.Sprintf("Verzeichnisrechte übersprungen - %s. Die Pfadregeln der Profile wirken auf diesem Server NICHT.\n", hint)
 		}
+		for _, old := range previous {
+			old.Slug = s.appliedSlug(old)
+			plan.open = append(plan.open, old)
+			if !pathStillWanted(old, plan.soll) {
+				plan.stuck = append(plan.stuck, fmt.Errorf(
+					"verzeichnisrecht auf %s nicht zurückgenommen: ACLs sind auf diesem Server nicht nutzbar", old.Path))
+			}
+		}
 		return plan, nil
 	}
 	plan.apply = true
@@ -652,7 +752,8 @@ func (s *ProvisioningService) planPathRules(server *domain.Server, wanted []*dom
 				"seine Gruppe ist nicht überliefert. Bitte auf dem Server prüfen (getfacl -p %s).\n", old.Path, old.ProfileID, old.Path)
 			continue
 		}
-		plan.revoke = append(plan.revoke, revokePathStep(server, slug, old.Path))
+		old.Slug = slug
+		plan.revoke = append(plan.revoke, pathRevoke{row: old, step: revokePathStep(server, slug, old.Path)})
 	}
 	for _, profile := range wanted {
 		plan.grant = append(plan.grant, grantPathSteps(server, profile)...)
@@ -699,24 +800,15 @@ func grantPathSteps(server *domain.Server, profile *domain.PrivilegeProfile) []s
 		return []string{profilePathScript(profile)}
 	}
 	steps := make([]string, 0, len(profile.PathRules))
-	for _, rule := range profile.PathRules {
+	for _, rule := range sortedPathRules(profile.PathRules) {
 		steps = append(steps, helperCmd("profile-acl", "set", profile.Slug, rule.Mode, rule.Path))
 	}
 	return steps
 }
 
-// runPathSteps führt die Schritte in einem Aufruf aus. Im eingeschränkten
-// Modus bricht die Kette beim ersten abgelehnten Helper-Aufruf ab - eine
-// Ablehnung darf nicht hinter einem späteren Erfolg verschwinden.
-func runPathSteps(conn sshx.Conn, server *domain.Server, steps []string) (string, error) {
-	if len(steps) == 0 {
-		return "", nil
-	}
-	sep := "\n"
-	if server.RestrictedSudo {
-		sep = " && "
-	}
-	out, code, runErr := conn.Run(privRun(server, strings.Join(steps, sep)))
+// runPathStep führt einen Schritt aus.
+func runPathStep(conn sshx.Conn, server *domain.Server, step string) (string, error) {
+	out, code, runErr := conn.Run(privRun(server, step))
 	if runErr != nil || code != 0 {
 		return "", profileScriptError(runErr, code, out)
 	}
@@ -729,16 +821,26 @@ func (s *ProvisioningService) grantPathRules(conn sshx.Conn, server *domain.Serv
 	if !plan.apply {
 		return plan.report, nil
 	}
-	out, err := runPathSteps(conn, server, plan.grant)
-	if err != nil {
-		return "", err
+	var out strings.Builder
+	var failed []error
+	for _, step := range plan.grant {
+		stepOut, err := runPathStep(conn, server, step)
+		if err != nil {
+			failed = append(failed, err)
+		}
+		out.WriteString(stepOut)
 	}
-	if err := s.profiles.ReplaceAppliedPaths(server.ID, plan.soll); err != nil {
-		return "", err
+	// Auch nach einem Fehler festhalten, was gesetzt sein kann: Ein zu viel
+	// gemerkter Pfad wird nur einmal mehr zurückgenommen, ein vergessener bliebe.
+	if err := s.profiles.ReplaceAppliedPaths(server.ID, plan.rows()); err != nil {
+		failed = append(failed, err)
+	}
+	if len(failed) > 0 {
+		return plan.report, errors.Join(failed...)
 	}
 	report := plan.report + fmt.Sprintf("Verzeichnisrechte gesetzt: %d Pfad(e)\n", len(plan.soll))
 	// Meldungen des Skripts (fehlender Pfad, Symlink) gehören in den Bericht.
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			report += "  " + line + "\n"
 		}
@@ -831,7 +933,12 @@ func profileSSHDContent(profiles []*domain.PrivilegeProfile) string {
 		blocks = append(blocks, strings.Join([]string{
 			"Match Group " + domain.ProfileGroupName(profile.Slug),
 			"    ForceCommand internal-sftp",
+			// TCP allein genügt nicht: Unix-Sockets, Agent und Tunnel haben
+			// eigene Schalter.
 			"    AllowTcpForwarding no",
+			"    AllowStreamLocalForwarding no",
+			"    AllowAgentForwarding no",
+			"    PermitTunnel no",
 			"    X11Forwarding no",
 			"    PermitTTY no",
 		}, "\n"))
@@ -867,7 +974,9 @@ func profileSSHDScript(profiles []*domain.PrivilegeProfile) string {
 	if content == "" {
 		steps = append(steps, fmt.Sprintf("rm -f %s", profileSSHDPath))
 	} else {
+		// Ohne Include-Zeile liest sshd das Drop-in nicht (openSUSE).
 		steps = append(steps,
+			"( "+sshdEnsureIncludeScript+" ) || exit 1",
 			"install -d -m 755 /etc/ssh/sshd_config.d",
 			writeFileB64(content, profileSSHDPath),
 			fmt.Sprintf("chmod 644 %s", profileSSHDPath))

@@ -77,7 +77,9 @@ const (
 // zu admin; sonst könnte ein Manager fremden Accounts Schlüssel unterschieben,
 // die beim Sync auf Server anderer Mandanten verteilt würden. Manager
 // provisionieren OS-Benutzer weiterhin auf ihre EIGENEN (scope-geprüften)
-// Server über POST /servers/:id/assign-user.
+// Server über POST /servers/:id/assign-user - aber nur Benutzer, die ein Admin
+// einer ihrer Gruppen zugeordnet hat: Mit der Zuweisung bekäme der Server
+// sonst Passwort und Schlüssel eines fremden Kontos.
 func ManagerPermissions() []string {
 	return []string{
 		PermServersRead, PermServersWrite,

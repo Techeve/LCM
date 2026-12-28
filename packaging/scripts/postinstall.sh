@@ -128,21 +128,29 @@ fi
 #    the service alone (0700). Nothing else on the host needs to read it,
 #    and LCM re-checks these permissions at start and every 15 minutes
 #    (internal/perms) - a stray chmod does not stay unnoticed.
+#    Both directories can be written by the service, and root must not follow a
+#    link placed there: what happens in the data directory runs as the service
+#    user, and while root works in /etc/lcm (steps 3 and 3a) the group cannot
+#    swap entries - it gets write access back right after.
+as_service() { runuser -u "$LCM_USER" -- "$@"; }
 mkdir -p "$DATA_DIR" "$CONF_DIR"
 chown "$LCM_USER:$LCM_GROUP" "$DATA_DIR"
 chown "root:$LCM_GROUP" "$CONF_DIR"
 chmod 0700 "$DATA_DIR"
-chmod 0770 "$CONF_DIR"
+chmod 0750 "$CONF_DIR"
 # Files the service created earlier (key, database, backups) - tighten on
 # upgrade too; nothing outside the service user may read them.
-chmod 0600 "$DATA_DIR"/lcm.key "$DATA_DIR"/lcm-key.pem "$DATA_DIR"/lcm-ca-key.pem "$DATA_DIR"/*.db "$DATA_DIR"/*.db-wal "$DATA_DIR"/*.db-shm 2>/dev/null || true
-chmod 0700 "$DATA_DIR"/backups "$DATA_DIR"/logs 2>/dev/null || true
-chmod 0600 "$DATA_DIR"/backups/*.lcmbak 2>/dev/null || true
+as_service chmod 0600 "$DATA_DIR"/lcm.key "$DATA_DIR"/lcm-key.pem "$DATA_DIR"/lcm-ca-key.pem "$DATA_DIR"/*.db "$DATA_DIR"/*.db-wal "$DATA_DIR"/*.db-shm 2>/dev/null || true
+as_service chmod 0700 "$DATA_DIR"/backups "$DATA_DIR"/logs 2>/dev/null || true
+as_service chmod 0600 "$DATA_DIR"/backups/*.lcmbak 2>/dev/null || true
 
 # 3. Create the production config only if none exists. It holds no secret:
 #    the session signing key is generated in memory on every start, the
 #    master key lives in lcm.key or a systemd credential.
-if [ ! -e "$CONF_FILE" ]; then
+#    A link in its place stays untouched: whoever set it manages its target.
+if [ -L "$CONF_FILE" ]; then
+	echo "lcm: $CONF_FILE is a symbolic link - its target is left as it is."
+elif [ ! -e "$CONF_FILE" ]; then
 	cat > "$CONF_FILE" <<EOF
 {
   "host": "0.0.0.0",
@@ -165,10 +173,11 @@ fi
 # 3a. Existing installations were set up read-only for the service (0640 in a
 #     0750 directory). Correct that on upgrade too - otherwise exactly those
 #     installations keep the broken restore.
-if [ -e "$CONF_FILE" ]; then
+if [ -f "$CONF_FILE" ] && [ ! -L "$CONF_FILE" ]; then
 	chown "root:$LCM_GROUP" "$CONF_FILE"
 	chmod 0660 "$CONF_FILE"
 fi
+chmod 0770 "$CONF_DIR"
 
 # 3b. Self-management: give LCM SSH access to this very machine, so it appears
 #     as a managed server ("lcm-host") without anyone onboarding it by hand.
@@ -186,8 +195,12 @@ fi
 #
 #     The private key is written to a file readable only by the service user.
 #     LCM reads it once on the next start, stores it encrypted and deletes the
-#     file. It is NOT re-created for a host that was removed on purpose - LCM
-#     remembers that decision.
+#     file.
+#
+#     Only the first installation sets this up. An upgrade never does: it would
+#     hand LCM root rights again that someone took away (account, sudo rule or
+#     server entry removed) or never granted. To manage this machine later, add
+#     it in the web interface like any other server.
 SELF_ONBOARD="$DATA_DIR/self-onboard.json"
 SVC_USER=lcm-svc
 
@@ -210,6 +223,9 @@ elif [ -f /etc/sudoers.d/lcm-svc ] && getent passwd "$SVC_USER" > /dev/null 2>&1
 	# LCM nie benutzt - die Uebergabedatei wird bei einem bereits
 	# aufgenommenen Host beim Start verworfen.
 	SELF_MANAGE=existing
+elif [ -n "${2:-}" ]; then
+	# dpkg passes the previously configured version on every upgrade.
+	SELF_MANAGE=skipped
 else
 	if ! getent passwd "$SVC_USER" > /dev/null 2>&1; then
 		adduser --system --group --home "/home/$SVC_USER" --shell /bin/sh \
@@ -218,37 +234,40 @@ else
 	fi
 	if getent passwd "$SVC_USER" > /dev/null 2>&1; then
 		SVC_HOME=$(getent passwd "$SVC_USER" | cut -d: -f6)
-		mkdir -p "$SVC_HOME/.ssh"
-		chmod 0700 "$SVC_HOME/.ssh"
 
 		# One key pair per installation, generated locally - it never leaves
-		# this machine.
-		KEYFILE=$(mktemp)
-		rm -f "$KEYFILE"
-		if ssh-keygen -t ed25519 -N '' -C "lcm-self" -f "$KEYFILE" > /dev/null 2>&1; then
-			grep -qxF "$(cat "$KEYFILE.pub")" "$SVC_HOME/.ssh/authorized_keys" 2> /dev/null ||
-				cat "$KEYFILE.pub" >> "$SVC_HOME/.ssh/authorized_keys"
-			chmod 0600 "$SVC_HOME/.ssh/authorized_keys"
-			chown -R "$SVC_USER" "$SVC_HOME/.ssh"
-
+		# this machine. In a directory of its own: a fixed name in /tmp could
+		# be prepared by someone else.
+		KEYDIR=$(mktemp -d)
+		KEYFILE="$KEYDIR/key"
+		# The key goes into authorized_keys as the account itself: its home is
+		# its own, a link there must not redirect root.
+		# shellcheck disable=SC2016 # expanded by the inner shell
+		if ssh-keygen -t ed25519 -N '' -C "lcm-self" -f "$KEYFILE" > /dev/null 2>&1 &&
+			runuser -u "$SVC_USER" -- sh -c '
+				umask 077
+				mkdir -p "$1/.ssh" && chmod 0700 "$1/.ssh" || exit 1
+				grep -qxF "$2" "$1/.ssh/authorized_keys" 2>/dev/null ||
+					printf "%s\n" "$2" >>"$1/.ssh/authorized_keys" || exit 1
+				chmod 0600 "$1/.ssh/authorized_keys"
+			' sh "$SVC_HOME" "$(cat "$KEYFILE.pub")"; then
 			echo "$SVC_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/lcm-svc
 			chmod 0440 /etc/sudoers.d/lcm-svc
 
-			# Handover file - only the service user may read it.
-			umask 077
+			# Handover file - only the service user may read it, and it writes
+			# it itself (the key arrives on stdin, not in an argument).
 			RESTRICTED=true
 			[ "${LCM_SELF_MANAGE_FULL:-0}" = "1" ] && RESTRICTED=false
+			# shellcheck disable=SC2016 # expanded by the inner shell
 			printf '{"service_user":"%s","private_key_pem":%s,"public_key":%s,"restricted_sudo":%s}\n' \
 				"$SVC_USER" \
 				"$(awk 'BEGIN{printf "\""} {gsub(/\\/,"\\\\"); printf "%s\\n", $0} END{printf "\""}' "$KEYFILE")" \
 				"$(awk 'BEGIN{printf "\""} {gsub(/"/,"\\\""); printf "%s", $0} END{printf "\""}' "$KEYFILE.pub")" \
-				"$RESTRICTED" \
-				> "$SELF_ONBOARD"
-			chown "$LCM_USER:$LCM_GROUP" "$SELF_ONBOARD"
-			chmod 0600 "$SELF_ONBOARD"
+				"$RESTRICTED" |
+				as_service sh -c 'umask 077; rm -f "$1" && cat >"$1"' sh "$SELF_ONBOARD"
 			SELF_MANAGE=ready
 		fi
-		rm -f "$KEYFILE" "$KEYFILE.pub"
+		rm -rf "$KEYDIR"
 	fi
 fi
 
@@ -269,6 +288,17 @@ if [ -x /usr/local/sbin/lcm-helper ] && [ -f "$SUDOERS_FILE" ] &&
 		HELPER_REFRESH=ok
 	fi
 	rm -f "${PROVISION:-}"
+fi
+
+# 3d. Repair the CrowdSec vendor repo of earlier installs. The vendor's script
+#     entered this distribution release even where the vendor does not serve it
+#     (Debian 13, Ubuntu 26.04). Without a Release file every "apt-get update"
+#     fails there. The generic path "any/ any" holds the same packages. Only this
+#     one file is touched, and only while it names a distribution.
+CS_LIST=/etc/apt/sources.list.d/crowdsec_crowdsec.list
+if [ -f "$CS_LIST" ] && grep -Eq 'packagecloud\.io/crowdsec/crowdsec/(debian|ubuntu)/' "$CS_LIST"; then
+	CS_NEW=$(sed -E -e 's#(packagecloud\.io/crowdsec/crowdsec/)(debian|ubuntu)/ [^ ]* #\1any/ any #' -e '/^deb-src /d' "$CS_LIST") &&
+		[ -n "$CS_NEW" ] && printf '%s\n' "$CS_NEW" > "$CS_LIST" || true
 fi
 
 # 4. Register and start the systemd service (only if systemd is running).
@@ -333,7 +363,7 @@ EOF
 	fi
 fi
 
-# 6. Self-management notice. Shown on every install, not just the first one -
+# 6. Self-management notice. Shown whenever it was set up -
 #    granting a service root access on this machine must never be silent.
 if [ "${SELF_MANAGE:-}" = "ready" ]; then
 	if [ "$(lcm_lang)" = "de" ]; then
@@ -350,8 +380,8 @@ if [ "${SELF_MANAGE:-}" = "ready" ]; then
   behaelt es nur mit LCM_SELF_MANAGE_FULL=1 bei der Installation.
 
   Nicht gewuenscht? Den Server in der Weboberflaeche
-  loeschen - er wird dann nicht wieder angelegt. Bei kuenftigen
-  Installationen vorher abschalten mit:
+  loeschen - Updates richten ihn nicht wieder ein. Bei
+  kuenftigen Installationen vorher abschalten mit:
       LCM_NO_SELF_MANAGE=1 apt install lcm
 
 EOF
@@ -367,8 +397,8 @@ EOF
   lcm-helper) - no root shell. It keeps full rights only with
   LCM_SELF_MANAGE_FULL=1 at install time.
 
-  Not wanted? Delete the server in the web interface - it will
-  not be re-created. To opt out of future installs up front:
+  Not wanted? Delete the server in the web interface - updates
+  do not set it up again. To opt out of future installs up front:
       LCM_NO_SELF_MANAGE=1 apt install lcm
 
 EOF

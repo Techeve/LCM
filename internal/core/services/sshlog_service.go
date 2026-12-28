@@ -1,15 +1,9 @@
 package services
 
 import (
-	"errors"
-
 	"LCM/internal/core/domain"
 	"LCM/internal/storage/repositories"
 )
-
-// ErrLogForbidden signalisiert, dass die Session zu keinem für den Benutzer
-// sichtbaren Server gehört (Tenant-Isolation).
-var ErrLogForbidden = errors.New("kein zugriff auf dieses protokoll")
 
 // SSHLogService liefert die SSH-Protokolle scope-gefiltert aus. Die
 // Sichtbarkeit wird über den zugehörigen Server (bzw. Job) erzwungen -
@@ -43,7 +37,9 @@ func (s *SSHLogService) JobSessions(scope repositories.AccessScope, jobID string
 }
 
 // Session liefert eine einzelne Session samt Kommandos. Autorisierung über
-// den Server der Session (serverlose Alt-Sessions nur für Admins).
+// den Server der Session (serverlose Alt-Sessions nur für Admins). Eine fremde
+// Session gilt wie eine unbekannte (ErrNotFound), sonst ließen sich Sitzungen
+// abzählen.
 func (s *SSHLogService) Session(scope repositories.AccessScope, id string) (*domain.SSHSession, error) {
 	sess, err := s.logs.SessionWithCommands(id)
 	if err != nil {
@@ -51,14 +47,11 @@ func (s *SSHLogService) Session(scope repositories.AccessScope, id string) (*dom
 	}
 	if sess.ServerID == nil {
 		if !scope.All {
-			return nil, ErrLogForbidden
+			return nil, repositories.ErrNotFound
 		}
 		return sess, nil
 	}
 	if _, err := s.servers.FindByID(scope, *sess.ServerID); err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, ErrLogForbidden
-		}
 		return nil, err
 	}
 	return sess, nil

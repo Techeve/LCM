@@ -437,6 +437,10 @@ func packageRunResult(jobType, mgr, output string, code int, runErr error) (int,
 //
 // pacman liefert nur die eine aktuelle Repo-Version (rolling) - daher `-Si`.
 func pkgVersionsCommand(mgr, name string) string {
+	return "LC_ALL=C " + pkgVersionsQuery(mgr, name)
+}
+
+func pkgVersionsQuery(mgr, name string) string {
 	switch pkgFamily(mgr) {
 	case pkgDnf:
 		return dnfBin(mgr) + " -q --showduplicates list " + name

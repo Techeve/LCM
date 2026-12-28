@@ -98,6 +98,10 @@ func (ctrl *UserController) Create(c fiber.Ctx) error {
 	if err := checkRoleNames(req.Roles); err != nil {
 		return err
 	}
+	// Dasselbe Recht wie beim nachträglichen Zuweisen.
+	if len(req.Roles) > 0 && !middlewares.CurrentUser(c).HasPermission(domain.PermRolesWrite) {
+		return apierr.Forbidden.With("permission", domain.PermRolesWrite)
+	}
 	user, err := ctrl.createUser(req, actor(c))
 	if err != nil {
 		return mapServiceError(err)
@@ -158,10 +162,9 @@ func (ctrl *UserController) UpdateProfile(c fiber.Ctx) error {
 	}
 	caller := middlewares.CurrentUser(c)
 	if caller.ID == id && !strings.EqualFold(strings.TrimSpace(req.Email), strings.TrimSpace(caller.Email)) {
-		ok, err := ctrl.users.CheckPassword(id, req.CurrentPassword)
-		if err != nil || !ok {
+		if err := guardPassword(c, ctrl.guard, id, ctrl.passwordMatches(id, req.CurrentPassword), errPasswordForEmail); err != nil {
 			middlewares.SecurityEvent(c, "email.change.denied", "user", caller.Username)
-			return errPasswordForEmail
+			return err
 		}
 		middlewares.SecurityEvent(c, "email.changed", "user", caller.Username)
 	}
@@ -205,10 +208,9 @@ func (ctrl *UserController) ResetPassword(c fiber.Ctx) error {
 	// kennt das Passwort - siehe UserService.ResetPassword).
 	selfService := caller != nil && caller.ID == id
 	if selfService {
-		ok, err := ctrl.users.CheckPassword(id, req.CurrentPassword)
-		if err != nil || !ok {
+		if err := guardPassword(c, ctrl.guard, id, ctrl.passwordMatches(id, req.CurrentPassword), errPasswordIncorrect); err != nil {
 			middlewares.SecurityEvent(c, "password.change.denied", "user", caller.Username)
-			return errPasswordIncorrect
+			return err
 		}
 		if caller.TOTPEnabled {
 			// Auch hier gegen Brute-Force gesperrt - derselbe kontobezogene
@@ -236,6 +238,15 @@ func (ctrl *UserController) ResetPassword(c fiber.Ctx) error {
 		middlewares.SecurityEvent(c, "password.reset.by-admin", "by", actor(c), "target_id", strconv.FormatUint(uint64(id), 10))
 	}
 	return c.JSON(fiber.Map{"status": "password_reset"})
+}
+
+// passwordMatches prüft das aktuelle Passwort eines Kontos, erst wenn die
+// Fehlversuchs-Sperre den Versuch zulässt.
+func (ctrl *UserController) passwordMatches(id uint, password string) func() bool {
+	return func() bool {
+		ok, err := ctrl.users.CheckPassword(id, password)
+		return err == nil && ok
+	}
 }
 
 // canEditUser erlaubt die Bearbeitung, wenn der Aufrufer users:write hat

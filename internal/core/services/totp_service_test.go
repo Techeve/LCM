@@ -89,3 +89,56 @@ func TestTOTPSetupEnableVerify(t *testing.T) {
 		t.Errorf("auch der zweite code gilt nur einmal, bekam %v", err)
 	}
 }
+
+// Nach einem angenommenen Code gilt nur noch ein neuerer - auch kein früherer,
+// der noch im Prüffenster liegt.
+func TestTOTPNurNeuereCodes(t *testing.T) {
+	svc, _, _, adminID := newTOTPEnv(t)
+	setup, err := svc.Setup(adminID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := func(secret string, offset time.Duration) string {
+		c, err := totp.Code(secret, time.Now().Add(offset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	first := code(setup.Secret, -30*time.Second)
+	current, next := code(setup.Secret, 0), code(setup.Secret, 30*time.Second)
+	if err := svc.Enable(adminID, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Verify(adminID, next); err != nil {
+		t.Fatalf("neuerer code: %v", err)
+	}
+	for name, spent := range map[string]string{"derselbe": next, "älterer": current, "erster": first} {
+		if err := svc.Verify(adminID, spent); !errors.Is(err, services.ErrTOTPReused) {
+			t.Errorf("%s code: %v", name, err)
+		}
+	}
+}
+
+// Ein neues Geheimnis beginnt von vorn: Sein Code darf in dasselbe Zeitfenster
+// fallen wie der letzte Code des alten.
+func TestTOTPNeuesGeheimnisNachAbschalten(t *testing.T) {
+	svc, _, _, adminID := newTOTPEnv(t)
+	enable := func(offset time.Duration) string {
+		setup, err := svc.Setup(adminID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := totp.Code(setup.Secret, time.Now().Add(offset))
+		if err := svc.Enable(adminID, code); err != nil {
+			t.Fatalf("aktivieren: %v", err)
+		}
+		return setup.Secret
+	}
+	secret := enable(0)
+	code, _ := totp.Code(secret, time.Now().Add(30*time.Second))
+	if err := svc.Disable(adminID, code); err != nil {
+		t.Fatal(err)
+	}
+	enable(0)
+}

@@ -35,7 +35,7 @@ func joinLcmHost(t *testing.T, env *testEnv) uint {
 	env.Dialer.Responses = stdScanResponses()
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "apt-get\n"}
 	self, err := env.Servers.Join(services.JoinRequest{
-		Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if err != nil {

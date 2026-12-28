@@ -15,6 +15,8 @@ import { openStyled } from './xterm-styles';
 type State = 'idle' | 'connecting' | 'open' | 'closed' | 'error';
 
 const SCREEN_BACKGROUND = '#0f1320';
+/** Schließcode des Servers, wenn er die Konsole entzieht; der Grund ist ein API-Fehlercode. */
+const CLOSE_REVOKED = 4403;
 
 /**
  * `<lcm-srv-terminal open server-id server-name>`: Web-Konsole in einem großen Dialog. Der Aufbau ist zweistufig:
@@ -170,8 +172,9 @@ export class SrvTerminal extends LitElement {
       this._error = t('servers.terminal.connectionFailed');
       this._state = 'error';
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (this.#socket !== socket) return;
+      if (event.code === CLOSE_REVOKED) this._error = t(`errors.${event.reason}`);
       if (this._state !== 'error') this._state = 'closed';
       term.writeln(`\r\n\x1b[2m${t('servers.terminal.sessionEnded')}\x1b[0m`);
     };

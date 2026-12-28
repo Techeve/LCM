@@ -30,17 +30,9 @@ func bwrapArgs(spec Spec, name string, args []string) []string {
 		// ausdrücklich hineingereicht.
 		"--die-with-parent", // stirbt LCM, stirbt auch der Scan
 		"--new-session",     // eigene Sitzung: keine Eingaben ins Terminal des Elternprozesses
-		"--proc", "/proc",
+		// Kein --proc: Der Dienst läuft mit ProtectKernelTunables, dort lehnt
+		// der Kernel ein neues /proc ab. Trivy kommt ohne aus.
 		"--dev", "/dev",
-		// Ohne --clearenv reicht Bubblewrap die eigene Umgebung durch, also
-		// die von LCM - samt LCM_ENCRYPTION_KEY, falls er dort steht.
-		// Bubblewrap kennt die Option ab 0.5; ein älteres scheitert schon an
-		// der Probe in bwrapUsable, dann greift Landlock.
-		"--clearenv",
-	}
-	for _, kv := range childEnv() {
-		key, value, _ := strings.Cut(kv, "=")
-		out = append(out, "--setenv", key, value)
 	}
 	// Das eigene /tmp muss VOR alle Einhängungen: es verdeckt sonst jeden
 	// zuvor eingehängten Pfad unterhalb von /tmp. Genau daran scheiterte der
@@ -72,9 +64,10 @@ func bwrapArgs(spec Spec, name string, args []string) []string {
 	return append(append(out, "--"), append([]string{name}, args...)...)
 }
 
-// bwrapCommand baut den fertigen Aufruf. Auch Bubblewrap selbst bekommt nur
-// die knappe Umgebung: Fiele --clearenv je weg, erbte der Kindprozess
-// trotzdem nichts von LCM.
+// bwrapCommand baut den fertigen Aufruf. Die Umgebung des Kindprozesses ist
+// die von Bubblewrap, und die ist childEnv - nicht die von LCM. Gesetzt wird
+// sie nur über cmd.Env, nie mit --setenv: Die Aufrufzeile liest jedes Konto
+// des Hosts, die Proxy-Angabe kann Zugangsdaten tragen.
 func bwrapCommand(ctx context.Context, spec Spec, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, bwrapBinary, bwrapArgs(spec, name, args)...)
 	cmd.Env = childEnv()
@@ -108,7 +101,7 @@ func bwrapProbe() error {
 	// die Sandbox wäre dann stillschweigend nie zum Einsatz gekommen.
 	spec := BaseSystemSpec().WithNet(false)
 	spec.ScratchTmp = true
-	out, err := exec.Command(bwrapBinary, bwrapArgs(spec, "/usr/bin/env", []string{"true"})...).CombinedOutput()
+	out, err := bwrapCommand(context.Background(), spec, "/usr/bin/env", "true").CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {

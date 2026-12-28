@@ -104,12 +104,13 @@ func TestKonsoleNichtAufJedemServertyp(t *testing.T) {
 func TestFahrkarteGiltNurEinmal(t *testing.T) {
 	tickets := services.NewTerminalTickets()
 
-	token, err := tickets.Issue("admin", 7, "203.0.113.9")
+	login := services.ConsoleLogin{UserID: 3, Credential: "sitzung"}
+	token, err := tickets.Issue(login, 7, "203.0.113.9")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actor, ok := tickets.Redeem(token, 7, "203.0.113.9"); !ok || actor != "admin" {
-		t.Fatalf("erstes Einlösen fehlgeschlagen: actor=%q ok=%v", actor, ok)
+	if got, ok := tickets.Redeem(token, 7, "203.0.113.9"); !ok || got != login {
+		t.Fatalf("erstes Einlösen fehlgeschlagen: login=%+v ok=%v", got, ok)
 	}
 	if _, ok := tickets.Redeem(token, 7, "203.0.113.9"); ok {
 		t.Error("die Fahrkarte wurde ein zweites Mal angenommen")
@@ -122,7 +123,7 @@ func TestFahrkarteGiltNurEinmal(t *testing.T) {
 func TestFahrkarteGiltNurFuerIhrenServer(t *testing.T) {
 	tickets := services.NewTerminalTickets()
 
-	token, err := tickets.Issue("admin", 7, "203.0.113.9")
+	token, err := tickets.Issue(services.ConsoleLogin{UserID: 1}, 7, "203.0.113.9")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestKonsolenRechtIstNichtImVerwalterRecht(t *testing.T) {
 // Schulterblick) nützt von einem anderen Rechner aus nichts.
 func TestFahrkarteGiltNurVonIhrerAdresse(t *testing.T) {
 	tickets := services.NewTerminalTickets()
-	token, err := tickets.Issue("admin", 7, "203.0.113.9")
+	token, err := tickets.Issue(services.ConsoleLogin{UserID: 1}, 7, "203.0.113.9")
 	if err != nil {
 		t.Fatal(err)
 	}

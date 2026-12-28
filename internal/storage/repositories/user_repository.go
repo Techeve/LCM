@@ -5,6 +5,7 @@ package repositories
 
 import (
 	"errors"
+	"maps"
 
 	"gorm.io/gorm"
 
@@ -124,5 +125,28 @@ func (r *UserRepository) Count() (int64, error) {
 // UpdateFields aktualisiert einzelne Spalten eines Users (z.B. Passwort,
 // 2FA-Status) ohne die Assoziationen anzufassen.
 func (r *UserRepository) UpdateFields(id uint, fields map[string]any) error {
-	return r.db.Model(&domain.User{}).Where("id = ?", id).Updates(fields).Error
+	return r.db.Model(&domain.User{}).Where("id = ?", id).Updates(withEmailIndex(fields)).Error
+}
+
+// UpdateFieldsRevokingLinks schreibt wie UpdateFields und zieht in derselben
+// Transaktion die offenen Aktivierungslinks des Kontos zurück.
+func (r *UserRepository) UpdateFieldsRevokingLinks(id uint, fields map[string]any) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := revokeOpenLinks(tx, id); err != nil {
+			return err
+		}
+		return tx.Model(&domain.User{}).Where("id = ?", id).Updates(withEmailIndex(fields)).Error
+	})
+}
+
+// withEmailIndex führt den Suchindex mit, wenn sich die Adresse ändert:
+// Spaltenweise Updates laufen an User.BeforeSave vorbei.
+func withEmailIndex(fields map[string]any) map[string]any {
+	email, ok := fields["email"].(string)
+	if !ok {
+		return fields
+	}
+	fields = maps.Clone(fields)
+	fields["email_bidx"] = EmailIndex(email)
+	return fields
 }

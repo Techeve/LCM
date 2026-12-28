@@ -106,7 +106,7 @@ func (s *ServerService) previewFirewall(server *domain.Server, enable bool, args
 		p.addRootWhen(install, whenIfNeeded)
 		p.note("preview.firewall_install", "backend", backend)
 	}
-	ssh, applied, warnings, err := expandSSHAndRules(serverSSHRule(server), rules, s.ipAllowlistExpand)
+	ssh, applied, warnings, err := expandServerRules(server, rules, s.ipAllowlistExpand, s.lcmListeners)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,10 @@ func (s *ServerService) previewSSHPort(server *domain.Server, port int) (*Action
 	}
 	p.addRoot(plan.final)
 	if plan.firewallActive {
-		script, _ := plan.firewallNarrow(server, s.ipAllowlistExpand)
+		script, _, err := plan.firewallNarrow(server, s.ipAllowlistExpand)
+		if err != nil {
+			return nil, err
+		}
 		p.addRoot(script)
 		p.note("preview.ssh_port_firewall", "old", plan.oldPort, "new", plan.newPort)
 	}
@@ -226,13 +229,13 @@ func (s *ServerService) previewSecurityTool(server *domain.Server, in SecurityTo
 	if err := s.planSecurityTool(server, &in); err != nil {
 		return nil, err
 	}
-	script, warn, err := s.securityToolScript(server, in, server.LCMSourceIP)
+	script, secret, warn, err := s.securityToolScript(server, in, server.LCMSourceIP)
 	if err != nil {
 		return nil, err
 	}
 	p := newActionPreview(PreviewSecurityTool, server)
 	p.addLogin(lcmSourceIPCmd)
-	p.addRoot(script)
+	p.addRootSecret(script, secret)
 	p.Reversible = true
 	p.note("preview.security_tool_allowlist", "ip", server.LCMSourceIP)
 	if warn != "" {

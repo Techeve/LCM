@@ -10,6 +10,7 @@ export const GLOBAL_URL = '/api/v1/settings/global';
 export const MAIL_CHANNEL_URL = '/api/v1/settings/mail-channel';
 export const SUBSCRIPTION_URL = '/api/v1/subscription';
 export const BACKUPS_URL = '/api/v1/system/backups';
+export const STAGED_RESTORE_URL = `${BACKUPS_URL}/staged-restore`;
 export const ADVISORY_STATUS_URL = '/api/v1/security/advisories/status';
 export const USERS_URL = '/api/v1/users';
 export const ROLES_URL = '/api/v1/roles';
@@ -202,6 +203,17 @@ export interface StagedRestore {
 export function readStagedRestore(raw: unknown): StagedRestore {
   const r = isRecord(raw) ? raw : {};
   return { restart: r.restart === 'auto' ? 'auto' : 'manual', message: text(r.message) };
+}
+
+/** Was beim nächsten Start von selbst eingespielt wird. */
+export interface PendingRestore {
+  staged: boolean;
+  expiresAt: string | null;
+}
+
+export function readPendingRestore(raw: unknown): PendingRestore {
+  const r = isRecord(raw) ? raw : {};
+  return { staged: r.staged === true, expiresAt: textOrNull(r.expires_at) };
 }
 
 export interface BackupRecipientPair {
@@ -417,7 +429,9 @@ export const settingsApi = {
 
   /** Bereitet die Wiederherstellung aus einem Backup der Liste vor. */
   async restoreBackup(name: string, passphrase: string): Promise<StagedRestore> {
-    return readStagedRestore(await api.post<unknown>(`${BACKUPS_URL}/${encodeURIComponent(name)}/restore`, { passphrase }));
+    const staged = readStagedRestore(await api.post<unknown>(`${BACKUPS_URL}/${encodeURIComponent(name)}/restore`, { passphrase }));
+    store.invalidate(STAGED_RESTORE_URL);
+    return staged;
   },
 
   /** Bereitet die Wiederherstellung aus einer hochgeladenen Datei vor. */
@@ -425,7 +439,14 @@ export const settingsApi = {
     const form = new FormData();
     form.append('archive', file);
     form.append('passphrase', passphrase);
-    return readStagedRestore(await api.post<unknown>(`${BACKUPS_URL}/restore-upload`, form));
+    const staged = readStagedRestore(await api.post<unknown>(`${BACKUPS_URL}/restore-upload`, form));
+    store.invalidate(STAGED_RESTORE_URL);
+    return staged;
+  },
+
+  async discardStagedRestore(): Promise<void> {
+    await api.delete(STAGED_RESTORE_URL);
+    store.invalidate(STAGED_RESTORE_URL);
   },
 
   /** Startet das Spiegeln der lokalen Frühwarn-Daten; die Antwort nennt den Job. */

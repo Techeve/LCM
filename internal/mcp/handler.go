@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -12,13 +13,17 @@ import (
 // vorhanden - ansonsten diese.
 const mcpProtocolVersion = "2025-06-18"
 
-// AuthFunc prüft einen Bearer-Token und liefert true, wenn es ein gültiger,
-// aktiver API-Key mit MCP-Scope ist.
-type AuthFunc func(token string) bool
+// AuthFunc prüft den Bearer-Token einer Anfrage und liefert die Sicht, die
+// ihrem Besitzer zusteht. ErrForbidden: gültiger MCP-Key, aber der Besitzer
+// darf keine Server lesen. Jeder andere Fehler: kein gültiger MCP-Key.
+type AuthFunc func(token string) (Provider, error)
+
+// ErrForbidden weist einen gültigen Key ab, dessen Besitzer nicht lesen darf.
+var ErrForbidden = errors.New("the owner of this API key may not read servers " +
+	"(permission servers:read, pending password change or 2FA setup)")
 
 // Handler bündelt die Abhängigkeiten des MCP-JSON-RPC-Endpunkts.
 type Handler struct {
-	provider     Provider
 	auth         AuthFunc
 	serverName   string
 	serverVers   string
@@ -26,9 +31,8 @@ type Handler struct {
 }
 
 // NewHandler erstellt den MCP-Handler.
-func NewHandler(provider Provider, auth AuthFunc, serverName, serverVersion string) *Handler {
+func NewHandler(auth AuthFunc, serverName, serverVersion string) *Handler {
 	return &Handler{
-		provider:   provider,
 		auth:       auth,
 		serverName: serverName,
 		serverVers: serverVersion,
@@ -72,12 +76,9 @@ const (
 func (h *Handler) Fiber() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		// Auth zuerst - ohne gültigen MCP-Key kein Zugriff.
-		token := bearerToken(c.Get("Authorization"))
-		if token == "" || h.auth == nil || !h.auth(token) {
-			c.Set("WWW-Authenticate", `Bearer realm="LCM MCP"`)
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-				"error": "invalid or missing MCP API key (Authorization: Bearer …)",
-			})
+		provider, err := h.authenticate(c)
+		if err != nil {
+			return rejectRequest(c, err)
 		}
 
 		var req rpcRequest
@@ -114,7 +115,7 @@ func (h *Handler) Fiber() fiber.Handler {
 			if p.Name == "" {
 				return c.JSON(errResponse(req.ID, codeInvalidParams, "tool name is missing"))
 			}
-			return c.JSON(okResponse(req.ID, h.callTool(p.Name, p.Arguments)))
+			return c.JSON(okResponse(req.ID, callTool(provider, p.Name, p.Arguments)))
 		default:
 			if isNotification {
 				return c.SendStatus(fiber.StatusAccepted)
@@ -122,6 +123,26 @@ func (h *Handler) Fiber() fiber.Handler {
 			return c.JSON(errResponse(req.ID, codeMethodNotFound, "unknown method: "+req.Method))
 		}
 	}
+}
+
+var errNoKey = errors.New("invalid or missing MCP API key (Authorization: Bearer …)")
+
+// authenticate liefert die Sicht zum Bearer-Token der Anfrage.
+func (h *Handler) authenticate(c fiber.Ctx) (Provider, error) {
+	token := bearerToken(c.Get("Authorization"))
+	if token == "" || h.auth == nil {
+		return nil, errNoKey
+	}
+	return h.auth(token)
+}
+
+// rejectRequest antwortet 403, wenn dem Besitzer das Recht fehlt, sonst 401.
+func rejectRequest(c fiber.Ctx, err error) error {
+	if errors.Is(err, ErrForbidden) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": ErrForbidden.Error()})
+	}
+	c.Set("WWW-Authenticate", `Bearer realm="LCM MCP"`)
+	return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": errNoKey.Error()})
 }
 
 // initializeResult beantwortet den MCP-Handshake.

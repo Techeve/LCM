@@ -59,6 +59,19 @@ func parseEmailConfig(raw string) (EmailConfig, error) {
 	return cfg, nil
 }
 
+// SameSMTPAccess meldet, ob zwei E-Mail-Konfigurationen dasselbe Passwort am
+// selben Server auf demselben Weg verwenden. Eine nicht lesbare Konfiguration
+// gilt als anderer Zugang.
+func SameSMTPAccess(oldConfig, newConfig string) bool {
+	a, errA := parseEmailConfig(oldConfig)
+	b, errB := parseEmailConfig(newConfig)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Host), strings.TrimSpace(b.Host)) &&
+		a.Port == b.Port && a.Username == b.Username && a.security() == b.security()
+}
+
 // sendMailFunc ist die Versand-Funktion (in Tests austauschbar).
 type sendMailFunc func(addr, security string, auth smtp.Auth, from string, to []string, msg []byte) error
 

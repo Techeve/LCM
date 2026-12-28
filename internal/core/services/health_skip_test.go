@@ -17,6 +17,7 @@ func TestFrischerKontaktErspartDenPing(t *testing.T) {
 	id := joinTestServer(t, env, "web01")
 	health := findSystemHealthRule(t, env)
 
+	speicherGemessen(t, env, id)
 	// Der Join selbst hat schon Jobs erzeugt - gezählt wird, was DANACH
 	// dazukommt.
 	vorher := jobsFuerServer(t, env, id)
@@ -30,6 +31,61 @@ func TestFrischerKontaktErspartDenPing(t *testing.T) {
 	}
 	if n := jobsFuerServer(t, env, id); n != vorher {
 		t.Errorf("ein ausgelassener Ping darf keine Job-Zeile schreiben, waren %d zusätzliche", n-vorher)
+	}
+}
+
+// TestPingMitArbeitLaeuftTrotzFrischemKontakt: Grundsatz-Regeln, liegen
+// gebliebene Abgleiche und die Speichermessung hängen allein am Ping. Häufige
+// andere Kontakte dürfen sie nicht auf Dauer verhindern.
+func TestPingMitArbeitLaeuftTrotzFrischemKontakt(t *testing.T) {
+	cases := []struct {
+		name    string
+		prepare func(t *testing.T, env *testEnv, serverID uint)
+	}{
+		{"grundsatz-regel", func(t *testing.T, env *testEnv, serverID uint) {
+			speicherGemessen(t, env, serverID)
+			group, err := env.Groups.Create("Webserver", "", nil, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := env.Groups.AssignServer(repositories.ScopeAll(), group.ID, serverID, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.Groups.DefineRule(repositories.ScopeAll(), group.ID, "web-fw", domain.RuleTypeFirewall, "80", nil, true, "admin"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"offener benutzer-abgleich", func(t *testing.T, env *testEnv, serverID uint) {
+			speicherGemessen(t, env, serverID)
+			if err := repositories.NewPendingUserSyncRepository(env.DB()).Queue(serverID, "alice"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"speichermessung fällig", func(*testing.T, *testEnv, uint) {}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			health := findSystemHealthRule(t, env)
+			tc.prepare(t, env, id)
+
+			env.Dialer.Commands = nil
+			env.Executor.RunRule(health, "scheduler")
+
+			if cmds := strings.Join(env.Dialer.Commands, "\n"); !strings.Contains(cmds, "lcm-health-ok") {
+				t.Errorf("der ping muss laufen:\n%s", cmds)
+			}
+		})
+	}
+}
+
+func speicherGemessen(t *testing.T, env *testEnv, serverID uint) {
+	t.Helper()
+	now := time.Now()
+	repo := repositories.NewServerRepository(env.DB())
+	if err := repo.RecordStorageSample(serverID, now.Format("2006-01-02"), 1000, 100, now); err != nil {
+		t.Fatal(err)
 	}
 }
 

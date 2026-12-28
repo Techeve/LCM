@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const enableTotp = vi.fn();
+const startTotpSetup = vi.fn().mockResolvedValue({ secret: 'ABCDEFGHIJKLMNOP', qr_code: '' });
 
 vi.mock('../../api/account', async (original) => ({
   ...(await original<typeof import('../../api/account')>()),
-  startTotpSetup: vi.fn().mockResolvedValue({ secret: 'ABCDEFGHIJKLMNOP', qr_code: '' }),
+  startTotpSetup: (password: string) => startTotpSetup(password),
   enableTotp: (code: string) => enableTotp(code),
 }));
 vi.mock('../../lib/auth', () => ({
@@ -14,9 +15,16 @@ vi.mock('../../lib/router', () => ({ router: { navigate: vi.fn(), reevaluate: vi
 
 await import('./account-two-factor');
 
-async function setup() {
+async function open() {
   const card = document.createElement('lcm-account-two-factor') as HTMLElement & { updateComplete: Promise<boolean> };
   document.body.append(card);
+  await card.updateComplete;
+  return card;
+}
+
+async function setup() {
+  const card = await open();
+  card.shadowRoot!.querySelector('lcm-input.password')!.dispatchEvent(new CustomEvent('lcm-input', { detail: { value: 'geheim' }, bubbles: true }));
   await card.updateComplete;
   card.shadowRoot!.querySelector<HTMLElement>('lcm-button[variant="primary"]')!.click();
   await vi.waitFor(() => expect(card.shadowRoot!.querySelector('lcm-input.code')).not.toBeNull());
@@ -28,6 +36,19 @@ beforeEach(() => enableTotp.mockReset().mockResolvedValue(undefined));
 afterEach(() => document.body.replaceChildren());
 
 describe('2FA einrichten', () => {
+  it('schickt das aktuelle Passwort mit', async () => {
+    await setup();
+    expect(startTotpSetup).toHaveBeenLastCalledWith('geheim');
+  });
+
+  it('beginnt nicht ohne Passwort', async () => {
+    startTotpSetup.mockClear();
+    const card = await open();
+    card.shadowRoot!.querySelector<HTMLElement>('lcm-button[variant="primary"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(startTotpSetup).not.toHaveBeenCalled();
+  });
+
   it('schickt den Code nicht von selbst ab, wenn sechs Ziffern stehen', async () => {
     const { card, input } = await setup();
     input.dispatchEvent(new CustomEvent('lcm-input', { detail: { value: '123456' }, bubbles: true }));

@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"maps"
 	"time"
 
 	"gorm.io/gorm"
@@ -98,6 +99,11 @@ func (r *AdvisoryRepository) Reconcile(serverID uint, source string, found []dom
 			wasResolved := old.ResolvedAt != nil
 			if wasResolved {
 				updates["resolved_at"] = nil
+			}
+			// Quittiert war der Befund, wie er damals war: Ein neues Auftreten
+			// oder eine höhere Einstufung meldet sich wieder.
+			if wasResolved || !domain.SeverityAtLeast(old.Severity, f.Severity) {
+				maps.Copy(updates, unacknowledged())
 			}
 			if err := tx.Model(&domain.AdvisoryFinding{}).Where("id = ?", old.ID).Updates(updates).Error; err != nil {
 				return err
@@ -272,6 +278,15 @@ func (r *AdvisoryRepository) Global(scope AccessScope, f AdvisoryFilter) (*Advis
 func (r *AdvisoryRepository) SetExploited(advisoryIDs []string) (int64, error) {
 	var marked int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		// Neu als ausgenutzt Bekanntes meldet sich wieder, auch wenn es
+		// quittiert war - festzustellen, solange die alte Markierung steht.
+		for _, chunk := range chunkStrings(advisoryIDs, 500) {
+			if err := tx.Model(&domain.AdvisoryFinding{}).
+				Where("advisory_id IN ? AND exploited = ?", chunk, false).
+				Updates(unacknowledged()).Error; err != nil {
+				return err
+			}
+		}
 		// Erst alles zurücksetzen, dann die Treffer markieren. Der umgekehrte
 		// Weg über ein NOT IN wäre eine Falle: Die Liste umfasst einige
 		// tausend Kennungen, und SQLite begrenzt die Parameter je Anweisung.
@@ -290,6 +305,11 @@ func (r *AdvisoryRepository) SetExploited(advisoryIDs []string) (int64, error) {
 		return nil
 	})
 	return marked, err
+}
+
+// unacknowledged sind die Felder, die eine Quittierung zurücknehmen.
+func unacknowledged() map[string]any {
+	return map[string]any{"acknowledged_by": "", "acknowledged_at": nil}
 }
 
 // Acknowledge nimmt einen Befund zur Kenntnis - er löst danach keinen Alarm

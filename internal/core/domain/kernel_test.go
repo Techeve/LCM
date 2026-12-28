@@ -198,3 +198,45 @@ func TestKernelPackagesRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelLine(t *testing.T) {
+	tests := map[string]string{
+		"linux":                "linux",
+		"linux-signed-amd64":   "linux",
+		"linux-signed-arm64":   "linux",
+		"linux-signed":         "linux",
+		"linux-meta":           "linux",
+		"linux-signed-hwe-7.0": "linux-hwe-7.0",
+		"linux-hwe-7.0":        "linux-hwe-7.0",
+		"linux-signed-aws":     "linux-aws",
+		"linux-firmware":       "linux-firmware",
+		"openssl":              "openssl",
+	}
+	for source, want := range tests {
+		if got := KernelLine(source); got != want {
+			t.Errorf("%s: got %s, want %s", source, got, want)
+		}
+	}
+}
+
+func TestIsKernelPart(t *testing.T) {
+	parts := map[Package]bool{
+		{Name: "linux-image-6.8.0-1067-aws", SourceName: "linux-signed-aws"}: true,
+		{Name: "linux-aws-tools-6.8.0-1067", SourceName: "linux-aws"}:        true,
+		{Name: "linux-libc-dev", SourceName: "linux"}:                        true,
+		{Name: "bpftool", SourceName: "linux"}:                               true,
+		{Name: "linux-firmware"}:                                             false,
+		{Name: "linux-base"}:                                                 false,
+		{Name: "util-linux"}:                                                 false,
+	}
+	var pkgs []Package
+	for p := range parts {
+		pkgs = append(pkgs, p)
+	}
+	lines := KernelLines(pkgs)
+	for p, want := range parts {
+		if got := IsKernelPart(&p, lines); got != want {
+			t.Errorf("%s: %v, erwartet %v", p.Name, got, want)
+		}
+	}
+}

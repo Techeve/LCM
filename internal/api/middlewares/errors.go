@@ -14,4 +14,5 @@ var (
 	errLengthRequired  = apierr.Define(411, "request.length_required", "Content-Length is required, bodies without length are only allowed for the backup upload")
 	errBodyTooLarge    = apierr.Define(413, "request.body_too_large", "request body too large")
 	errUnsupportedBody = apierr.Define(415, "request.unsupported_media_type", "the API accepts JSON, form and multipart bodies only")
+	errEncodedBody     = apierr.Define(415, "request.content_encoding", "compressed request bodies are not accepted")
 )

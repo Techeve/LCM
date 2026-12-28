@@ -32,6 +32,18 @@ func TestSFTPDropinSchliesstMitMatchAll(t *testing.T) {
 	}
 }
 
+// TestSFTPDropinSperrtJedeWeiterleitung: Ohne eigene Schalter bliebe über
+// Unix-Sockets ein Tunnel offen.
+func TestSFTPDropinSperrtJedeWeiterleitung(t *testing.T) {
+	content := profileSSHDContent([]*domain.PrivilegeProfile{sftpProfile()})
+	for _, line := range []string{"AllowTcpForwarding no", "AllowStreamLocalForwarding no",
+		"AllowAgentForwarding no", "PermitTunnel no", "X11Forwarding no", "PermitTTY no"} {
+		if !strings.Contains(content, "    "+line+"\n") {
+			t.Errorf("%q fehlt:\n%s", line, content)
+		}
+	}
+}
+
 // TestSFTPDropinNurFuerDenKontotyp: Profile mit Shell-Zugang erzeugen keinen
 // Block - sonst verlöre ein normaler Benutzer seine Shell.
 func TestSFTPDropinNurFuerDenKontotyp(t *testing.T) {

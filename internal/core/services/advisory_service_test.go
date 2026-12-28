@@ -3,6 +3,7 @@ package services_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +38,144 @@ func seedPackages(t *testing.T, env *testEnv, name string, pkgs ...domain.Packag
 		t.Fatalf("Pakete setzen: %v", err)
 	}
 	return id
+}
+
+// TestAdvisoryPollFragtOpenSUSENachDemQuellpaket: Die Meldungen von openSUSE
+// nennen das Quellpaket, installiert ist oft nur ein Teil daraus. Der Befund
+// nennt das installierte Paket samt behebender Version.
+func TestAdvisoryPollFragtOpenSUSENachDemQuellpaket(t *testing.T) {
+	env := newTestEnv(t)
+	enableAdvisories(t, env, 10)
+	id := seedPackages(t, env, "suse01", domain.Package{Name: "libopenssl3", Version: "3.1.4-1.1", SourceName: "openssl-3"})
+	servers := repositories.NewServerRepository(env.DB())
+	if err := servers.UpdateFields(id, map[string]any{"os_id": "opensuse-leap", "os_version_id": "15.6", "package_manager": "zypper"}); err != nil {
+		t.Fatal(err)
+	}
+	const purl = "pkg:rpm/opensuse.leap/openssl-3@3.1.4-1.1?distro=opensuse.leap-15.6"
+	env.AdvSource.QueryFunc = func([]string) (map[string][]advisories.Advisory, error) {
+		return map[string][]advisories.Advisory{purl: {{ID: "SUSE-SU-1"}}}, nil
+	}
+	env.AdvSource.DetailsFunc = func([]string) (map[string]advisories.Detail, error) {
+		return map[string]advisories.Detail{"SUSE-SU-1": {ID: "SUSE-SU-1", FixedVersions: map[string]string{"openssl-3": "3.1.4-5.1"}}}, nil
+	}
+
+	if _, err := env.Advisories.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if !slices.Contains(env.AdvSource.QueriedPurls, purl) {
+		t.Errorf("abgefragt: %q", env.AdvSource.QueriedPurls)
+	}
+	var found []domain.AdvisoryFinding
+	if err := env.DB().Find(&found).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].PackageName != "libopenssl3" || found[0].FixedVersion != "3.1.4-5.1" {
+		t.Errorf("befunde: %+v", found)
+	}
+}
+
+// TestAdvisoryPollFragtDebianNachDemQuellpaket: Mehrere Pakete aus derselben
+// Quelle ergeben eine Abfrage in deren Version und einen Befund, am Paket mit dem
+// Namen der Quelle. Kernel-Pakete bleiben bei ihrem Namen, denn der Kernel hat
+// Tausende Meldungen ohne Fix.
+func TestAdvisoryPollFragtDebianNachDemQuellpaket(t *testing.T) {
+	env := newTestEnv(t)
+	enableAdvisories(t, env, 10)
+	id := seedPackages(t, env, "deb01",
+		domain.Package{Name: "bsdutils", Version: "1:2.38.1-5", SourceName: "util-linux", SourceVersion: "2.38.1-5"},
+		domain.Package{Name: "linux-libc-dev", Version: "6.1-1", SourceName: "linux"},
+		domain.Package{Name: "util-linux", Version: "2.38.1-5"},
+		domain.Package{Name: "uuid-runtime", Version: "2.38.1-5", SourceName: "util-linux"})
+	servers := repositories.NewServerRepository(env.DB())
+	if err := servers.UpdateFields(id, map[string]any{"os_id": "debian", "os_version_id": "12", "package_manager": "apt"}); err != nil {
+		t.Fatal(err)
+	}
+	const purl = "pkg:deb/debian/util-linux@2.38.1-5?distro=debian-12"
+	env.AdvSource.QueryFunc = func([]string) (map[string][]advisories.Advisory, error) {
+		return map[string][]advisories.Advisory{purl: {{ID: "DSA-1"}}}, nil
+	}
+
+	if _, err := env.Advisories.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	if want := []string{"pkg:deb/debian/linux-libc-dev@6.1-1?distro=debian-12", purl}; !slices.Equal(env.AdvSource.QueriedPurls, want) {
+		t.Errorf("abgefragt: %q, erwartet %q", env.AdvSource.QueriedPurls, want)
+	}
+	var found []domain.AdvisoryFinding
+	if err := env.DB().Find(&found).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].PackageName != "util-linux" {
+		t.Errorf("befunde: %+v", found)
+	}
+}
+
+// TestAdvisoryPollNenntFixDerEigenenVersion: Ein Debian 13 bekam die behebende
+// Version von Debian 12 genannt, auch wenn es selbst noch keine gab.
+func TestAdvisoryPollNenntFixDerEigenenVersion(t *testing.T) {
+	fixes := map[string]string{"openssl": "3.0.22", "Debian:13/openssl": "3.5.7", "Debian:14/openssl": ""}
+	for version, want := range map[string]string{"13": "3.5.7", "14": "", "12": "3.0.22"} {
+		env := newTestEnv(t)
+		enableAdvisories(t, env, 10)
+		id := seedPackages(t, env, "deb01", domain.Package{Name: "openssl", Version: "3.0.1"})
+		if err := repositories.NewServerRepository(env.DB()).UpdateFields(id, map[string]any{"os_id": "debian", "os_version_id": version, "package_manager": "apt"}); err != nil {
+			t.Fatal(err)
+		}
+		env.AdvSource.QueryFunc = func(purls []string) (map[string][]advisories.Advisory, error) {
+			return map[string][]advisories.Advisory{purls[0]: {{ID: "CVE-1"}}}, nil
+		}
+		env.AdvSource.DetailsFunc = func([]string) (map[string]advisories.Detail, error) {
+			return map[string]advisories.Detail{"CVE-1": {ID: "CVE-1", FixedVersions: fixes}}, nil
+		}
+		if _, err := env.Advisories.Poll(context.Background()); err != nil {
+			t.Fatalf("Poll: %v", err)
+		}
+		var found []domain.AdvisoryFinding
+		if err := env.DB().Find(&found).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(found) != 1 || found[0].FixedVersion != want {
+			t.Errorf("Debian %s: %+v, erwartet Fix %q", version, found, want)
+		}
+	}
+}
+
+// TestAdvisoryPollTrenntDnfModule: Eine Meldung für die Modul-Ausgabe eines
+// Pakets betrifft die normale nicht und umgekehrt. Ihre Fix-Version gibt es dort
+// nie, der Befund bliebe für immer offen.
+func TestAdvisoryPollTrenntDnfModule(t *testing.T) {
+	const normal, module = "2:1.20.1-28.el9", "2:1.24.0-4.module+el9.5.0+1"
+	cases := []struct {
+		installed, fixed string
+		want             int
+	}{
+		{normal, "2:1.26.3-9.module+el9.8.0+2", 0},
+		{module, "2:1.26.3-9.module+el9.8.0+2", 1},
+		{module, "2:1.20.1-30.el9", 0},
+		{normal, "2:1.20.1-30.el9", 1},
+		{normal, "", 1},
+	}
+	for _, c := range cases {
+		env := newTestEnv(t)
+		enableAdvisories(t, env, 10)
+		seedPackages(t, env, "web01", domain.Package{Name: "nginx", Version: c.installed})
+		env.AdvSource.QueryFunc = func(purls []string) (map[string][]advisories.Advisory, error) {
+			return map[string][]advisories.Advisory{purls[0]: {{ID: "RHSA-1"}}}, nil
+		}
+		env.AdvSource.DetailsFunc = func([]string) (map[string]advisories.Detail, error) {
+			return map[string]advisories.Detail{"RHSA-1": {ID: "RHSA-1", FixedVersions: map[string]string{"nginx": c.fixed}}}, nil
+		}
+		if _, err := env.Advisories.Poll(context.Background()); err != nil {
+			t.Fatalf("Poll: %v", err)
+		}
+		var found []domain.AdvisoryFinding
+		if err := env.DB().Find(&found).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(found) != c.want {
+			t.Errorf("%s, behoben in %q: %d Befunde, erwartet %d", c.installed, c.fixed, len(found), c.want)
+		}
+	}
 }
 
 // TestAdvisoryPollStandardmaessigAus: Die Frühwarnung schickt den

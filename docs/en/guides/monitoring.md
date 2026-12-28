@@ -293,11 +293,11 @@ interval, not a fixed number; the window is as large as the interval. (The
 baseline schedules cannot be edited in the interface, only switched on and off
 and run by hand.)
 
-The scheduled ping is therefore never swallowed (at the next run the previous
-contact is exactly one interval old), and if contact stops coming, it runs again
-anyway. At night, when sync and updates are working on every server regardless,
-it all but disappears - precisely in the window where the machine can least
-afford the load.
+It is skipped only when nothing else depends on it: if baseline rules apply to
+the server, a user sync is still pending or the hourly storage measurement is
+due, it runs anyway. If contact stops coming, it runs again as well. At night,
+when sync and updates are working on every server, it is often skipped -
+precisely in the window where the machine can least afford the load.
 
 A health check triggered **by hand** always runs: whoever starts it wants fresh
 contact.

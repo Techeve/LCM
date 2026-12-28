@@ -87,6 +87,11 @@ func (s *AppService) planAppAction(serverID uint, slug, kind string) (*appAction
 	return plan, nil
 }
 
+// backupMissing: Der Katalog nennt eine Sicherung, die sich nicht laden lässt.
+func (p *appActionPlan) backupMissing() bool {
+	return p.entry.BackupActionID != nil && p.backup == nil
+}
+
 // steps ist die auszuführende Folge - Sicherung zuerst.
 func (p *appActionPlan) steps(withBackup bool) []*domain.CustomAction {
 	var out []*domain.CustomAction
@@ -114,6 +119,9 @@ func (e *Executor) RunAppAction(server *domain.Server, slug, kind string, withBa
 	plan, err := e.apps.planAppAction(server.ID, slug, kind)
 	if err != nil {
 		return nil, err
+	}
+	if withBackup && plan.backupMissing() {
+		return nil, fmt.Errorf("%w: Sicherung von %s", ErrAppActionMissing, plan.appName)
 	}
 	steps := plan.steps(withBackup)
 	if len(steps) == 0 {

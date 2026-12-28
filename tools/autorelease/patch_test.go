@@ -42,6 +42,38 @@ func TestPatchReleaseLegtBranchUndMRMitAutomergeAn(t *testing.T) {
 	}
 }
 
+// Ein MR aus einem Fork ist fremd: Er hält das Release nicht auf und bekommt
+// vor allem keinen Automerge mit dem Projekt-Token.
+func TestFremderMRBekommtKeinenAutomerge(t *testing.T) {
+	w := patchWorld(t)
+	w.gitlab.mrs = []MergeRequest{{IID: 1, SourceBranch: "hotfix/auto-9.9.9", TargetBranch: "community",
+		SourceProjectID: 77, TargetProjectID: 1, Labels: []string{labelRelease}}}
+
+	if err := w.app.patchRelease("community"); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.gitlab.mrs) != 2 || !w.gitlab.autoMerged[2] {
+		t.Fatalf("das eigene Release fehlt: %+v\n%s", w.gitlab.mrs, w.logged())
+	}
+	if w.gitlab.autoMergeCalls[1] != 0 {
+		t.Error("Automerge am fremden MR")
+	}
+}
+
+// Ein von Hand angelegter MR des Projekts bleibt, wie er ist.
+func TestHandangelegterMRBekommtKeinenAutomerge(t *testing.T) {
+	w := patchWorld(t)
+	w.gitlab.mrs = []MergeRequest{{IID: 1, SourceBranch: "hotfix/auto-9.9.9", TargetBranch: "community",
+		SourceProjectID: 1, TargetProjectID: 1}}
+
+	if err := w.app.patchRelease("community"); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.gitlab.mrs) != 1 || w.gitlab.autoMergeCalls[1] != 0 {
+		t.Errorf("MRs %+v, Automerge-Aufrufe %d", w.gitlab.mrs, w.gitlab.autoMergeCalls[1])
+	}
+}
+
 func TestPatchReleaseEnterpriseZaehltUnabhaengig(t *testing.T) {
 	w := patchWorld(t)
 	if err := w.app.patchRelease("enterprise"); err != nil {
@@ -95,7 +127,8 @@ func TestPatchReleaseOhneAnlassKeinMR(t *testing.T) {
 
 func TestPatchReleaseLegtKeinZweitesAnWennEinMROffenIst(t *testing.T) {
 	w := patchWorld(t)
-	w.gitlab.mrs = []MergeRequest{{IID: 7, SourceBranch: "hotfix/auto-2.3.3", TargetBranch: "community", WebURL: "http://gitlab.test/mr/7"}}
+	w.gitlab.mrs = []MergeRequest{{IID: 7, SourceBranch: "hotfix/auto-2.3.3", TargetBranch: "community", WebURL: "http://gitlab.test/mr/7",
+		SourceProjectID: 1, TargetProjectID: 1, Labels: []string{labelRelease}}}
 	if err := w.app.patchRelease("community"); err != nil {
 		t.Fatal(err)
 	}

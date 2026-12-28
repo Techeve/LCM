@@ -6,6 +6,7 @@ import (
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
+	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/storage/repositories"
 )
 
@@ -82,7 +83,7 @@ func unassignProfile(t *testing.T, env *testEnv, user *domain.LinuxUser) {
 // Rechte.
 func TestProfilACLWirdVorDemGruppenLoeschenZurueckgenommen(t *testing.T) {
 	env, server, user := aclSyncSetup(t, false)
-	if _, all := syncCommands(t, env, server); !strings.Contains(all, "setfacl -RP -m g:lcm-prof-web:rwX /srv/www") {
+	if _, all := syncCommands(t, env, server); !strings.Contains(all, "lcm_path_acl lcm-prof-web rwX ") {
 		t.Fatalf("verzeichnisrecht nicht gesetzt:\n%s", all)
 	}
 	applied, err := repositories.NewPrivilegeProfileRepository(env.DB()).AppliedPathsForServer(server.ID)
@@ -92,7 +93,7 @@ func TestProfilACLWirdVorDemGruppenLoeschenZurueckgenommen(t *testing.T) {
 
 	unassignProfile(t, env, user)
 	_, all := syncCommands(t, env, server)
-	revoke := strings.Index(all, "setfacl -RP -x g:lcm-prof-web /srv/www")
+	revoke := strings.Index(all, "lcm_path_acl lcm-prof-web remove ")
 	prune := strings.Index(all, "groupdel")
 	if revoke < 0 || prune < 0 {
 		t.Fatalf("rücknahme oder aufräumen fehlt (rücknahme %d, groupdel %d):\n%s", revoke, prune, all)
@@ -109,7 +110,7 @@ func TestProfilACLImEingeschraenktenModusUeberDenHelper(t *testing.T) {
 	env, server, user := aclSyncSetup(t, true)
 	_, all := syncCommands(t, env, server)
 	// Die Parameter stehen shell-quotiert in einem sh -c '…'.
-	if !strings.Contains(all, `lcm-helper profile-acl '\''set'\''`) || strings.Contains(all, "setfacl -RP -m") {
+	if !strings.Contains(all, `lcm-helper profile-acl '\''set'\''`) || strings.Contains(all, "lcm_path_acl") {
 		t.Fatalf("verzeichnisrecht nicht über den helper gesetzt:\n%s", all)
 	}
 
@@ -137,10 +138,71 @@ func TestAlteACLOhneSlug(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, all := syncCommands(t, env, server)
-	if !strings.Contains(all, "setfacl -RP -x g:lcm-prof-web /srv/alt") {
+	if !strings.Contains(all, "lcm_path_acl lcm-prof-web remove ") {
 		t.Errorf("alter eintrag des bestehenden profils nicht zurückgenommen:\n%s", all)
 	}
 	if !strings.Contains(out, "/srv/weg NICHT zurückgenommen") {
 		t.Errorf("nicht zurücknehmbarer eintrag nicht gemeldet:\n%s", out)
+	}
+}
+
+// TestGescheiterteACLRuecknahmeBleibtOffen: Solange das Recht nicht
+// zurückgenommen ist, meldet der Abgleich einen Fehler, behält den Eintrag
+// und die Gruppe und versucht es erneut.
+func TestGescheiterteACLRuecknahmeBleibtOffen(t *testing.T) {
+	env, server, user := aclSyncSetup(t, false)
+	syncCommands(t, env, server)
+	unassignProfile(t, env, user)
+	env.Dialer.Responses["lcm_path_acl lcm-prof-web remove "] = sshx.FakeResponse{
+		Output: "setfacl: Read-only file system", ExitCode: 1,
+	}
+	repo := repositories.NewPrivilegeProfileRepository(env.DB())
+	for range 2 {
+		env.Dialer.Reset()
+		if out, err := env.Prov.SyncUsers(server, "admin"); err == nil {
+			t.Fatalf("gescheiterte rücknahme als erfolg gemeldet: %s", out)
+		}
+		commands, _ := env.Dialer.Recorded()
+		all := strings.Join(commands, "\n")
+		if !strings.Contains(all, "lcm_path_acl lcm-prof-web remove ") {
+			t.Fatalf("kein neuer versuch:\n%s", all)
+		}
+		if !strings.Contains(all, "groupadd") || !strings.Contains(all, "lcm-prof-web") {
+			t.Errorf("gruppe nicht behalten:\n%s", all)
+		}
+		applied, err := repo.AppliedPathsForServer(server.ID)
+		if err != nil || len(applied) != 1 || applied[0].Path != "/srv/www" {
+			t.Fatalf("offene rücknahme vergessen: %+v (%v)", applied, err)
+		}
+	}
+	delete(env.Dialer.Responses, "lcm_path_acl lcm-prof-web remove ")
+	syncCommands(t, env, server)
+	if applied, err := repo.AppliedPathsForServer(server.ID); err != nil || len(applied) != 0 {
+		t.Errorf("nach erfolg noch offen: %+v (%v)", applied, err)
+	}
+}
+
+// TestACLRuecknahmeOhneNutzbareACLsBleibtOffen: Fehlt das Werkzeug
+// inzwischen, steht das Recht weiter am Dateisystem.
+func TestACLRuecknahmeOhneNutzbareACLsBleibtOffen(t *testing.T) {
+	env, server, user := aclSyncSetup(t, false)
+	syncCommands(t, env, server)
+	unassignProfile(t, env, user)
+	setServerFields(t, env, server.ID, map[string]any{"acl_usable": false})
+	current, err := env.Servers.Get(repositories.ScopeAll(), server.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.Reset()
+	if out, err := env.Prov.SyncUsers(current, "admin"); err == nil {
+		t.Fatalf("offene rücknahme als erfolg gemeldet: %s", out)
+	}
+	commands, _ := env.Dialer.Recorded()
+	if all := strings.Join(commands, "\n"); !strings.Contains(all, "lcm-prof-web") {
+		t.Errorf("gruppe nicht behalten:\n%s", all)
+	}
+	applied, err := repositories.NewPrivilegeProfileRepository(env.DB()).AppliedPathsForServer(server.ID)
+	if err != nil || len(applied) != 1 {
+		t.Errorf("offene rücknahme vergessen: %+v (%v)", applied, err)
 	}
 }

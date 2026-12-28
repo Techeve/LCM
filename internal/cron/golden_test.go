@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +36,10 @@ func TestGolden(t *testing.T) {
 	for _, c := range cases {
 		sched, err := Parse(c.Spec)
 		switch {
+		case hasEmptyField(c.Spec):
+			if err == nil {
+				t.Errorf("%q: ein Feld ohne Eintrag wurde angenommen", c.Spec)
+			}
 		case c.Panic:
 			if err == nil {
 				t.Errorf("%q: bisher ein Panic, hier angenommen", c.Spec)
@@ -48,6 +54,18 @@ func TestGolden(t *testing.T) {
 			checkChain(t, c, sched)
 		}
 	}
+}
+
+// hasEmptyField meldet die bewusste Abweichung: ein Feld nur aus Kommas. Die
+// frühere Bibliothek nahm es an, es traf aber nie.
+func hasEmptyField(spec string) bool {
+	if strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "CRON_TZ=") {
+		_, spec, _ = strings.Cut(spec, " ")
+	}
+	fields := strings.Fields(spec)
+	return len(fields) == 5 && slices.ContainsFunc(fields, func(f string) bool {
+		return strings.Trim(f, ",") == ""
+	})
 }
 
 // checkChain rechnet die Folgetermine eines Falls nach.

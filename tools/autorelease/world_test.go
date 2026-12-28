@@ -62,6 +62,7 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 		mr := MergeRequest{
 			IID: len(f.mrs) + 1, Title: body["title"].(string),
 			SourceBranch: body["source_branch"].(string), TargetBranch: body["target_branch"].(string),
+			SourceProjectID: 1, TargetProjectID: 1, Labels: []string{body["labels"].(string)},
 		}
 		mr.WebURL = fmt.Sprintf("http://gitlab.test/mr/%d", mr.IID)
 		f.mrs = append(f.mrs, mr)

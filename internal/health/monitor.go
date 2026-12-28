@@ -88,11 +88,18 @@ type Monitor struct {
 	// Sperre würde eine hängende Prüfung bei jedem Takt eine weitere
 	// Goroutine hinterlassen.
 	probing atomic.Bool
+
+	// Ergebnis der letzten Prüfung für Probe, gültig für probeFresh.
+	probeMu    sync.Mutex
+	probeFresh time.Duration
+	probedAt   time.Time
+	probedErr  error
 }
 
 // NewMonitor erzeugt die Überwachung. check darf nicht nil sein.
 func NewMonitor(check func() error) *Monitor {
-	return &Monitor{check: check, started: time.Now(), restart: exitForRestart, interval: defaultInterval}
+	return &Monitor{check: check, started: time.Now(), restart: exitForRestart, interval: defaultInterval,
+		probeFresh: probeFresh}
 }
 
 // WithRestart ersetzt die Neustart-Aktion (für Tests).
@@ -242,10 +249,22 @@ func (m *Monitor) tick() {
 	}
 }
 
-// Probe führt die Gesundheitsprüfung sofort aus - für den /health-Endpunkt,
-// der eine aktuelle Aussage braucht und nicht den bis zu einen Takt alten
-// Stand der Hintergrundüberwachung.
-func (m *Monitor) Probe() error { return m.check() }
+// probeFresh: so lange gilt das Ergebnis von Probe.
+const probeFresh = 2 * time.Second
+
+// Probe prüft für den /health-Endpunkt, der eine aktuelle Aussage braucht und
+// nicht den bis zu einen Takt alten Stand der Hintergrundüberwachung. Der
+// Endpunkt ist ohne Anmeldung erreichbar und die Prüfung schreibt: Aufrufe
+// kurz hintereinander teilen sich deshalb ein Ergebnis.
+func (m *Monitor) Probe() error {
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
+	if m.probedAt.IsZero() || time.Since(m.probedAt) >= m.probeFresh {
+		m.probedErr = m.check()
+		m.probedAt = time.Now()
+	}
+	return m.probedErr
+}
 
 // Status ist die Momentaufnahme für den Health-Endpunkt.
 type Status struct {

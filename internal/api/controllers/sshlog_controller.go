@@ -23,7 +23,7 @@ func mapLogError(err error) error {
 	if errors.Is(err, repositories.ErrNotFound) {
 		return errSSHLogNotFound
 	}
-	return mapSentinel(err, sshLogErrors)
+	return err
 }
 
 // ServerSessions - GET /api/v1/servers/:id/ssh-sessions (jobs:read)

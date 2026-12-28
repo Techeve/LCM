@@ -101,7 +101,7 @@ func TestJoinLoopbackImContainerAbgelehnt(t *testing.T) {
 	svc, _ := containerTestService(t, true)
 
 	for _, host := range []string{"localhost", "127.0.0.1", "::1", " LocalHost "} {
-		_, err := svc.Join(JoinRequest{Name: "neu", Host: host, Port: 22, Actor: "admin"})
+		_, err := svc.Join(JoinRequest{Scope: repositories.ScopeAll(), Name: "neu", Host: host, Port: 22, Actor: "admin"})
 		if !errors.Is(err, ErrLoopbackInContainer) {
 			t.Errorf("%q: erwartete ErrLoopbackInContainer, bekam %v", host, err)
 		}

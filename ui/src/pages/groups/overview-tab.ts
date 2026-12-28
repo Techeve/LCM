@@ -215,7 +215,7 @@ export class LcmGroupsOverview extends LitElement {
         : html`<ul>
             ${group.managers.map(
               (manager) => html`<li class="person">
-                <span>${userLabel(manager)}<br /><span class="mail">${manager.email}</span></span>
+                <span>${userLabel(manager)}${manager.email ? html`<br /><span class="mail">${manager.email}</span>` : nothing}</span>
                 ${this.canWrite
                   ? html`<lcm-button variant="ghost" size="small" icon="trash" icon-only label=${t('groups.managers.remove', { name: manager.username })} @click=${() => (this._remove = manager)}></lcm-button>`
                   : nothing}

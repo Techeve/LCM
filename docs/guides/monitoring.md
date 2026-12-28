@@ -305,11 +305,12 @@ des Zeitplans selbst, nicht eine feste Zahl; das Fenster ist so groß wie
 der Takt. (Die Basis-Zeitpläne lassen sich in der Oberfläche nicht bearbeiten,
 nur ein- und ausschalten und von Hand ausführen.)
 
-Der planmäßige Ping wird dadurch nie verschluckt (beim nächsten Lauf ist der
-vorige Kontakt genau einen Takt alt), und bleibt der Kontakt aus, läuft er
-ohnehin wieder. In der Nacht, wenn Sync und Updates ohnehin auf allen Servern
-arbeiten, verschwindet er dagegen fast vollständig - genau in dem Fenster, in
-dem die Maschine die Last am wenigsten brauchen kann.
+Er entfällt nur, wenn an ihm nichts weiter hängt: Gelten für den Server
+Grundsatz-Regeln, liegt ein Benutzer-Abgleich offen oder ist die stündliche
+Speichermessung fällig, läuft er trotzdem. Bleibt der Kontakt aus, läuft er
+ohnehin wieder. In der Nacht, wenn Sync und Updates auf allen Servern arbeiten,
+entfällt er häufig - genau in dem Fenster, in dem die Maschine die Last am
+wenigsten brauchen kann.
 
 Ein **von Hand** ausgelöster Health-Check läuft immer: Wer ihn anstößt, will
 einen frischen Kontakt.

@@ -384,12 +384,16 @@ func sshFirewallRule(sshPort int, src domain.FirewallSSHSources) domain.Firewall
 }
 
 // firewallRulesFromServer liest die maßgebliche Regel-Konfiguration eines
-// Servers: FirewallRules (JSON), sonst die Legacy-CSV FirewallAllowedPorts.
+// Servers: FirewallRules (JSON), sonst das vom System Ausgelesene (FirewallFound),
+// sonst die Legacy-CSV FirewallAllowedPorts.
 // Best effort - eine unlesbare Konfiguration ergibt eine leere Liste
 // (SSH bleibt trotzdem immer freigegeben).
 func firewallRulesFromServer(server *domain.Server) []domain.FirewallRule {
 	spec := strings.TrimSpace(server.FirewallRules)
 	if spec == "" || spec == "[]" {
+		if found, err := parseFirewallRuleSpec(server.FirewallFound); err == nil && server.FirewallFound != "" {
+			return operatorRules(found)
+		}
 		spec = server.FirewallAllowedPorts
 	}
 	rules, err := parseFirewallRuleSpec(spec)

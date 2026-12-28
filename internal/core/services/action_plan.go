@@ -21,7 +21,8 @@ import (
 type packagePlan struct {
 	jobType string
 	name    string // Anzeigename des Jobs (ohne " @ Server")
-	script  string // unverpackt; der Lauf übergibt privRun(server, script)
+	script  string // unverpackt; der Lauf übergibt rootSecretCmd(server, script, secret)
+	secret  string // liest das Skript von stdin ($LCM_LINE); meist leer
 }
 
 // newPackagePlan baut das Skript für die erkannte Paketverwaltung des Servers.
@@ -76,7 +77,7 @@ func (s *ServerService) startPlan(server *domain.Server, plan packagePlan, actor
 	}
 	s.audit.Log(actor, "server.package-update", "server", server.ID, plan.name)
 	return startJob(s.jobs, "job:package", job, func() {
-		s.runPackageJob(job, server, plan.script, actor)
+		s.runPackageJob(job, server, plan, actor)
 	}), nil
 }
 
@@ -102,16 +103,20 @@ func (s *ServerService) planUpgradeSecurity(server *domain.Server) (packagePlan,
 // räumte der Lauf weiterhin ältere Kernel weg.
 func (s *ServerService) planAutoremove(server *domain.Server) (packagePlan, error) {
 	pins := s.effectivePins(server)
-	build := func(mgr string) string {
-		if len(pins) == 0 {
-			return pkgAutoremoveScript(mgr)
-		}
-		// Erst schützen, dann aufräumen - in dieser Reihenfolge, sonst ist die
-		// Schutzdatei beim Lauf noch nicht da.
-		return pkgPinScript(server.RestrictedSudo, mgr, pins) + "\n" + pkgAutoremoveScriptWithPins(mgr, pins)
-	}
+	build := func(mgr string) string { return autoremoveScript(server.RestrictedSudo, mgr, pins) }
 	return s.newPackagePlan(server, domain.RuleTypeAutoremove,
 		"Nicht mehr benötigte Pakete entfernen", build)
+}
+
+// autoremoveScript räumt auf und setzt dabei die Pins durch - für den Klick und
+// die Regel gleich.
+func autoremoveScript(restricted bool, mgr string, pins []domain.PackagePin) string {
+	if len(pins) == 0 {
+		return pkgAutoremoveScript(mgr)
+	}
+	// Erst schützen, dann aufräumen - in dieser Reihenfolge, sonst ist die
+	// Schutzdatei beim Lauf noch nicht da.
+	return pkgPinScript(restricted, mgr, pins) + "\n" + pkgAutoremoveScriptWithPins(mgr, pins)
 }
 
 // planRemove: Geschützte Systempakete werden abgelehnt, ebenso Pakete, auf
@@ -218,13 +223,16 @@ func (s *ServerService) planSnapRemove(server *domain.Server, names []string) (p
 // ruleScript liefert das Skript einer paketbezogenen Regel samt der Umgebung
 // des Voll-Updates - der Lauf der Regel (Executor) und die Vorschau lesen es
 // hier. Der zweite Rückgabewert ist false für nicht-paketbezogene Typen.
-func ruleScript(settings *repositories.SettingsRepository, servers *repositories.ServerRepository, server *domain.Server, rule *domain.Rule) (string, bool) {
+func ruleScript(settings *repositories.SettingsRepository, servers *repositories.ServerRepository, server *domain.Server, rule *domain.Rule, pins []domain.PackagePin) (string, bool) {
 	script, ok := scriptForRule(server.PackageManager, rule.Type, rule.Command)
 	if !ok {
 		return "", false
 	}
-	if rule.Type == domain.RuleTypeUpdate {
+	switch rule.Type {
+	case domain.RuleTypeUpdate:
 		script = aptUpgradeEnv(settings, servers, server) + script
+	case domain.RuleTypeAutoremove:
+		script = autoremoveScript(server.RestrictedSudo, server.PackageManager, pins)
 	}
 	return lcmHostPackageScript(server, rule.Type, script), true
 }

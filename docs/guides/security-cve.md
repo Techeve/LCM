@@ -17,6 +17,12 @@ Pro Server wird aus den Paket-Records ein CycloneDX-SBOM erzeugt und lokal auf
 dem LCM-Host mit `trivy sbom` gescannt. Die verwalteten Server werden dafür
 **nicht** erneut kontaktiert.
 
+- **Gesucht wird unter dem Quellpaket:** Debian und Ubuntu führen Lücken unter dem
+  Quellpaket, installiert sind die Pakete daraus. `libssl3` bekommt so die Funde
+  von `openssl`.
+- **Kernel:** Funde stehen am neuesten installierten Kernel-Paket, und nur solche,
+  für die es einen Fix gibt. Läuft noch ein älterer Kernel, meldet LCM den
+  ausstehenden Neustart.
 - **Zeitplan:** Cron einstellbar (*Einstellungen → Sicherheit*, Karte
   „CVE-Scan“), Standard täglich 02:30.
 - **Nach Paket-Updates:** Sobald LCM Pakete aktualisiert (alle/Security/gezielte
@@ -62,8 +68,8 @@ für den Prozess schlicht **nicht vorhanden**: ein Leseversuch endet nicht mit
 „keine Berechtigung", sondern mit „Datei nicht gefunden".
 
 Dazu kommt die Netztrennung: Der **SBOM-Scan wertet nur die lokale Datenbank
-aus und läuft ganz ohne Netz**. Selbst ein manipulierter Scanner hätte dabei
-keinen Weg nach draußen. Verbindung bekommen nur der Datenbank-Download und
+aus und läuft ganz ohne Netz**. Mit bubblewrap hätte selbst ein manipulierter
+Scanner dabei keinen Weg nach draußen. Verbindung bekommen nur der Datenbank-Download und
 der Image-Scan, die ohne sie nicht arbeiten können.
 
 Umgesetzt ist das mit **bubblewrap** (eigener Mount- und Netz-Namespace, kommt
@@ -73,12 +79,15 @@ bringen Landlock zwar mit, führen es aber nicht in der aktiven LSM-Liste
 (`/sys/kernel/security/lsm`); der Proxmox-Kernel etwa tut das ohne
 `lsm=`-Bootparameter nicht.
 
+Landlock ist die schwächere Sperre: Sie schützt die Dateien, vom Netz sperrt sie
+aber **nur TCP-Verbindungen** und erst ab Kernel 6.7. UDP (auch DNS) und lokale
+Unix-Sockets bleiben erreichbar. Wer die volle Netztrennung will, installiert
+bubblewrap.
+
 Beide Wege geben dem Prozess eine eigene, knappe Umgebung: `PATH`, ein leeres
 `HOME` und, falls gesetzt, Proxy-Angaben und eigene Zertifikate
 (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` …). Alles andere aus der Umgebung
 von LCM bleibt draußen, auch ein dort gesetzter `LCM_ENCRYPTION_KEY`.
-Bubblewrap braucht dafür mindestens Version 0.5, ein älteres fällt auf
-Landlock zurück.
 
 Der Hinweis unterscheidet zwei Fälle: „das Paket bubblewrap fehlt" und
 „bubblewrap ist installiert, startet aber nicht". Im zweiten Fall steht die
@@ -261,6 +270,11 @@ vergleicht den Paketbestand aller Server alle 15 Minuten mit der Online-Quelle
 Scan, und sie kennt auch Meldungen über **Schadpakete**, die die
 Trivy-Datenbank gar nicht führt.
 
+Mehrere Pakete aus demselben Quellpaket ergeben einen Befund. Den Kernel von Debian
+und Ubuntu prüft nur der CVE-Scan. Meldungen gibt es für Debian, Ubuntu, Alpine, Rocky Linux, AlmaLinux, Red Hat
+Enterprise Linux ab 8 und openSUSE Leap. Auf anderen Systemen, etwa Fedora, Arch,
+SLES und openSUSE Tumbleweed, findet die Frühwarnung nichts.
+
 Die Frühwarnung ist ab Werk aus und wird unter *Einstellungen → Sicherheit*
 (Karte „Frühwarnung“) eingeschaltet:
 
@@ -270,7 +284,9 @@ Die Frühwarnung ist ab Werk aus und wird unter *Einstellungen → Sicherheit*
 - **Lokale Kopie statt Online-Abfrage** - LCM spiegelt die OSV-Daten (nachts)
   und prüft gegen die Kopie. Der Paketbestand bleibt dann im Haus, Meldungen
   kommen aber etwa einen Tag später. *Kopie jetzt aktualisieren* lädt die
-  Daten sofort neu (einige Megabyte, ein paar Minuten).
+  Daten sofort neu (je Distribution bis zu
+  100 MB, für Ubuntu rund 1 GB). Behalten werden nur Meldungen zu Paketen im Bestand;
+  ein neu installiertes Paket ist ab dem nächsten Lauf dabei.
 - **Zwischenspeicher in Minuten** - 0 schaltet ihn ab, höchstens 30. Solange ein
   Befund gilt, fragt LCM für dieses Paket nicht neu.
 

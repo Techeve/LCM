@@ -33,7 +33,8 @@ func joinTestServer(t *testing.T, env *testEnv, name string) uint {
 	// Host aus dem Namen ableiten, damit mehrere Test-Server EINDEUTIGE Hosts
 	// haben (die Duplikat-Host-Prüfung im Join lehnt gleiche Hosts sonst ab).
 	server, err := env.Servers.Join(services.JoinRequest{
-		Name: name, Host: name + ".test", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(),
+		Name:  name, Host: name + ".test", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if err != nil {
@@ -77,7 +78,7 @@ func TestJoinRejectsDuplicateHost(t *testing.T) {
 
 	env.Dialer.Responses = stdScanResponses()
 	_, err := env.Servers.Join(services.JoinRequest{
-		Name: "web01-kopie", Host: "web01.test", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "web01-kopie", Host: "web01.test", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if !errors.Is(err, services.ErrServerHostTaken) {
@@ -85,7 +86,7 @@ func TestJoinRejectsDuplicateHost(t *testing.T) {
 	}
 	// Auch mit Groß-/Kleinschreibung und Leerzeichen greift die Prüfung.
 	_, err = env.Servers.Join(services.JoinRequest{
-		Name: "web01-kopie2", Host: " WEB01.test ", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "web01-kopie2", Host: " WEB01.test ", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if !errors.Is(err, services.ErrServerHostTaken) {
@@ -113,7 +114,7 @@ func TestLcmHostSetup(t *testing.T) {
 	// pkgmgr-Probe: apt-basiertes System (für requireLcmHostApt).
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "apt-get\n"}
 	self, err := env.Servers.Join(services.JoinRequest{
-		Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if err != nil {
@@ -182,7 +183,7 @@ func TestJoinWithSudoUserFeedsPassword(t *testing.T) {
 	env.Dialer.Responses = stdScanResponses()
 
 	const pw = "s3cr3t-pw"
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "web01", Host: "10.0.0.5", Port: 22, LoginUser: "deploy",
 		LoginPassword: pw, ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -224,7 +225,7 @@ func TestJoinFallsBackToSuWithoutSudo(t *testing.T) {
 	// spezifischere Schlüssel sticht den allgemeinen "sudo -n" oben.
 	env.Dialer.Responses["sudo -n id -u"] = sshx.FakeResponse{Output: "0\n"}
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "web01", Host: "10.0.0.5", Port: 22, LoginUser: "tony",
 		LoginPassword: "geheim", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -264,7 +265,7 @@ func TestJoinFallsBackToLoginWithoutSudoOrSu(t *testing.T) {
 	env.Dialer.Responses["sudo -n id -u"] = sshx.FakeResponse{Output: "0\n"}
 	env.Dialer.Responses["su root -c"] = sshx.FakeResponse{Output: "su: Permission denied", ExitCode: 1}
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "web01", Host: "10.0.0.5", Port: 22, LoginUser: "tony",
 		LoginPassword: "geheim", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -510,7 +511,7 @@ func TestReconnectRejectsFingerprintMismatch(t *testing.T) {
 
 func TestJoinRejectsFingerprintMismatch(t *testing.T) {
 	env := newTestEnv(t)
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "web01", Host: "10.0.0.5", LoginUser: "root",
 		ConfirmedFingerprint: "SHA256:ganz-anderer-fingerprint", Actor: "admin",
 	})
@@ -633,6 +634,26 @@ func TestDecommissionPurgeReportsRemainingAccount(t *testing.T) {
 	}
 }
 
+// TestDecommissionPurgeBehaeltZugangBeiRestkonto: Lässt sich ein verteiltes
+// Konto nicht entfernen, bleiben Server und LCM-Zugang, damit sich die
+// Bereinigung wiederholen lässt.
+func TestDecommissionPurgeBehaeltZugangBeiRestkonto(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	server, _ := env.Servers.Get(repositories.ScopeAll(), id)
+	assignUsers(t, env, server, "purgeme")
+	env.settle()
+	env.Dialer.Responses["lcm_remove_account purgeme"] = sshx.FakeResponse{Output: "FEHLER: konto purgeme besteht weiterhin\n", ExitCode: 1}
+
+	_, err := env.Servers.Decommission(repositories.ScopeAll(), id, "admin", services.DecommissionOptions{PurgeTarget: true})
+	if err == nil || !strings.Contains(err.Error(), "purgeme") {
+		t.Fatalf("erwartet Fehler mit Ursache, bekam %v", err)
+	}
+	if _, err := env.Servers.Get(repositories.ScopeAll(), id); err != nil {
+		t.Errorf("server muss bestehen bleiben: %v", err)
+	}
+}
+
 // TestDecommissionPurgeTargetRemovesUsersAndCredentials: Mit PurgeTarget
 // werden auf dem Zielserver die provisionierten Benutzer und die LCM-Zugänge
 // entfernt (userdel + authorized_keys), bevor lokal gelöscht wird.
@@ -646,7 +667,7 @@ func TestDecommissionPurgeTargetRemovesUsersAndCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -666,7 +687,7 @@ func TestDecommissionPurgeTargetRemovesUsersAndCredentials(t *testing.T) {
 	// und dessen authorized_keys entfernt haben.
 	all := strings.Join(env.Dialer.Commands, "\n")
 	for _, want := range []string{
-		"userdel -r purgeme",
+		"lcm_remove_account purgeme ",
 		"userdel -rf lcm-svc",
 		"/home/lcm-svc/.ssh/authorized_keys",
 		"rm -f /etc/sudoers.d/lcm-svc",
@@ -709,7 +730,7 @@ func TestJoinRejectsUnknownPackageManager(t *testing.T) {
 	// Keine der abgefragten Paketverwaltungen ist vorhanden → leere Ausgabe.
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "\n"}
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "exoten-os", Host: "10.0.0.9", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -746,7 +767,7 @@ func TestJoinAcceptsPacman(t *testing.T) {
 	env.Dialer.Responses["pacman -Q 2>/dev/null"] = sshx.FakeResponse{Output: "bash 5.2.021-1\nopenssl 3.2.1-1\n"}
 	env.Dialer.Responses["pacman -Qu"] = sshx.FakeResponse{Output: "openssl 3.2.1-1 -> 3.2.2-1\n"}
 
-	srv, err := env.Servers.Join(services.JoinRequest{
+	srv, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "archbox", Host: "10.0.0.11", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -784,7 +805,7 @@ func TestJoinRejectsWhenServiceUserHasNoRoot(t *testing.T) {
 		Output: "bash: line 1: sudo: command not found", ExitCode: 127,
 	}
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "pve", Host: "10.0.0.241", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -975,7 +996,7 @@ func TestSandboxNachruesten(t *testing.T) {
 	env.Dialer.Responses = stdScanResponses()
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "apt-get\n"}
 	self, err := env.Servers.Join(services.JoinRequest{
-		Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
+		Scope: repositories.ScopeAll(), Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
 	if err != nil {
@@ -1011,7 +1032,7 @@ func TestJoinInstalliertFehlendesSudo(t *testing.T) {
 		Output: "Setting up sudo (1.9.13p3-1+deb12u1) ...\n",
 	}
 
-	if _, err := env.Servers.Join(services.JoinRequest{
+	if _, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "pve01", Host: "10.0.0.241", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	}); err != nil {
@@ -1047,7 +1068,7 @@ func TestJoinMeldetFehlgeschlageneSudoInstallation(t *testing.T) {
 		Output: "E: Unable to locate package sudo\n", ExitCode: 100,
 	}
 
-	_, err := env.Servers.Join(services.JoinRequest{
+	_, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "pve01", Host: "10.0.0.241", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})

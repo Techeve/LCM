@@ -40,6 +40,9 @@ func dumpServer(t *testing.T, ecosystem string, records map[string]string) *http
 	}))
 }
 
+// debian12 ist ein Bestand mit den Paketen der Testmeldungen.
+var debian12 = []string{"pkg:deb/debian/openssl?distro=debian-12", "pkg:deb/debian/bash?distro=debian-12"}
+
 const opensslRecord = `{
   "id":"CVE-2026-1","summary":"Loch in openssl","modified":"2026-08-18T06:00:00Z",
   "aliases":["DSA-9999-1"],
@@ -59,7 +62,7 @@ const offenerRecord = `{
      "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}
   ]}`
 
-func mirrored(t *testing.T, dir string, ecosystems ...string) *LocalOSV {
+func mirrored(t *testing.T, dir string, purls ...string) *LocalOSV {
 	t.Helper()
 	srv := dumpServer(t, "Debian", map[string]string{
 		"CVE-2026-1.json": opensslRecord,
@@ -68,7 +71,7 @@ func mirrored(t *testing.T, dir string, ecosystems ...string) *LocalOSV {
 	t.Cleanup(srv.Close)
 
 	local := NewLocalOSV(dir, srv.URL)
-	if _, err := local.Refresh(context.Background(), ecosystems); err != nil {
+	if _, err := local.Refresh(context.Background(), purls); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 	return local
@@ -91,7 +94,7 @@ func TestLocalOhneKopieNichtVerfuegbar(t *testing.T) {
 // TestLocalFindetBetroffeneVersion prüft den Kernfall: installierte Version
 // unterhalb der behebenden gilt als betroffen, darüber nicht.
 func TestLocalFindetBetroffeneVersion(t *testing.T) {
-	local := mirrored(t, t.TempDir(), "Debian:12")
+	local := mirrored(t, t.TempDir(), debian12...)
 	if !local.Available() {
 		t.Fatal("nach dem Spiegeln muss die Quelle verfügbar sein")
 	}
@@ -114,7 +117,7 @@ func TestLocalFindetBetroffeneVersion(t *testing.T) {
 // Lücke offen - dann gilt jede installierte Version als betroffen. Genau
 // dieser Fall darf nicht durchrutschen, nur weil keine Obergrenze dasteht.
 func TestLocalOhneFixBleibtBetroffen(t *testing.T) {
-	local := mirrored(t, t.TempDir(), "Debian:12")
+	local := mirrored(t, t.TempDir(), debian12...)
 	purl := "pkg:deb/debian/bash@5.2-15?distro=debian-12"
 	got, err := local.Query(context.Background(), []string{purl})
 	if err != nil {
@@ -129,7 +132,7 @@ func TestLocalOhneFixBleibtBetroffen(t *testing.T) {
 // andere behebende Version. Wer das vermischt, erklärt einen Bookworm-Server
 // anhand der Bullseye-Zahlen für sauber.
 func TestLocalTrenntDistributionen(t *testing.T) {
-	local := mirrored(t, t.TempDir(), "Debian:11", "Debian:12")
+	local := mirrored(t, t.TempDir(), append(debian12, "pkg:deb/debian/openssl?distro=debian-11")...)
 
 	// 1.1.1w-1 behebt es auf Debian 11 - auf Debian 12 wäre dieselbe Version
 	// weiterhin betroffen (dort behebt erst 3.0.14-1).
@@ -157,7 +160,7 @@ func TestLocalKenntAlpine(t *testing.T) {
 	    "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"3.5.0-r0"}]}]}]}`})
 	t.Cleanup(srv.Close)
 	local := NewLocalOSV(t.TempDir(), srv.URL)
-	if _, err := local.Refresh(context.Background(), []string{"Alpine:v3.22"}); err != nil {
+	if _, err := local.Refresh(context.Background(), []string{"pkg:apk/alpine/openssl?distro=alpine-3.22"}); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 	vorab := "pkg:apk/alpine/openssl@3.5.0_rc1-r0?distro=alpine-3.22"
@@ -178,7 +181,7 @@ func TestLocalKenntAlpine(t *testing.T) {
 // TestLocalSpiegeltNurGebrauchtes: Was nicht im Bestand vorkommt, wird auch
 // nicht indiziert - sonst wäre die Kopie ein Vielfaches größer als nötig.
 func TestLocalSpiegeltNurGebrauchtes(t *testing.T) {
-	local := mirrored(t, t.TempDir(), "Debian:12")
+	local := mirrored(t, t.TempDir(), debian12...)
 	index, err := local.load()
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -190,10 +193,23 @@ func TestLocalSpiegeltNurGebrauchtes(t *testing.T) {
 	}
 }
 
+// TestLocalSpiegeltNurPaketeImBestand: Der Dump von Ubuntu nennt Hunderte
+// Kernel-Pakete. Alle im Index zu halten kostete LCM über 500 MB Speicher.
+func TestLocalSpiegeltNurPaketeImBestand(t *testing.T) {
+	local := mirrored(t, t.TempDir(), "pkg:deb/debian/bash?distro=debian-12")
+	index, err := local.load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(index) != 1 || len(index[indexKey("Debian:12", "bash")]) == 0 {
+		t.Errorf("index = %+v, erwartet nur bash", index)
+	}
+}
+
 // TestLocalLiefertBeschreibungen: Titel, Schwere, Fix-Version und Aliase
 // stecken bereits im Index - ein zweiter Abruf wäre sinnlos.
 func TestLocalLiefertBeschreibungen(t *testing.T) {
-	local := mirrored(t, t.TempDir(), "Debian:12")
+	local := mirrored(t, t.TempDir(), debian12...)
 	got, err := local.Details(context.Background(), []string{"CVE-2026-1"})
 	if err != nil {
 		t.Fatalf("Details: %v", err)
@@ -210,23 +226,82 @@ func TestLocalLiefertBeschreibungen(t *testing.T) {
 	}
 }
 
-// TestEcosystemForPurl prüft die Zuordnung Distro → OSV-Ökosystem, samt der
+// TestEcosystemsForPurl prüft die Zuordnung Distro → OSV-Ökosystem, samt der
 // bewussten Leerantwort für Unbekanntes: Lieber keine Aussage als eine
 // falsche Zuordnung.
-func TestEcosystemForPurl(t *testing.T) {
+func TestEcosystemsForPurl(t *testing.T) {
 	cases := map[string]string{
 		"pkg:deb/debian/openssl@1?distro=debian-12":    "Debian:12",
-		"pkg:deb/ubuntu/openssl@1?distro=ubuntu-22.04": "Ubuntu:22.04",
+		"pkg:deb/ubuntu/openssl@1?distro=ubuntu-22.04": "Ubuntu:22.04:LTS",
+		"pkg:deb/ubuntu/openssl@1?distro=ubuntu-25.04": "Ubuntu:25.04",
+		"pkg:deb/ubuntu/openssl@1?distro=ubuntu-24.10": "Ubuntu:24.10",
 		"pkg:rpm/rocky/openssl@1?distro=rocky-9":       "Rocky Linux:9",
 		"pkg:apk/alpine/openssl@1?distro=alpine-3.22":  "Alpine:v3.22",
+		"pkg:rpm/rhel/openssl@1?distro=rhel-8":         "Red Hat:enterprise_linux:8::baseos Red Hat:enterprise_linux:8::appstream Red Hat:enterprise_linux:8::crb",
 		"pkg:deb/exotic/openssl@1?distro=exotic-1":     "",
 		"pkg:deb/debian/openssl@1":                     "",
 		"kaputt":                                       "",
 	}
 	for purl, want := range cases {
-		if got := EcosystemForPurl(purl); got != want {
-			t.Errorf("EcosystemForPurl(%q) = %q, erwartet %q", purl, got, want)
+		if got := strings.Join(EcosystemsForPurl(purl), " "); got != want {
+			t.Errorf("EcosystemsForPurl(%q) = %q, erwartet %q", purl, got, want)
 		}
+	}
+}
+
+// TestRedHatAb10NenntDieUnterversionen: Ab Version 10 führt die Quelle keine
+// Bereiche mehr, sondern jede Unterversion. Ein Server bekommt die Korrekturen
+// mit der jeweils nächsten.
+func TestRedHatAb10NenntDieUnterversionen(t *testing.T) {
+	got := EcosystemsForPurl("pkg:rpm/rhel/openssl@1?distro=rhel-10")
+	if len(got) != 11 || got[0] != "Red Hat:enterprise_linux:10.0" || got[10] != "Red Hat:enterprise_linux:10.10" {
+		t.Errorf("ökosysteme = %q", got)
+	}
+}
+
+// TestLocalQueryRedHatNenntMeldungenEinmal: Eine Meldung steht in mehreren
+// Bereichen, der Befund aber nur einmal.
+func TestLocalQueryRedHatNenntMeldungenEinmal(t *testing.T) {
+	aff := func(area string) string {
+		return `{"package":{"name":"bash","ecosystem":"Red Hat:enterprise_linux:9::` + area + `"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"0:5.1.8-9.el9"}]}]}`
+	}
+	srv := dumpServer(t, "Red Hat", map[string]string{
+		"RHSA-1.json": `{"id":"RHSA-1","affected":[` + aff("baseos") + `,` + aff("appstream") + `]}`,
+	})
+	defer srv.Close()
+
+	const old, fixed = "pkg:rpm/rhel/bash@5.1.8-6.el9?distro=rhel-9", "pkg:rpm/rhel/bash@5.1.8-9.el9?distro=rhel-9"
+	local := NewLocalOSV(t.TempDir(), srv.URL)
+	if _, err := local.Refresh(context.Background(), []string{old}); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	got, err := local.Query(context.Background(), []string{old, fixed})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(got[old]) != 1 || len(got[fixed]) != 0 {
+		t.Errorf("alt %+v, behoben %+v", got[old], got[fixed])
+	}
+}
+
+// TestLocalUebergehtZurueckgezogeneMeldungen: Der Dump enthält sie weiter, die
+// Online-Quelle nennt sie nicht mehr.
+func TestLocalUebergehtZurueckgezogeneMeldungen(t *testing.T) {
+	srv := dumpServer(t, "Debian", map[string]string{
+		"CVE-2026-1.json": strings.Replace(opensslRecord, "{", `{"withdrawn":"2026-11-13T19:01:04Z",`, 1),
+	})
+	defer srv.Close()
+
+	local := NewLocalOSV(t.TempDir(), srv.URL)
+	if _, err := local.Refresh(context.Background(), debian12); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	got, err := local.Query(context.Background(), []string{"pkg:deb/debian/openssl@3.0.11-1?distro=debian-12"})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("zurückgezogene Meldung gefunden: %+v", got)
 	}
 }
 
@@ -241,7 +316,7 @@ func TestLocalRefreshUeberlebtKaputteDatensaetze(t *testing.T) {
 	defer srv.Close()
 
 	local := NewLocalOSV(t.TempDir(), srv.URL)
-	if _, err := local.Refresh(context.Background(), []string{"Debian:12"}); err != nil {
+	if _, err := local.Refresh(context.Background(), debian12); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 	purl := "pkg:deb/debian/openssl@3.0.11-1?distro=debian-12"

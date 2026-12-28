@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -262,6 +263,27 @@ func NormalizeServerURL(raw string) (string, error) {
 	}
 	u.Path, u.RawQuery, u.Fragment = "", "", ""
 	return u.String(), nil
+}
+
+// PlainHTTP: Die Adresse spricht ohne TLS mit einem anderen Rechner - Token
+// und Befehle, die dort als root laufen, sind unterwegs lesbar und änderbar.
+func PlainHTTP(serverURL string) bool {
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "localhost" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip == nil || !ip.IsLoopback()
+}
+
+// checkTransport lässt eine neue Anmeldung ohne TLS nur ausdrücklich zu.
+// Schon eingerichtete Agenten laufen weiter und warnen beim Start.
+func checkTransport(serverURL string, allowHTTP bool) error {
+	if allowHTTP || !PlainHTTP(serverURL) {
+		return nil
+	}
+	return fmt.Errorf("%s ist nicht verschlüsselt: Token und root-Befehle wären unterwegs lesbar - "+
+		"https verwenden oder die Anmeldung mit --allow-http ausdrücklich erlauben", serverURL)
 }
 
 // BrokerURL leitet die MQTT-WebSocket-Adresse aus der Server-URL ab

@@ -125,40 +125,59 @@ func (s *SettingsService) DeleteIPAllowlist(id uint, actor string) error {
 }
 
 // IPAllowlistUsage sammelt alle Stellen, die eine Allowlist-ID referenzieren:
-// Firewall-Regeln der Server (FirewallRules-JSON) und Firewall-Gruppen-Regeln
-// (Command-JSON). Rückgabe: menschenlesbare Verweise für die Fehlermeldung.
+// Firewall-Regeln und SSH-Freigabe der Server sowie Firewall-Regeln der
+// Gruppen, mit oder ohne Zeitplan. Rückgabe: menschenlesbare Verweise für die
+// Fehlermeldung.
 func IPAllowlistUsage(servers *repositories.ServerRepository, groups *repositories.GroupRepository, id uint) []string {
-	var refs []string
-	if all, err := servers.FindAll(repositories.ScopeAll()); err == nil {
-		for i := range all {
-			for _, r := range firewallRulesFromServer(&all[i]) {
-				if containsUint(r.AllowlistIDs, id) {
-					refs = append(refs, fmt.Sprintf("Server %q (Firewall-Regel Port %d)", all[i].Name, r.Port))
-					break
-				}
-			}
-		}
+	return append(serverAllowlistRefs(servers, id), ruleAllowlistRefs(groups, id)...)
+}
+
+func serverAllowlistRefs(servers *repositories.ServerRepository, id uint) []string {
+	all, err := servers.FindAll(repositories.ScopeAll())
+	if err != nil {
+		return nil
 	}
-	if schedules, err := groups.FindAllSchedules(); err == nil {
-		for _, sched := range schedules {
-			for _, rule := range sched.Rules {
-				if rule.Type != domain.RuleTypeFirewall {
-					continue
-				}
-				rules, err := parseFirewallRuleSpec(rule.Command)
-				if err != nil {
-					continue
-				}
-				for _, r := range rules {
-					if containsUint(r.AllowlistIDs, id) {
-						refs = append(refs, fmt.Sprintf("Gruppen-Regel %q", rule.Name))
-						break
-					}
-				}
-			}
+	var refs []string
+	for i := range all {
+		if port, ok := portUsingAllowlist(firewallRulesFromServer(&all[i]), id); ok {
+			refs = append(refs, fmt.Sprintf("Server %q (Firewall-Regel Port %d)", all[i].Name, port))
+		}
+		if containsUint(parseSSHSources(all[i].FirewallSSHSources).AllowlistIDs, id) {
+			refs = append(refs, fmt.Sprintf("Server %q (SSH-Freigabe)", all[i].Name))
 		}
 	}
 	return refs
+}
+
+func ruleAllowlistRefs(groups *repositories.GroupRepository, id uint) []string {
+	rules, err := groups.FindAllRules(repositories.ScopeAll())
+	if err != nil {
+		return nil
+	}
+	var refs []string
+	for _, rule := range rules {
+		if rule.Type != domain.RuleTypeFirewall {
+			continue
+		}
+		spec, err := parseFirewallRuleSpec(rule.Command)
+		if err != nil {
+			continue
+		}
+		if _, ok := portUsingAllowlist(spec, id); ok {
+			refs = append(refs, fmt.Sprintf("Gruppen-Regel %q", rule.Name))
+		}
+	}
+	return refs
+}
+
+// portUsingAllowlist liefert den Port der ersten Regel, die die Liste nutzt.
+func portUsingAllowlist(rules []domain.FirewallRule, id uint) (int, bool) {
+	for _, r := range rules {
+		if containsUint(r.AllowlistIDs, id) {
+			return r.Port, true
+		}
+	}
+	return 0, false
 }
 
 func containsUint(list []uint, v uint) bool {

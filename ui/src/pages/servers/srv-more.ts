@@ -94,7 +94,7 @@ export class SrvMore extends LitElement {
   declare _preview: ActionPreviewData | undefined;
   declare _busy: boolean;
   declare _token: string;
-  /** Der fertige Enroll-Befehl mit Adresse und Token. */
+  /** Der fertige Enroll-Befehl mit Adresse; das Token fragt er ab. */
   declare _enroll: string;
   declare _guide: boolean;
 
@@ -222,7 +222,7 @@ export class SrvMore extends LitElement {
   /** Erzeugt das neue Token und zeigt es mit dem Befehl samt Adresse, die der Agent braucht. */
   async #renewAgentToken(id: number): Promise<void> {
     const token = await detailApi.regenerateAgentToken(id);
-    this._enroll = enrollCommand(location, await agentListener(), token);
+    this._enroll = enrollCommand(location, await agentListener());
     this._token = token;
   }
 
@@ -267,6 +267,7 @@ export class SrvMore extends LitElement {
         <pre>${this._token}</pre>
         <p>${t('serverDetail.more.agentToken.enroll')}</p>
         <pre>${this._enroll}</pre>
+        <p>${t('serverDetail.more.agentToken.older')}</p>
         <lcm-button slot="footer" variant="ghost" icon="copy" @click=${() => void this.#copyToken()}>${t('serverDetail.more.agentToken.copy')}</lcm-button>
         <lcm-button slot="footer" variant="primary" @click=${() => this.#closeToken()}>${t('serverDetail.more.close')}</lcm-button>
       </lcm-modal>

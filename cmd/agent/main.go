@@ -2,10 +2,10 @@
 // verwalteten Server und verbindet sich AUSGEHEND per MQTT-über-WebSocket
 // mit dem LCM-Server - für Server hinter NAT, ohne feste IP oder unterwegs.
 //
-// Einrichtung mit genau zwei Parametern (Adresse + Enrollment-Token aus dem
-// LCM-Onboarding):
+// Einrichtung mit der Adresse und dem Token aus dem LCM-Onboarding; das Token
+// fragt der Befehl ab, damit es nicht in der Prozessliste steht:
 //
-//	sudo lcm-agent enroll https://lcm.example.com:8443 lcma1.…
+//	sudo lcm-agent enroll https://lcm.example.com:8443 -
 package main
 
 import (
@@ -43,10 +43,7 @@ func run() error {
 	}
 	switch os.Args[1] {
 	case "enroll":
-		if len(os.Args) != 4 {
-			return fmt.Errorf("verwendung: lcm-agent enroll <lcm-server-url> <token>")
-		}
-		return agent.Enroll(os.Args[2], os.Args[3], version.String(), log)
+		return enrollCommand(os.Args[2:], log)
 	case "run":
 		return runCommand(os.Args[2:], log, level)
 	case "status":
@@ -76,7 +73,7 @@ func runCommand(args []string, log *slog.Logger, level *slog.LevelVar) error {
 	}
 	cfg, err := agent.LoadConfig(agent.ConfigPath)
 	if err != nil {
-		return fmt.Errorf("keine gültige konfiguration - zuerst `lcm-agent enroll <url> <token>` ausführen (%w)", err)
+		return fmt.Errorf("keine gültige konfiguration - zuerst `lcm-agent enroll <url> -` ausführen (%w)", err)
 	}
 	agent.WarnLooseMode(agent.ConfigPath, log)
 	parsed, levelErr := agent.ResolveLogLevel(*logLevel, cfg.LogLevel)
@@ -85,6 +82,9 @@ func runCommand(args []string, log *slog.Logger, level *slog.LevelVar) error {
 		log.Warn("log level not usable - using info", "error", levelErr)
 	}
 	log.Info("lcm-agent starting", "version", version.String(), "server", cfg.URL, "log_level", parsed.String())
+	if agent.PlainHTTP(cfg.URL) {
+		log.Warn("connection to lcm is not encrypted - the secret and commands that run as root can be read and changed on the way; enroll again with an https address", "server", cfg.URL)
+	}
 	client := agent.NewClient(cfg, log, version.String()).WithConfigPath(agent.ConfigPath).WithStatusDir(agent.StatusDir)
 	stopOnSignal(client, log)
 	return client.Run()
@@ -136,7 +136,9 @@ func usage() {
 	fmt.Println(i18n.T(`lcm-agent - LCM Remote Agent
 
 Usage:
-  lcm-agent enroll <lcm-server-url> <token>   Set up the agent and start it as a service
+  lcm-agent enroll <lcm-server-url> -         Set up the agent and start it as a service;
+                                              asks for the token (or --token-file <file>).
+                                              Without TLS to another machine: --allow-http
   lcm-agent run [--log-level debug|info|warn] Service loop (used by systemd)
   lcm-agent status [--json]                   Show connection, jobs and update state of the running agent
   lcm-agent terminal on|off|status            Allow or forbid the web console via this agent
@@ -145,7 +147,9 @@ Usage:
 		`lcm-agent - LCM Remote Agent
 
 Verwendung:
-  lcm-agent enroll <lcm-server-url> <token>   Agent einrichten und als Dienst starten
+  lcm-agent enroll <lcm-server-url> -         Agent einrichten und als Dienst starten;
+                                              fragt das Token ab (oder --token-file <datei>).
+                                              Ohne TLS zu einem anderen Rechner: --allow-http
   lcm-agent run [--log-level debug|info|warn] Dienst-Schleife (nutzt systemd)
   lcm-agent status [--json]                   Verbindung, Jobs und Update-Stand des laufenden Agents zeigen
   lcm-agent terminal on|off|status            Web-Konsole über diesen Agent erlauben oder verbieten

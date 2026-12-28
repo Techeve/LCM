@@ -239,7 +239,8 @@ import { Steps } from '@astrojs/starlight/components';
    tabs **Overview** (with the **Managers**), **Servers**, **Schedules** and
    **Rules**; you assign servers to it in the *Servers* tab.
 2. For a scheduled rule, first create a **schedule** in the *Schedules* tab
-   (**"Create schedule"**: name + cron expression, e.g. `0 2 * * *`).
+   (**"Create schedule"**: name + cron expression, e.g. `0 2 * * *`). Two runs
+   are at least one minute apart.
 3. In the *Rules* tab every schedule appears as its own card; the baseline
    rules have their own card below. On the trigger's card, **"Add rule"**: set
    the type and optionally the configuration (ports, package names, action).

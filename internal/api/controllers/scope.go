@@ -5,12 +5,12 @@ import (
 
 	"LCM/internal/api/middlewares"
 	"LCM/internal/core/domain"
+	"LCM/internal/core/services"
 	"LCM/internal/storage/repositories"
 )
 
 // scopeFor leitet die Daten-Sichtbarkeit aus dem authentifizierten User
-// ab (Tenant Isolation): Admins sehen alles, alle anderen nur die Server
-// und Gruppen ihrer zugewiesenen Servergruppen.
+// ab (Tenant Isolation, siehe services.ScopeOfUser).
 func scopeFor(c fiber.Ctx) repositories.AccessScope {
 	return scopeOfUser(middlewares.CurrentUser(c))
 }
@@ -19,15 +19,7 @@ func scopeFor(c fiber.Ctx) repositories.AccessScope {
 // langlebigen Verbindungen des Ereigniskanals, die ihre Rechte regelmäßig
 // neu bestimmen.
 func scopeOfUser(user *domain.User) repositories.AccessScope {
-	if user == nil {
-		return repositories.ScopeManager(0) // sieht nichts
-	}
-	for _, r := range user.RoleNames() {
-		if r == domain.RoleAdmin {
-			return repositories.ScopeAll()
-		}
-	}
-	return repositories.ScopeManager(user.ID)
+	return services.ScopeOfUser(user)
 }
 
 // actor liefert den Usernamen für Audit-/Job-Protokolle.

@@ -3,6 +3,8 @@ package storage
 import (
 	"testing"
 
+	"github.com/alexedwards/argon2id"
+
 	"LCM/internal/config"
 	"LCM/internal/core/domain"
 )
@@ -57,4 +59,31 @@ func TestDemoSeedCreatesTestData(t *testing.T) {
 	if serversAfter != servers {
 		t.Errorf("seed nicht idempotent: %d -> %d server", servers, serversAfter)
 	}
+}
+
+// Die Demo-Konten haben kein nachschlagbares Passwort: Wer eins braucht, setzt
+// es als Admin.
+func TestDemoKontenOhneFestesPasswort(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seed(db, &config.Config{AdminInitialPassword: "x", DemoMode: true}); err != nil {
+		t.Fatalf("demo-seed: %v", err)
+	}
+	var manager domain.User
+	if err := db.Where("username = ?", "ops.manager").First(&manager).Error; err != nil {
+		t.Fatal(err)
+	}
+	if manager.PasswordHash == "" || passwordMatches(manager.PasswordHash, "demo-passwort-1234") {
+		t.Error("ops.manager hat ein festes Passwort")
+	}
+}
+
+func passwordMatches(hash, password string) bool {
+	ok, err := argon2id.ComparePasswordAndHash(password, hash)
+	return err == nil && ok
 }

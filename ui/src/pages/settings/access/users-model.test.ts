@@ -12,6 +12,7 @@ import {
   profileChanged,
   rolesChanged,
   sameUserForm,
+  initialRoles,
   userActions,
   userFieldForError,
   userFormOf,
@@ -117,6 +118,13 @@ describe('Bearbeiten', () => {
   });
 });
 
+describe('Rollen beim Anlegen', () => {
+  it('gibt ohne das Rollenrecht keine Rolle vor', () => {
+    expect(initialRoles((permission) => permission === 'roles:write', ['manager'])).toEqual(['manager']);
+    expect(initialRoles((permission) => permission !== 'roles:write', ['manager'])).toEqual([]);
+  });
+});
+
 describe('Erlaubte Aktionen', () => {
   const all = () => true;
   const none = () => false;
@@ -131,6 +139,10 @@ describe('Erlaubte Aktionen', () => {
   it('lässt das eigene Konto nur bearbeiten', () => {
     expect(userActions(user!, 7, all)).toEqual({ edit: true, roles: true, invite: false, password: false, block: false, remove: false });
     expect(userActions(user!, 7, none)).toMatchObject({ edit: true, roles: false });
+  });
+
+  it('lädt ein gesperrtes Konto nicht ein', () => {
+    expect(userActions({ ...user!, active: false }, 1, all)).toMatchObject({ invite: false, block: true });
   });
 
   it('fasst System-Konten nicht an', () => {

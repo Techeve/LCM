@@ -13,10 +13,18 @@ export interface SshSourcesForm {
   source_ips: string;
 }
 
-/** Maßgeblich sind die gespeicherten Regeln; fehlen sie, zählt die alte Portliste (nur TCP). */
-export function initialRows(security: Pick<ServerSecurity, 'firewallRules' | 'firewallPorts'>): FirewallRow[] {
+/** Bemerkung der Freigaben, die LCM auf seinem Host für sich selbst setzt. */
+const OWN_NOTE = 'LCM selbst';
+
+/**
+ * Maßgeblich sind die gespeicherten Regeln. Fehlen sie, zählt, was der Server schon freigibt (ohne die eigenen
+ * Freigaben von LCM), bei alten Ständen die Portliste (nur TCP).
+ */
+export function initialRows(security: Pick<ServerSecurity, 'firewallRules' | 'firewallFound' | 'firewallPorts'>): FirewallRow[] {
   const rows = parseFirewall(security.firewallRules);
-  return rows.length > 0 || !security.firewallPorts ? rows : parseFirewall(security.firewallPorts);
+  if (rows.length > 0) return rows;
+  if (security.firewallFound) return parseFirewall(security.firewallFound).filter((row) => !row.comment.startsWith(OWN_NOTE));
+  return security.firewallPorts ? parseFirewall(security.firewallPorts) : rows;
 }
 
 export function initialSshSources(sources: SshSources): SshSourcesForm {
@@ -26,14 +34,14 @@ export function initialSshSources(sources: SshSources): SshSourcesForm {
 const isWildcard = (bind: string) => bind === '0.0.0.0' || bind === '::';
 
 /**
- * Lauschende Dienste, die noch keine Regel haben. SSH ist immer frei, Docker-Ports umgehen die Firewall ohnehin;
+ * Lauschende Dienste, die noch keine Regel haben. SSH und die Ports von LCM sind immer frei, Docker-Ports umgehen die Firewall ohnehin;
  * die Sockets eines Dienstes auf 0.0.0.0 und :: ergeben einen Vorschlag.
  */
 export function listeningSuggestions(listening: readonly ListeningPort[], rows: readonly FirewallRow[], sshPort: number, dockerPorts: readonly number[]): ListeningPort[] {
   const seen = new Set<string>();
   const docker = new Set(dockerPorts);
   return listening.filter((l) => {
-    if (l.port === sshPort || docker.has(l.port)) return false;
+    if (l.port === sshPort || docker.has(l.port) || l.lcm_roles.length > 0) return false;
     if (rows.some((row) => Number(row.port) === l.port && (row.proto === 'both' || row.proto === l.proto))) return false;
     const key = `${l.port}/${l.proto}/${isWildcard(l.bind) ? '*' : l.bind}`;
     if (seen.has(key)) return false;
@@ -41,9 +49,6 @@ export function listeningSuggestions(listening: readonly ListeningPort[], rows: 
     return true;
   });
 }
-
-/** Die Rolle der Let's-Encrypt-Prüfung (HTTP-01) auf Port 80, siehe `lcm_roles`. */
-export const ACME_ROLE = 'acme';
 
 /**
  * Wie ein lauschender Port heißt: bei LCMs eigenen Ports "LCM GUI · Agent · MCP" (nur die Schnittstellen, die dort
@@ -54,9 +59,10 @@ export function listeningLabel(l: ListeningPort, translate: (key: string) => str
   return `LCM ${l.lcm_roles.map((role) => translate(`serverSecurity.firewall.listening.role.${role}`)).join(' · ')}`;
 }
 
-/** Der Vorschlag für Port 80 der Let's-Encrypt-Prüfung, falls er noch keine Regel hat. */
-export function acmeSuggestion(suggestions: readonly ListeningPort[]): ListeningPort | undefined {
-  return suggestions.find((l) => l.lcm_roles.includes(ACME_ROLE));
+/** Die Ports, die LCM auf seinem Host selbst offen hält: je Port einmal, ohne die mit eigener Regel. */
+export function ownPorts(listening: readonly ListeningPort[], rows: readonly FirewallRow[]): ListeningPort[] {
+  const byPort = new Map(listening.filter((l) => l.lcm_roles.length > 0).map((l) => [l.port, l]));
+  return [...byPort.values()].filter((l) => !rows.some((row) => Number(row.port) === l.port));
 }
 
 /** Eine Regel aus einem Vorschlag: der Dienstname als Bemerkung, die Adressfamilie nach der Bindung. */

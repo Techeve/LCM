@@ -138,7 +138,7 @@ whether you can also set the value in LCM:
 | `address_mode` | text | `separate` | Address mode: `separate` (A), `one_name` (B) or `shared_port` (C). | mirrored |
 | `public_host` | text | empty | Mode B: the one name for all services, without scheme, port and path. | mirrored |
 | `public_base_url` | text | empty | Address of the web UI from outside (modes A and C). LCM builds the links in e-mails from it. | mirrored |
-| `shared_tls_listen` | text | empty | Address of the shared TLS port, such as `:443` or `127.0.0.1:443`. When set, it means mode C. The host in front is the bind address and lives only in the file. In development mode (`--dev`) the key is ignored. | mirrored (the port) |
+| `shared_tls_listen` | text | empty | Address of the shared TLS port, such as `:443` or `127.0.0.1:443`. When set, it means mode C. The host in front is the bind address and lives only in the file. If the address is unreadable, the port listens on `127.0.0.1` only and the log names the error. In development mode (`--dev`) the key is ignored. | mirrored (the port) |
 
 The modes and what LCM derives from them are described under
 [Public addresses & address mode](/en/guides/adressen/).

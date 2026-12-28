@@ -138,82 +138,142 @@ func compareNumeric(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-// compareRPM vergleicht zwei RPM-Versionen (rpmvercmp).
+// compareRPM vergleicht zwei RPM-Versionen der Form
+// [Epoche:]Version[-Release] wie rpm (rpmVersionCompare): zuerst die
+// Epoche (fehlt sie, ist sie 0), dann die Version, dann das Release, jeweils
+// mit rpmvercmp. Das Release beginnt nach dem letzten Bindestrich; fehlt es
+// auf einer Seite, entscheidet die Version allein.
 //
-// Verwandt mit dpkg, aber nicht gleich: Es gibt kein Revisions-Konzept am
-// letzten Bindestrich, Trennzeichen werden übersprungen statt verglichen,
-// und Buchstaben gelten grundsätzlich als kleiner als Ziffern.
+// Verwandt mit dpkg, aber nicht gleich: Trennzeichen werden übersprungen
+// statt verglichen, und Buchstaben gelten als kleiner als Ziffern. Bis
+// B3.1 verglich LCM Version und Release als einen Text; dabei galt
+// 1.0-2 als neuer als 1.0.1-1, und ^ kannte der Vergleich nicht.
 func compareRPM(a, b string) int {
 	epochA, restA := splitEpoch(a)
 	epochB, restB := splitEpoch(b)
 	if epochA != epochB {
 		return sign(epochA - epochB)
 	}
-	return compareRPMPart(restA, restB)
+	verA, relA, okA := splitRPMRelease(restA)
+	verB, relB, okB := splitRPMRelease(restB)
+	if c := rpmvercmp(verA, verB); c != 0 || !okA || !okB {
+		return c
+	}
+	return rpmvercmp(relA, relB)
 }
 
-func compareRPMPart(a, b string) int {
-	for len(a) > 0 && len(b) > 0 {
-		// Die Tilde hat auch in rpm Vorrang-Bedeutung (Vorabversionen).
-		ta, tb := strings.HasPrefix(a, "~"), strings.HasPrefix(b, "~")
-		if ta || tb {
-			if ta != tb {
-				if ta {
-					return -1
-				}
-				return 1
-			}
-			a, b = a[1:], b[1:]
-			continue
-		}
-		// Trennzeichen überspringen: In rpm trennen sie nur, sie bewerten nicht.
-		a, b = strings.TrimLeftFunc(a, isSeparator), strings.TrimLeftFunc(b, isSeparator)
-		if len(a) == 0 || len(b) == 0 {
-			break
-		}
+// splitRPMRelease trennt das Release am letzten Bindestrich ab.
+func splitRPMRelease(v string) (version, release string, ok bool) {
+	i := strings.LastIndexByte(v, '-')
+	if i < 0 {
+		return v, "", false
+	}
+	return v[:i], v[i+1:], true
+}
 
-		numeric := isDigit(a[0])
-		if numeric != isDigit(b[0]) {
-			// Ziffern schlagen Buchstaben.
-			if numeric {
-				return 1
-			}
-			return -1
-		}
-		i, j := 0, 0
-		for i < len(a) && isDigit(a[i]) == numeric && (numeric || isAlpha(a[i])) {
-			i++
-		}
-		for j < len(b) && isDigit(b[j]) == numeric && (numeric || isAlpha(b[j])) {
-			j++
-		}
-		segA, segB := a[:i], b[:j]
-		var c int
-		if numeric {
-			c = compareNumeric(segA, segB)
-		} else {
-			c = strings.Compare(segA, segB)
-		}
-		if c != 0 {
+// rpmvercmp ist der Vergleich eines Teils (Version oder Release) aus
+// rpmio/rpmvercmp.c: Segmente aus Ziffern oder Buchstaben, dazwischen
+// beliebige Trennzeichen. Die Tilde sortiert vor allem, auch vor dem Ende
+// (Vorabversion); das Caret sortiert nach dem Ende, aber vor jedem weiteren
+// Segment (Schnappschuss nach einer Version).
+func rpmvercmp(a, b string) int {
+	if a == b {
+		return 0
+	}
+	for len(a) > 0 || len(b) > 0 {
+		a, b = strings.TrimLeftFunc(a, isRPMSeparator), strings.TrimLeftFunc(b, isRPMSeparator)
+		if c, done := rpmTilde(&a, &b); done {
 			return c
 		}
-		a, b = a[i:], b[j:]
+		if c, done := rpmCaret(&a, &b); done {
+			return c
+		}
+		if a == "" || b == "" {
+			break
+		}
+		if c, done := rpmSegment(&a, &b); done {
+			return c
+		}
 	}
 	switch {
-	case len(a) == len(b):
+	case a == "" && b == "":
 		return 0
-	case len(a) > 0:
-		// Eine verbleibende Tilde macht die längere Version zur KLEINEREN.
-		if strings.HasPrefix(a, "~") {
-			return -1
-		}
-		return 1
-	default:
-		if strings.HasPrefix(b, "~") {
-			return 1
-		}
+	case a == "":
 		return -1
 	}
+	return 1
+}
+
+// rpmTilde behandelt die Tilde: Wer sie hat, ist kleiner; haben beide sie,
+// entscheidet der Rest. done ist true, wenn das Ergebnis feststeht.
+func rpmTilde(a, b *string) (int, bool) {
+	ha, hb := strings.HasPrefix(*a, "~"), strings.HasPrefix(*b, "~")
+	switch {
+	case !ha && !hb:
+		return 0, false
+	case !ha:
+		return 1, true
+	case !hb:
+		return -1, true
+	}
+	return rpmvercmp((*a)[1:], (*b)[1:]), true
+}
+
+// rpmCaret behandelt das Caret: Endet eine Seite, ist sie kleiner; sonst ist
+// kleiner, wer das Caret hat.
+func rpmCaret(a, b *string) (int, bool) {
+	ha, hb := strings.HasPrefix(*a, "^"), strings.HasPrefix(*b, "^")
+	switch {
+	case !ha && !hb:
+		return 0, false
+	case *a == "":
+		return -1, true
+	case *b == "":
+		return 1, true
+	case !ha:
+		return 1, true
+	case !hb:
+		return -1, true
+	}
+	return rpmvercmp((*a)[1:], (*b)[1:]), true
+}
+
+// rpmSegment vergleicht das nächste Segment aus Ziffern oder Buchstaben.
+// Ziffern schlagen Buchstaben; Zahlen zählen ohne führende Nullen.
+func rpmSegment(a, b *string) (int, bool) {
+	numeric := isDigit((*a)[0])
+	segA, restA := takeRPMSegment(*a, numeric)
+	segB, restB := takeRPMSegment(*b, numeric)
+	if segB == "" {
+		if numeric {
+			return 1, true
+		}
+		return -1, true
+	}
+	var c int
+	if numeric {
+		c = compareNumeric(segA, segB)
+	} else {
+		c = strings.Compare(segA, segB)
+	}
+	if c != 0 {
+		return sign(c), true
+	}
+	*a, *b = restA, restB
+	return 0, false
+}
+
+func takeRPMSegment(s string, numeric bool) (seg, rest string) {
+	i := 0
+	for i < len(s) && (numeric && isDigit(s[i]) || !numeric && isAlpha(s[i])) {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+// isRPMSeparator: alles außer Buchstaben, Ziffern, ~ und ^ trennt nur.
+func isRPMSeparator(r rune) bool {
+	return !(r >= '0' && r <= '9') && !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && r != '~' && r != '^'
 }
 
 // CompareVersions vergleicht zwei Versionen nach dem Verfahren des jeweiligen
@@ -244,10 +304,6 @@ func compareAPK(a, b string) int {
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func isAlpha(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
-
-func isSeparator(r rune) bool {
-	return !(r >= '0' && r <= '9') && !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && r != '~'
-}
 
 func sign(n int) int {
 	switch {

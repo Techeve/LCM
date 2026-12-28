@@ -196,3 +196,26 @@ func TestReadOutputKleineAusgabeUndFehlendeDatei(t *testing.T) {
 		t.Fatalf("fehlende datei: (%q, %q, %d, %v)", head, tail, omitted, err)
 	}
 }
+
+// Ohne TLS sind Token und die Befehle, die als root laufen, unterwegs lesbar.
+// Neu anmelden geht so nur auf dem eigenen Rechner - oder ausdrücklich.
+func TestAnmeldungOhneTLSNurAusdruecklich(t *testing.T) {
+	for _, tc := range []struct {
+		url   string
+		allow bool
+		ok    bool
+	}{
+		{"https://lcm.lan:9320", false, true},
+		{"http://127.0.0.1:9320", false, true},
+		{"http://[::1]:9320", false, true},
+		{"http://localhost:9320", false, true},
+		{"http://lcm.lan:9320", false, false},
+		{"http://192.168.1.10", false, false},
+		{"http://127.0.0.1.example.com", false, false},
+		{"http://lcm.lan:9320", true, true},
+	} {
+		if err := checkTransport(tc.url, tc.allow); (err == nil) != tc.ok {
+			t.Errorf("checkTransport(%q, %v) = %v", tc.url, tc.allow, err)
+		}
+	}
+}

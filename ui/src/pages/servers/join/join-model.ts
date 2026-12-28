@@ -27,6 +27,11 @@ export function reconnectIdOf(raw: string | null): number | null {
   return raw && /^\d+$/.test(raw) ? Number(raw) : null;
 }
 
+/** Der Einrichtungsschlüssel öffnet jeden vorbereiteten Server: Nur Administratoren dürfen ihn wählen (das Backend prüft es). */
+export function sshAuthMethods(roles: readonly string[]): JoinAuthMethod[] {
+  return roles.includes('admin') ? ['password', 'key'] : ['password'];
+}
+
 export interface SshForm {
   name: string;
   host: string;
@@ -243,11 +248,10 @@ export interface AgentCommands {
 export function agentCommands(
   location: Pick<Location, 'origin' | 'protocol' | 'hostname'>,
   listener: { port: number; url: string },
-  token: string,
   downloadPin = '',
   system: AgentSystem = 'apt',
 ): AgentCommands {
-  const enroll = enrollCommand(location, listener, token);
+  const enroll = enrollCommand(location, listener);
   return {
     repo: 'curl -fsSL https://repo.techeve.de/setup.sh | sudo sh',
     install: INSTALL_COMMANDS[system],
@@ -256,9 +260,20 @@ export function agentCommands(
   };
 }
 
-/** Der Befehl, mit dem sich der Agent auf dem Zielsystem mit Adresse und Token bei LCM anmeldet. */
-export function enrollCommand(location: Pick<Location, 'origin' | 'protocol' | 'hostname'>, listener: { port: number; url: string }, token: string): string {
-  return `sudo lcm-agent enroll ${agentBase(location, listener)} ${token}`;
+/**
+ * Der Befehl, mit dem sich der Agent auf dem Zielsystem bei LCM anmeldet. Das Token fragt er selbst ab (`-`): In der
+ * Befehlszeile stünde es in der Prozessliste und im sudo-Protokoll. Eine Anmeldung ohne TLS außerhalb des Zielsystems
+ * verlangt der Agent ausdrücklich.
+ */
+export function enrollCommand(location: Pick<Location, 'origin' | 'protocol' | 'hostname'>, listener: { port: number; url: string }): string {
+  const base = agentBase(location, listener);
+  const plain = base.startsWith('http://') && !isLoopback(base);
+  return `sudo lcm-agent enroll ${base} -${plain ? ' --allow-http' : ''}`;
+}
+
+function isLoopback(base: string): boolean {
+  const { hostname } = new URL(base);
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d+){3}$/.test(hostname);
 }
 
 function agentBase(location: Pick<Location, 'origin' | 'protocol' | 'hostname'>, listener: { port: number; url: string }): string {

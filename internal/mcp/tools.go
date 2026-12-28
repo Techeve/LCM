@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// Provider liefert die read-only Serverdaten für die MCP-Tools. Die
+// Provider liefert die read-only Serverdaten für die MCP-Tools einer Anfrage. Die
 // Implementierung (services.MCPProvider) baut die ServerViews aus dem
 // ServerService und wendet dabei die Whitelist an.
 type Provider interface {
@@ -53,10 +53,10 @@ var toolDefs = []toolDef{
 // callTool führt ein Tool aus und liefert das MCP-Tool-Result (content[]).
 // Ein unbekanntes Tool bzw. ungültige Argumente ergeben ein isError-Result
 // (kein Protokoll-Fehler - so sieht der Agent die Ursache).
-func (h *Handler) callTool(name string, args json.RawMessage) toolResult {
+func callTool(provider Provider, name string, args json.RawMessage) toolResult {
 	switch name {
 	case "list_servers":
-		views, err := h.provider.Servers()
+		views, err := provider.Servers()
 		if err != nil {
 			return errorResult("Server konnten nicht gelesen werden: " + err.Error())
 		}
@@ -72,7 +72,7 @@ func (h *Handler) callTool(name string, args json.RawMessage) toolResult {
 		if in.Server == "" {
 			return errorResult("Argument 'server' (ID oder Name) ist erforderlich")
 		}
-		view, found, err := h.provider.Server(in.Server)
+		view, found, err := provider.Server(in.Server)
 		if err != nil {
 			return errorResult("Server konnte nicht gelesen werden: " + err.Error())
 		}
@@ -82,7 +82,7 @@ func (h *Handler) callTool(name string, args json.RawMessage) toolResult {
 		return jsonResult(view)
 
 	case "fleet_summary":
-		views, err := h.provider.Servers()
+		views, err := provider.Servers()
 		if err != nil {
 			return errorResult("Server konnten nicht gelesen werden: " + err.Error())
 		}

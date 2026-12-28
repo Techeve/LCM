@@ -158,7 +158,8 @@ func (s *ServerService) retryPlanFor(c *domain.ServerCapability) (retryPlan, err
 }
 
 // ruleOfFailedJob lädt die Regel, aus der der fehlgeschlagene Job stammt. nil:
-// Er kam nicht aus einer Regel, ist nicht mehr da oder die Regel wurde gelöscht.
+// Er kam nicht aus einer Regel, ist nicht mehr da oder die Regel läuft auf dem
+// Server nicht mehr (gelöscht, abgeschaltet, Server aus der Gruppe).
 func (s *ServerService) ruleOfFailedJob(c *domain.ServerCapability) *domain.Rule {
 	if c.LastJobID == "" || s.groups == nil {
 		return nil
@@ -173,7 +174,11 @@ func (s *ServerService) ruleOfFailedJob(c *domain.ServerCapability) *domain.Rule
 	if err != nil {
 		return nil
 	}
-	return rule
+	current, err := activeRule(s.groups, rule, c.ServerID)
+	if err != nil {
+		return nil
+	}
+	return current
 }
 
 // RetryCapability löst die fehlgeschlagene Aktion einer Kategorie erneut aus -

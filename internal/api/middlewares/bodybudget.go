@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"io"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -18,20 +19,17 @@ import (
 // fiber.Config.StreamRequestBody greift die Prüfung hier auf die Kopfzeilen,
 // bevor der Rumpf im Speicher liegt.
 //
-// exempt nennt die Pfade, die das große Limit wirklich brauchen. Rümpfe ohne
-// Längenangabe (Transfer-Encoding: chunked) werden auf allen anderen Pfaden
+// upload nennt die Pfade, die das große Limit uploadLimit brauchen. Es gilt
+// dort nur einem Formular mit Datei (multipart/form-data): Alles andere läse
+// die Eingabeprüfung schon vor der Rechteprüfung ganz ein. Rümpfe ohne
+// Längenangabe (Transfer-Encoding: chunked) werden außer beim Upload
 // abgewiesen: Browser und übliche Clients schicken die Länge immer mit, und
-// ohne sie ließe sich die Grenze nicht vorab prüfen.
-func BodyBudget(limit int, exempt func(path string) bool) fiber.Handler {
+// ohne sie ließe sich die Grenze nicht vorab prüfen. Beim Upload begrenzt das
+// Lesen des Formulars den Strom auf das BodyLimit (Fiber, MultipartForm).
+func BodyBudget(limit, uploadLimit int, upload func(path string) bool) fiber.Handler {
 	return func(c fiber.Ctx) error {
-		if exempt(c.Path()) {
-			err := c.Next()
-			if req := c.Request(); req.IsBodyStream() && req.Header.ContentLength() > 0 && !c.RequestCtx().Hijacked() {
-				// Ein ungelesener Upload ist zu groß zum Leerlesen - dann
-				// lieber die Verbindung beenden als Müll als nächste Anfrage.
-				c.RequestCtx().SetConnectionClose()
-			}
-			return err
+		if upload(c.Path()) && bodyMediaType(c.Get(fiber.HeaderContentType)) == fiber.MIMEMultipartForm {
+			return uploadBudget(c, uploadLimit)
 		}
 		// fasthttp meldet -1 für chunked; -2 steht für „keine Angabe" und
 		// bedeutet bei Anfragen einen leeren Rumpf (HTTP/1.1 §6).
@@ -45,6 +43,38 @@ func BodyBudget(limit int, exempt func(path string) bool) fiber.Handler {
 		err := c.Next()
 		drainUnread(c, limit)
 		return err
+	}
+}
+
+// uploadBudget lässt einen Upload bis limit zu, auch ohne Längenangabe.
+func uploadBudget(c fiber.Ctx, limit int) error {
+	if c.Request().Header.ContentLength() > limit {
+		return reject(c, errBodyTooLarge)
+	}
+	err := c.Next()
+	length := c.Request().Header.ContentLength()
+	if c.Request().IsBodyStream() && (length > 0 || length == -1) && !c.RequestCtx().Hijacked() {
+		// Ein ungelesener Upload ist zu groß zum Leerlesen - dann lieber
+		// die Verbindung beenden als Müll als nächste Anfrage.
+		c.RequestCtx().SetConnectionClose()
+	}
+	return err
+}
+
+// RefuseEncodedBody weist gepackte Rümpfe ab, ohne sie zu lesen. Die Budgets
+// zählen übertragene Bytes, Fiber entpackt danach bis zum BodyLimit: Aus
+// wenigen Kilobyte würden sonst viele Megabyte, auch ohne Anmeldung. Keiner
+// der Clients von LCM packt Anfragen.
+func RefuseEncodedBody() fiber.Handler {
+	return func(c fiber.Ctx) error {
+		for _, line := range c.Request().Header.PeekAll(fiber.HeaderContentEncoding) {
+			for _, coding := range strings.Split(string(line), ",") {
+				if coding = strings.TrimSpace(coding); coding != "" && !strings.EqualFold(coding, "identity") {
+					return reject(c, errEncodedBody)
+				}
+			}
+		}
+		return c.Next()
 	}
 }
 

@@ -11,6 +11,7 @@
 package synology
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,11 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"LCM/internal/infrastructure/httperr"
 )
 
 // DefaultPort ist der HTTPS-Port der DSM-Oberfläche.
@@ -32,6 +36,9 @@ const DefaultPort = 5001
 // requestTimeout begrenzt jeden einzelnen API-Aufruf. DSM antwortet lokal in
 // Millisekunden; ein hängendes Gerät darf einen Scan-Lauf nicht aufhalten.
 const requestTimeout = 20 * time.Second
+
+// maxRedirects entspricht der Grenze des Standard-Clients.
+const maxRedirects = 10
 
 var (
 	// ErrAuth: Anmeldung abgelehnt (falsche Zugangsdaten, gesperrtes Konto
@@ -97,8 +104,18 @@ func New(cfg Config) *Client {
 	}
 	return &Client{
 		base: fmt.Sprintf("https://%s:%d/webapi/", cfg.Host, port),
-		http: &http.Client{Transport: tr, Timeout: requestTimeout},
+		http: &http.Client{Transport: tr, Timeout: requestTimeout, CheckRedirect: sameDeviceOnly},
 	}
+}
+
+// sameDeviceOnly folgt Weiterleitungen nur auf demselben Gerät und nur über
+// HTTPS, wo der Pin gilt: Sonst trüge LCM das Anmeldeformular dorthin, wohin
+// ein Gerät es schickt, auch an Dienste neben LCM.
+func sameDeviceOnly(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects || req.URL.Scheme != "https" || req.URL.Hostname() != via[0].URL.Hostname() {
+		return errors.New("weiterleitung abgelehnt")
+	}
+	return nil
 }
 
 // verifyPin prüft das Server-Zertifikat gegen den Pin. Zählt nur das erste
@@ -122,13 +139,21 @@ func verifyPin(pin string) func(rawCerts [][]byte, _ [][]*x509.Certificate) erro
 // ihn zu prüfen - die Grundlage für die Bestätigung im Onboarding-Dialog
 // (Trust-on-First-Use, wie beim SSH-Host-Key).
 func ProbeFingerprint(host string, port int) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	return probeFingerprint(ctx, host, port)
+}
+
+// probeFingerprint bricht mit ctx ab, auch mitten im TLS-Handshake.
+func probeFingerprint(ctx context.Context, host string, port int) (string, error) {
 	if port <= 0 {
 		port = DefaultPort
 	}
 	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // genau dieser Aufruf HOLT den Fingerprint
-	conn, err := dialer.Dial("tcp", fmt.Sprintf("%s:%d", host, port))
+	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return "", fmt.Errorf("verbindung zu %s:%d: %w", host, port, err)
+		return "", fmt.Errorf("verbindung zu %s: %w", addr, err)
 	}
 	defer conn.Close()
 	tlsConn, ok := conn.(*tls.Conn)
@@ -187,7 +212,7 @@ func (c *Client) callAt(path, api, version, method string, params map[string]str
 	}
 	resp, err := c.http.PostForm(c.base+path, form)
 	if err != nil {
-		return fmt.Errorf("%s.%s: %w", api, method, withoutURL(err))
+		return fmt.Errorf("%s.%s: %w", api, method, httperr.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -212,18 +237,6 @@ func (c *Client) callAt(path, api, version, method string, params map[string]str
 		return nil
 	}
 	return json.Unmarshal(env.Data, out)
-}
-
-// withoutURL nimmt die URL aus einem Fehler von net/http. Sie enthält zwar
-// seit dem Umstieg auf POST nichts Geheimes mehr, gehört aber trotzdem nicht
-// in Fehlertexte: Der Fehler wandert bis in Job-Protokoll und Log, und was
-// dort einmal steht, bleibt dort stehen.
-func withoutURL(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
-	}
-	return err
 }
 
 // Login meldet sich an und merkt sich die Sitzungs-ID.

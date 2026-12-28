@@ -3,9 +3,11 @@ package services
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -499,5 +501,53 @@ func TestRestoreNimmtDatenbankpfadImDatenverzeichnis(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(operator); string(b) != "NEU-db" {
 		t.Errorf("Datenbank am Pfad des Betreibers nicht wiederhergestellt: %q", b)
+	}
+}
+
+// Programme, Dateien und Ziele außerhalb des Datenverzeichnisses legt der
+// Betreiber auf diesem Host fest. Ein Backup bringt sie nicht mit: Die
+// Oberfläche lädt es hoch, und von dort darf niemand einen Befehl bestimmen.
+func TestRestoreBehaeltDieHostWerte(t *testing.T) {
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	current := `{"trivy_path":"/usr/bin/trivy","backup_dir":"/mnt/backups","log_level":"info"}`
+	if err := os.WriteFile(configPath, []byte(current), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored := `{"trivy_path":"/tmp/fremd","acme_dns_exec":"/tmp/fremd","log_file":"/tmp/x.log",
+		"backup_dir":"/tmp/weg","trivy_url":"http://fremd.example","trivy_token":"t",
+		"tls_ca_cert":"/tmp/ca","tls_ca_key":"/tmp/key","tls_certificates":[{"cert":"/tmp/c","key":"/tmp/k"}],
+		"log_level":"debug"}`
+	archive, err := buildEncryptedArchive([]archiveFile{
+		{Name: "app.db", Data: []byte("NEU-db")},
+		{Name: "config.json", Data: []byte(restored)},
+	}, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewBackupService(nil, nil, dataDir, "", configPath).StageRestore(archive, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := ApplyStagedRestore(dataDir, configPath); err != nil || !applied {
+		t.Fatalf("applied=%v err=%v", applied, err)
+	}
+
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	// Was fehlte, ergänzt das Laden mit den Vorgaben - hier leer.
+	for key, want := range map[string]any{
+		"trivy_path": "/usr/bin/trivy", "backup_dir": "/mnt/backups", "log_level": "debug",
+		"acme_dns_exec": "", "log_file": "", "trivy_url": "", "trivy_token": "",
+		"tls_ca_cert": "", "tls_ca_key": "", "tls_certificates": []any{},
+	} {
+		if !reflect.DeepEqual(got[key], want) {
+			t.Errorf("%s = %v, erwartet %v", key, got[key], want)
+		}
 	}
 }

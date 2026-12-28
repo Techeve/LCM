@@ -119,6 +119,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	servers.SetContainerCheckForTest(func() bool { return false })
 
 	pendingRepo := repositories.NewPendingUserSyncRepository(db)
+	servers.WithPendingUserSyncs(pendingRepo)
 	profileRepo := repositories.NewPrivilegeProfileRepository(db)
 	prov := services.NewProvisioningService(linuxRepo, serverRepo, cipher, servers.Connect).
 		WithAudit(audit).WithRecorder(recorder).WithPendingUserSyncs(pendingRepo).
@@ -137,11 +138,15 @@ func newTestEnv(t *testing.T) *testEnv {
 	groups := services.NewGroupService(groupRepo, serverRepo, audit, scheduler.Reload).
 		WithCustomActions(customActionRepo).WithUsers(userRepo).WithProvisioning(prov)
 	customActions := services.NewCustomActionService(customActionRepo, audit)
-	profiles := services.NewPrivilegeProfileService(profileRepo, audit)
-	blocks := services.NewProfileBlockService(repositories.NewProfileBlockRepository(db), audit)
+	profiles := services.NewPrivilegeProfileService(profileRepo, audit).WithReconciler(prov)
+	blocks := services.NewProfileBlockService(repositories.NewProfileBlockRepository(db), audit).
+		WithReconciler(profileRepo, prov)
 	appRepo := repositories.NewAppRepository(db)
 	apps := services.NewAppService(appRepo, customActionRepo, audit)
 	executor.WithApps(apps)
+	pinRepo := repositories.NewPackagePinRepository(db)
+	servers.WithPackagePins(pinRepo)
+	executor.WithPackagePins(pinRepo)
 	servers.WithApps(appRepo).WithCustomActions(customActionRepo).WithServerUserPlans(prov)
 	linuxUsers := services.NewLinuxUserService(linuxRepo, groupRepo, audit, cipher, prov).WithProfiles(profileRepo)
 	activation := services.NewActivationService(repositories.NewActivationRepository(db), userRepo, audit)

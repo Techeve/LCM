@@ -27,6 +27,8 @@ func TestMaskPreviewSecrets(t *testing.T) {
 		{"Privater Schlüssel", "cat <<EOF\n" + fakeKeyBlock() + "\nEOF", "cat <<EOF\n••••\nEOF"},
 		{"Base64-Passwort", "CSPW=$(printf '%s' 'aHVudGVyMg==' | base64 -d)", "CSPW=$(printf '%s' '••••' | base64 -d)"},
 		{"Console-Key", "cscli console enroll abc123XYZ 2>/dev/null", "cscli console enroll •••• 2>/dev/null"},
+		{"mysql mit angehängtem Passwort", "mysql -u root -pGeheim123 app", "mysql -u root -p•••• app"},
+		{"sshpass", "sshpass -p Geheim123 ssh -p 22 host", "sshpass -p •••• ssh -p 22 host"},
 		{"Harmloses bleibt", "apt-get -y upgrade; sed -i 's/PasswordAuthentication no/x/' f; StrictHostKeyChecking=no", "apt-get -y upgrade; sed -i 's/PasswordAuthentication no/x/' f; StrictHostKeyChecking=no"},
 		{"Umgebung des Voll-Updates bleibt", "LCM_APT_PHASED=1\nLCM_APT_FORCE='openssl libc6'\nlcm_apt_update", "LCM_APT_PHASED=1\nLCM_APT_FORCE='openssl libc6'\nlcm_apt_update"},
 	}

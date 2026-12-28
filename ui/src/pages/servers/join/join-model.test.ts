@@ -19,6 +19,7 @@ import {
   reconnectIdOf,
   routerOSBody,
   routerOSProblems,
+  sshAuthMethods,
   sshProblems,
 } from './join-model';
 
@@ -33,6 +34,14 @@ describe('address state', () => {
     expect(reconnectIdOf('42')).toBe(42);
     expect(reconnectIdOf('4x')).toBeNull();
     expect(reconnectIdOf(null)).toBeNull();
+  });
+});
+
+describe('sign-in methods', () => {
+  it('offers the system SSH key to administrators only', () => {
+    expect(sshAuthMethods(['admin'])).toEqual(['password', 'key']);
+    expect(sshAuthMethods(['manager'])).toEqual(['password']);
+    expect(sshAuthMethods([])).toEqual(['password']);
   });
 });
 
@@ -119,39 +128,50 @@ describe('helpers', () => {
 
   it('points the agent at its own port and downloads the binary from the UI', () => {
     const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
-    const commands = agentCommands(where, { port: 9333, url: '' }, 'tok');
-    expect(commands.enroll).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 tok');
+    const commands = agentCommands(where, { port: 9333, url: '' });
+    expect(commands.enroll).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 -');
     expect(commands.manual).toContain('https://lcm.example.com/api/v1/agent/download/amd64');
     expect(commands.manual.endsWith(commands.enroll)).toBe(true);
-    expect(agentCommands(where, { port: 0, url: '' }, 'tok').enroll).toBe('sudo lcm-agent enroll https://lcm.example.com tok');
+    expect(agentCommands(where, { port: 0, url: '' }).enroll).toBe('sudo lcm-agent enroll https://lcm.example.com -');
   });
 
   it('prefers the agent address from the settings (reverse proxy with its own name)', () => {
     const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
-    const commands = agentCommands(where, { port: 9333, url: 'https://agent.example.com' }, 'tok');
-    expect(commands.enroll).toBe('sudo lcm-agent enroll https://agent.example.com tok');
+    const commands = agentCommands(where, { port: 9333, url: 'https://agent.example.com' });
+    expect(commands.enroll).toBe('sudo lcm-agent enroll https://agent.example.com -');
     expect(commands.manual).toContain('https://lcm.example.com/api/v1/agent/download/amd64');
+  });
+
+  // Das Token steht nie im Befehl (Prozessliste, sudo-Protokoll). Ohne TLS weist
+  // der Agent eine Anmeldung außerhalb des eigenen Rechners sonst ab.
+  it('asks for plain http explicitly, except on the machine itself', () => {
+    const http = (hostname: string) => ({ origin: `http://${hostname}:9310`, protocol: 'http:', hostname });
+    expect(enrollCommand(http('lcm.lan'), { port: 9320, url: '' })).toBe('sudo lcm-agent enroll http://lcm.lan:9320 - --allow-http');
+    expect(enrollCommand(http('lcm.lan'), { port: 0, url: 'https://agent.example.com' })).toBe('sudo lcm-agent enroll https://agent.example.com -');
+    for (const local of ['localhost', '127.0.0.1', '[::1]']) {
+      expect(enrollCommand(http(local), { port: 9320, url: '' })).toBe(`sudo lcm-agent enroll http://${local}:9320 -`);
+    }
   });
 
   it('builds the enroll command with the address of the agent listener', () => {
     const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
-    expect(enrollCommand(where, { port: 9333, url: '' }, 'tok')).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 tok');
-    expect(enrollCommand(where, { port: 9333, url: 'https://agent.example.com' }, 'tok')).toBe('sudo lcm-agent enroll https://agent.example.com tok');
-    expect(enrollCommand(where, { port: 0, url: '' }, 'tok')).toBe('sudo lcm-agent enroll https://lcm.example.com tok');
+    expect(enrollCommand(where, { port: 9333, url: '' })).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 -');
+    expect(enrollCommand(where, { port: 9333, url: 'https://agent.example.com' })).toBe('sudo lcm-agent enroll https://agent.example.com -');
+    expect(enrollCommand(where, { port: 0, url: '' })).toBe('sudo lcm-agent enroll https://lcm.example.com -');
   });
 
   it('installs the package with the manager of each system, after the same repository setup', () => {
     const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
-    const install = (system: (typeof AGENT_SYSTEMS)[number]) => agentCommands(where, { port: 0, url: '' }, 'tok', '', system);
+    const install = (system: (typeof AGENT_SYSTEMS)[number]) => agentCommands(where, { port: 0, url: '' }, '', system);
     expect(install('apt').install).toBe('sudo apt install lcm-agent');
-    expect(agentCommands(where, { port: 0, url: '' }, 'tok').install).toBe('sudo apt install lcm-agent');
+    expect(agentCommands(where, { port: 0, url: '' }).install).toBe('sudo apt install lcm-agent');
     expect(install('dnf').install).toBe('sudo dnf install --setopt=disable_excludes=techeve-lcm lcm-agent');
     expect(install('zypper').install).toBe('sudo zypper install lcm-agent');
     expect(install('apk').install).toBe('sudo apk add lcm-agent');
     expect(install('pacman').install).toBe('sudo pacman -Syu lcm-agent');
     for (const system of AGENT_SYSTEMS) {
       expect(install(system).repo).toBe('curl -fsSL https://repo.techeve.de/setup.sh | sudo sh');
-      expect(install(system).enroll).toBe('sudo lcm-agent enroll https://lcm.example.com tok');
+      expect(install(system).enroll).toBe('sudo lcm-agent enroll https://lcm.example.com -');
     }
   });
 
@@ -164,10 +184,10 @@ describe('helpers', () => {
   it('accepts the self-signed certificate only together with the key pin of this LCM', () => {
     const where = { origin: 'https://lcm.example.com', protocol: 'https:', hostname: 'lcm.example.com' };
     const target = '-o /usr/local/bin/lcm-agent https://lcm.example.com/api/v1/agent/download/amd64';
-    const pinned = agentCommands(where, { port: 0, url: '' }, 'tok', 'cGluCg==').manual;
+    const pinned = agentCommands(where, { port: 0, url: '' }, 'cGluCg==').manual;
     expect(pinned.startsWith(`sudo curl -fLk --pinnedpubkey sha256//cGluCg== ${target} || sudo curl -fL ${target} && `)).toBe(true);
     // Ohne Pin kein -k: dann prüft curl gegen die Systemzertifikate, statt jedes anzunehmen.
-    const plain = agentCommands(where, { port: 0, url: '' }, 'tok').manual;
+    const plain = agentCommands(where, { port: 0, url: '' }).manual;
     expect(plain.startsWith(`sudo curl -fL ${target} && `)).toBe(true);
     expect(plain).not.toMatch(/ -\w*k/);
   });

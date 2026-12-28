@@ -41,7 +41,7 @@ type Spec struct {
 	ScratchTmp bool
 	// AllowNet erlaubt ausgehende Verbindungen. false sperrt sie - bei
 	// Bubblewrap vollständig über einen eigenen Netz-Namespace, bei Landlock
-	// erst ab ABI 4 (Kernel 6.7); darunter bleibt das Netz notgedrungen
+	// nur TCP und erst ab ABI 4 (Kernel 6.7); UDP und Unix-Sockets bleiben
 	// offen, die Dateisperre greift trotzdem.
 	AllowNet bool
 }

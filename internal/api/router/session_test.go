@@ -244,7 +244,7 @@ func TestMemoryLoginLiefertSessionTokenOhneCookie(t *testing.T) {
 func TestBearerGiltNichtAlsAnmeldung(t *testing.T) {
 	app, _ := buildTestApp(t, 0, nil)
 	sessionValue := loginToken(t, app, "admin", adminPassword)
-	enable2FA(t, app)
+	enable2FA(t, app, sessionValue)
 	step := newBrowser(t, app).do("POST", "/api/v1/auth/login", `{"username":"admin","password":"`+adminPassword+`"}`, nil)
 	challenge, _ := decodeMap(t, step)["challenge"].(string)
 	if challenge == "" {
@@ -355,31 +355,26 @@ func TestCookieNurUeberVertrautenHTTPSProxy(t *testing.T) {
 	}
 }
 
-func enable2FA(t *testing.T, app *fiber.App) string {
+// enable2FA schaltet in der Sitzung token den zweiten Faktor ein. Diese Sitzung
+// bleibt, alle anderen enden damit.
+func enable2FA(t *testing.T, app *fiber.App, token string) string {
 	t.Helper()
-	token := loginToken(t, app, "admin", adminPassword)
-	r := doRequest(t, app, "POST", "/api/v1/auth/2fa/setup", token, "")
-	var setup struct {
-		Secret string `json:"secret"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&setup); err != nil {
-		t.Fatal(err)
-	}
-	code, err := totp.Code(setup.Secret, time.Now())
+	secret := startTOTP(t, app, token)
+	code, err := totp.Code(secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r := doRequest(t, app, "POST", "/api/v1/auth/2fa/enable", token, `{"code":"`+code+`"}`); r.StatusCode != 200 {
 		t.Fatalf("2fa enable: %d", r.StatusCode)
 	}
-	return setup.Secret
+	return secret
 }
 
 // TestLoginMitZweitfaktor: Nach dem Passwort gibt es noch KEINE Sitzung, erst der
 // zweite Schritt liefert den session_token.
 func TestLoginMitZweitfaktor(t *testing.T) {
 	app, _ := buildTestApp(t, 0, nil)
-	secret := enable2FA(t, app)
+	secret := enable2FA(t, app, loginToken(t, app, "admin", adminPassword))
 	b := newBrowser(t, app)
 
 	step := b.do("POST", "/api/v1/auth/login", `{"username":"admin","password":"`+adminPassword+`"}`, nil)

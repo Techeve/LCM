@@ -75,6 +75,17 @@ Anwendung getrennt:
 So kann ein für read-only-Serverdaten gedachter Agent-Key niemals versehentlich
 schreibend wirken.
 
+## Rechte des Besitzers
+
+Ein MCP-Key kann nie mehr als der Benutzer, der ihn erzeugt hat. LCM prüft das
+bei jeder Anfrage neu:
+
+- Ohne das Recht `servers:read` antwortet der Endpunkt mit **403 Forbidden**,
+  ebenso solange der Besitzer sein Passwort ändern oder 2FA einrichten muss.
+- Alle Tools zeigen nur die Server im Sichtbereich des Besitzers: Admins alle,
+  alle anderen die Server der Gruppen, die sie verwalten. Ein Server außerhalb
+  verhält sich wie ein unbekannter.
+
 ## Tools
 
 | Tool | Zweck |
@@ -108,7 +119,7 @@ diese Felder - bewusst keine Zugangsdaten:
 
 ### `fleet_summary`
 
-Aggregiert alle sichtbaren Server. Beispiel-Ergebnis:
+Aggregiert die Server im Sichtbereich des Besitzers. Beispiel-Ergebnis:
 
 ```json
 {
@@ -201,6 +212,10 @@ curl -s --cacert lcm-ca.pem https://lcm.example.com:9330/mcp \
   spiegelt der Server sie beim `initialize`.
 - `GET /mcp` wird nicht genutzt (kein server-initiiertes SSE) und antwortet mit
   **405 Method Not Allowed**.
+- Anfragen dürfen höchstens 1 MiB groß sein (auch entpackt), und der Listener
+  nimmt höchstens 256 Verbindungen zugleich an. Je Schlüssel gilt
+  `api_key_rate_limit_per_minute` aus der config.json wie bei der API (429 mit
+  `Retry-After`).
 - Schalter und Port sind jederzeit zur Laufzeit umschaltbar, ohne Neustart der
   Anwendung. Der Port steht in *Einstellungen → Allgemein*.
 - Über die API (`PUT /api/v1/settings/mcp`) nimmt LCM nur `enabled` an.

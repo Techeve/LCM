@@ -47,6 +47,25 @@ func (s *SettingsService) ListCrowdSecLapis() ([]domain.CrowdSecLapi, error) {
 	return s.crowdsecLapis.List()
 }
 
+// SelectableCrowdSecLapis sind die LAPIs, die der Aufrufer einem Server
+// zuweisen darf. Ohne das Recht an den globalen Einstellungen ist das nur die
+// eine zentrale LAPI: Bei mehreren (etwa je Kunde eine) ist nicht hinterlegt,
+// welche für wen gedacht ist.
+func (s *SettingsService) SelectableCrowdSecLapis(settingsAccess bool) ([]domain.CrowdSecLapi, error) {
+	all, err := s.crowdsecLapis.List()
+	if err != nil || settingsAccess {
+		return all, err
+	}
+	if len(all) > 1 {
+		return []domain.CrowdSecLapi{}, nil
+	}
+	// Ältere Einträge können Zugangsdaten in der Adresse tragen.
+	for i := range all {
+		all[i].URL = withoutUserinfo(all[i].URL)
+	}
+	return all, nil
+}
+
 // SaveCrowdSecLapi legt eine LAPI an (ID 0) oder aktualisiert sie.
 func (s *SettingsService) SaveCrowdSecLapi(in CrowdSecLapiInput, actor string) (*domain.CrowdSecLapi, error) {
 	lapi, err := s.lapiForSave(in)
@@ -89,9 +108,12 @@ func normalizeLapiInput(in *CrowdSecLapiInput, isNew bool) error {
 	if !validAllowlistName(in.Name) {
 		return fmt.Errorf("%w: name fehlt, ist länger als 64 Zeichen oder enthält Anführungszeichen/Steuerzeichen", ErrCrowdSecLapiInvalid)
 	}
-	if u, err := url.Parse(in.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-		strings.ContainsAny(in.URL, " '\"`\\") {
+	u, err := url.Parse(in.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || strings.ContainsAny(in.URL, " '\"`\\") {
 		return fmt.Errorf("%w: url muss mit http:// oder https:// beginnen und einen host enthalten", ErrCrowdSecLapiInvalid)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: Zugangsdaten gehören in die Felder Login und Passwort, nicht in die url", ErrCrowdSecLapiInvalid)
 	}
 	if !reLapiLogin.MatchString(in.Login) {
 		return fmt.Errorf("%w: login fehlt oder enthält unerlaubte zeichen (erlaubt: a-z, 0-9, . _ @ -)", ErrCrowdSecLapiInvalid)
@@ -119,15 +141,17 @@ func (s *SettingsService) DeleteCrowdSecLapi(id uint, actor string) error {
 // CrowdSecConfig liefert den entschlüsselten Zugang für die Installation:
 // die gewählte LAPI und den Console-Key. lapiID 0 nimmt die einzige LAPI,
 // wenn es genau eine gibt - so funktionieren API-Aufrufe aus der Zeit, als
-// es nur eine gab, unverändert weiter.
-func (s *SettingsService) CrowdSecConfig(lapiID uint) (CrowdSecConfig, error) {
+// es nur eine gab, unverändert weiter. Ohne settingsAccess gibt es keinen
+// Console-Key und nur eine LAPI aus SelectableCrowdSecLapis.
+func (s *SettingsService) CrowdSecConfig(lapiID uint, settingsAccess bool) (CrowdSecConfig, error) {
 	cfg := CrowdSecConfig{}
-	if st, err := s.settings.Get(); err == nil && st.CrowdSecConsoleKeyEnc != "" {
-		if key, err := s.cipher.DecryptString(st.CrowdSecConsoleKeyEnc); err == nil {
-			cfg.ConsoleKey = key
-		}
+	if settingsAccess {
+		cfg.ConsoleKey = s.crowdSecConsoleKey()
 	}
-	lapi, err := s.resolveLapi(lapiID)
+	lapi, err := s.resolveLapi(lapiID, settingsAccess)
+	if errors.Is(err, ErrCrowdSecLapiReserved) {
+		return CrowdSecConfig{}, err
+	}
 	if err != nil {
 		return cfg, nil // keine LAPI gewählt - die Installation meldet das selbst
 	}
@@ -139,13 +163,30 @@ func (s *SettingsService) CrowdSecConfig(lapiID uint) (CrowdSecConfig, error) {
 	return cfg, nil
 }
 
-func (s *SettingsService) resolveLapi(id uint) (*domain.CrowdSecLapi, error) {
-	if id != 0 {
-		return s.crowdsecLapis.FindByID(id)
+// crowdSecConsoleKey liefert den hinterlegten Enrollment-Key; ein fehlender
+// oder unlesbarer Key zählt als nicht hinterlegt.
+func (s *SettingsService) crowdSecConsoleKey() string {
+	st, err := s.settings.Get()
+	if err != nil || st.CrowdSecConsoleKeyEnc == "" {
+		return ""
 	}
+	key, err := s.cipher.DecryptString(st.CrowdSecConsoleKeyEnc)
+	if err != nil {
+		return ""
+	}
+	return key
+}
+
+func (s *SettingsService) resolveLapi(id uint, settingsAccess bool) (*domain.CrowdSecLapi, error) {
 	all, err := s.crowdsecLapis.List()
 	if err != nil {
 		return nil, err
+	}
+	if !settingsAccess && len(all) > 1 {
+		return nil, ErrCrowdSecLapiReserved
+	}
+	if id != 0 {
+		return s.crowdsecLapis.FindByID(id)
 	}
 	if len(all) != 1 {
 		return nil, repositories.ErrNotFound

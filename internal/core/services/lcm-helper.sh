@@ -9,6 +9,14 @@ die() { echo "lcm-helper: $*" >&2; exit 1; }
 
 b64dec() { printf '%s' "$1" | base64 -d 2>/dev/null || die "ungueltige base64-daten"; }
 
+# read_secret <meldung>: die erste Zeile von stdin nach LCM_LINE. Geheimnisse
+# kommen so herein, nie als Argument.
+read_secret() {
+    LCM_LINE=""
+    IFS= read -r LCM_LINE || [ -n "$LCM_LINE" ] || die "$1"
+    [ -n "$LCM_LINE" ] || die "$1"
+}
+
 # matches <wert> <grep-argumente>: Der Wert passt als Ganzes. grep prueft
 # zeilenweise: Ein Wert mit Zeilenumbruch kaeme sonst mit einer einzigen
 # passenden Zeile durch, und der Rest landete in einer Konfigurationsdatei.
@@ -69,9 +77,14 @@ sshd_conf_path() {
     return 1
 }
 
+sshd_include_present() {
+    conf=$(sshd_conf_path) || return 1
+    grep -vE '^[[:space:]]*(#|$)' "$conf" | head -n1 | grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/'
+}
+
 sshd_ensure_include() {
     conf=$(sshd_conf_path) || die "sshd_config weder unter /etc/ssh noch unter /usr/etc/ssh gefunden"
-    grep -vE '^[[:space:]]*(#|$)' "$conf" | head -n1 | grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' && return 0
+    sshd_include_present && return 0
     cp -f "$conf" /etc/ssh/sshd_config.lcm-backup || return 1
     { echo '# von LCM ergaenzt: Drop-ins einlesen (muss oben stehen)'
       echo 'Include /etc/ssh/sshd_config.d/*.conf'
@@ -435,7 +448,8 @@ ssh_options() {
         IFS="${old_ifs}"
     fi
     case "$root" in
-        no) body="${body}PermitRootLogin no
+        no) sshd_ensure_include || die "sshd_config konnte nicht um die Include-Zeile ergaenzt werden"
+            body="${body}PermitRootLogin no
 " ;;
         yes) ;;
         *) die "ssh-options: root muss yes|no sein" ;;
@@ -458,6 +472,12 @@ ssh_options() {
         die "sshd-konfiguration fehlgeschlagen - zurueckgerollt"
     fi
     ssh_socket_ports "$ports"
+    # Ob die Sperre wirkt, kann nur root messen. LCM liest die Zeile aus der
+    # Ausgabe; scheitern darf der Aufruf daran nicht, die Ports sind gesetzt.
+    if [ "$root" = no ]; then
+        mkdir -p /run/sshd 2>/dev/null
+        echo "LCMEFFECTIVE=$(sshd -T 2>/dev/null | awk 'tolower($1) == "permitrootlogin" { print $2; exit }')"
+    fi
 }
 
 # ssh_socket_ports <ports-csv|->: Bei socket-aktiviertem sshd (Debian 13,
@@ -512,15 +532,24 @@ nologin_shell() {
     echo /bin/false
 }
 
+# Arbeit in ~/.ssh laeuft als der Zielbenutzer (siehe authorized_keys.go).
+@@AUTHORIZED_KEYS@@
+
+# Sperren und Entfernen von Konten - dieselben Funktionen wie im Voll-Modus
+# (siehe account_scripts.go).
+@@ACCOUNT_FUNCTIONS@@
+
+@@PATH_ACL@@
+
 # user-ensure <name> <shell|nologin> <keys_b64> <sudo|nosudo> [fullname_b64|-] [password_b64|-]
 # user-ensure-stdin <name> <shell|nologin> <keys_b64> <sudo|nosudo> <fullname_b64|->
 # Das Passwort steht NICHT in der Kommandozeile (ps, SSH-Protokoll, sudo-Log):
 # user-ensure-stdin liest es als base64 in der ersten Zeile von stdin. Das
 # Passwort-Argument von user-ensure bleibt nur fuer aeltere LCM-Versionen.
-# Idempotent: Benutzer anlegen/aktualisieren, LCM-Key-Block in die
-# authorized_keys schreiben, sudo-Grant setzen/entfernen. "nologin" steht fuer
-# den Kontotyp "nur Dateizugriff" (siehe profile-sftp); der Pfad weicht je
-# Distribution ab, deshalb loest ihn der Helper selbst auf.
+# Idempotent: Benutzer anlegen/aktualisieren, sudo-Grant setzen/entfernen,
+# LCM-Key-Block als der Benutzer in seine authorized_keys schreiben.
+# "nologin" steht fuer den Kontotyp "nur Dateizugriff" (siehe profile-sftp);
+# der Pfad weicht je Distribution ab, deshalb loest ihn der Helper selbst auf.
 user_ensure() {
     name="$1"; shell="$2"; keys_b64="$3"; sudo_flag="$4"
     fullname_b64="${5:--}"; password_b64="${6:--}"
@@ -528,7 +557,13 @@ user_ensure() {
     deny_self_and_root "$name"
     [ "$shell" = nologin ] && shell=$(nologin_shell)
     valid_shell "$shell" || die "ungueltige shell"
-    keys=$(b64dec "$keys_b64")
+    keys=$(b64dec "$keys_b64") || exit 1
+    if [ "$password_b64" != "-" ]; then
+        password=$(b64dec "$password_b64") || exit 1
+        # chpasswd liest je Zeile ein Konto: Eine zweite Zeile setzte das
+        # Passwort eines beliebigen anderen, auch das von root.
+        case "$password" in *[[:cntrl:]]*) die "passwort enthaelt steuerzeichen" ;; esac
+    fi
     # Werkzeug nach Verfuegbarkeit (useradd fehlt auf BusyBox) und die
     # Passwortsperre aufheben - bei "UsePAM no" lehnt OpenSSH sonst auch den
     # Key-Login ab, und das provisionierte Konto waere unbrauchbar.
@@ -541,19 +576,11 @@ user_ensure() {
     @@ACCOUNT_UNLOCK@@
     @@ACCOUNT_UNEXPIRE@@
     usermod -s "$shell" "$name" 2>/dev/null || true
-    home=$(getent passwd "$name" | cut -d: -f6)
-    [ -n "$home" ] || die "kein home-verzeichnis fuer $name"
-    install -d -m 700 -o "$name" -g "$name" "$home/.ssh"
-    touch "$home/.ssh/authorized_keys"
-    sed -i '/# >>> LCM managed keys >>>/,/# <<< LCM managed keys <<</d' "$home/.ssh/authorized_keys"
-    printf '%s' "$keys" >> "$home/.ssh/authorized_keys"
-    chown -R "$name:$name" "$home/.ssh"
-    chmod 600 "$home/.ssh/authorized_keys"
     if [ "$fullname_b64" != "-" ]; then
         chfn -f "$(b64dec "$fullname_b64")" "$name" 2>/dev/null || true
     fi
     if [ "$password_b64" != "-" ]; then
-        printf '%s:%s' "$name" "$(b64dec "$password_b64")" | chpasswd
+        printf '%s:%s' "$name" "$password" | chpasswd
         usermod -U "$name" 2>/dev/null || true
     fi
     if [ "$sudo_flag" = "sudo" ]; then
@@ -562,14 +589,21 @@ user_ensure() {
     else
         rm -f "/etc/sudoers.d/lcm-$name"
     fi
+    # Die Schluessel zuletzt: Scheitert das an einem ~/.ssh, ueber das der
+    # Benutzer bestimmt, gelten die Rechte trotzdem. $NL: $(b64dec) nimmt das
+    # Zeilenende des Blocks weg.
+    lcm_authorized_keys "$name" "$keys$NL" || die "ssh-schluessel von $name nicht geschrieben"
     echo "lcm-helper: benutzer $name provisioniert"
 }
 
 # Programme und Argumente, die faktisch Root bedeuten (Shells, Benutzerwechsel,
 # Interpreter, ...). Die Listen kommen aus der Domaene (rootEquivalentBinaries,
-# escapeArguments) - dieselben, gegen die LCM beim Speichern prueft.
+# escapeArguments, needsArguments) - dieselben, gegen die LCM beim Speichern
+# prueft.
 ROOT_BINS=' @@ROOT_EQUIVALENT_BINARIES@@ '
 ESCAPE_ARGS=' @@ESCAPE_ARGUMENTS@@ '
+# Programme, die nur mit festen Argumenten erlaubt sind.
+NEEDS_ARGS=' @@NEEDS_ARGUMENTS@@ '
 
 # Pfade, auf die keine Datei- oder Verzeichnisregel zeigen darf - dieselbe
 # Liste wie in der Domaene (domain.BlockedRulePaths): "=" vorne heisst nur genau
@@ -636,34 +670,52 @@ profile_rule_ok() {
         echo "uneingeschraenkte regel abgelehnt: $_l" >&2; return 1
     fi
     # Nur die Zeichen, die domain.ValidateSudoCommand zulaesst: kein Komma
-    # (zweites Kommando), kein Backslash (Fortsetzungszeile), keine Platzhalter,
-    # keine weiteren Tags wie SETENV.
-    if ! matches "$_r" '^\([a-z_][a-z0-9_-]{0,31}\) (NOPASSWD|PASSWD): [A-Za-z0-9/._+@%:=~^-]+( [A-Za-z0-9/._+@%:=~^-]+)*$'; then
+    # (zweites Kommando), keine Platzhalter, keine weiteren Tags wie SETENV.
+    # Ein Backslash nur vor ":" (domain.SudoersCommand) - sonst waere er eine
+    # Fortsetzungszeile.
+    if ! matches "$_r" '^\([a-z_][a-z0-9_-]{0,31}\) (NOPASSWD|PASSWD): ([A-Za-z0-9/._+@%:=~^-]|\\:)+( ([A-Za-z0-9/._+@%:=~^-]|\\:)+)*$'; then
         echo "unzulaessige profil-regel: $_l" >&2; return 1
     fi
     set -f; set -- ${_r#*: }; set +f
     if [ "$1" = sudoedit ]; then
         [ $# -eq 2 ] || { echo "unzulaessige sudoedit-regel: $_l" >&2; return 1; }
-        rule_path_ok "$2" edit
+        rule_path_ok "$(printf '%s' "$2" | sed 's/\\:/:/g')" edit
         return
     fi
     case "$1" in
         /*) ;;
         *) echo "kommando ohne absoluten pfad: $_l" >&2; return 1 ;;
     esac
-    # Auch unter Nebennamen: mit Versionsnummer (python3.11) und mit Variante
-    # hinter einem Punkt (vim.basic) - wie domain.rootEquivalentBinary.
+    # Auch unter Nebennamen: mit Versionsnummer (python3.11), mit Variante
+    # hinter einem Punkt (vim.basic) und mit Architektur hinter der Version
+    # (perl5.36-x86_64-linux-gnu) - wie domain.rootEquivalentBinary.
     _b=${1##*/}
     _v=$(printf '%s' "$_b" | sed 's/[0-9.]*$//')
-    for _c in "$_b" "$_v" "${_b%%.*}" "${_v%%.*}"; do
+    _s=${_b%%-*}
+    case "$_s" in
+        *[0-9]) _s=$(printf '%s' "$_s" | sed 's/[0-9.]*$//') ;;
+        *) _s=$_b ;;
+    esac
+    case "$_b" in
+        ld.so*|ld64.so*|ld-*.so*) echo "root-gleichwertiges kommando abgelehnt: $_l" >&2; return 1 ;;
+    esac
+    for _c in "$_b" "$_v" "${_b%%.*}" "${_v%%.*}" "$_s"; do
         case "$ROOT_BINS" in
             *" $_c "*) echo "root-gleichwertiges kommando abgelehnt: $_l" >&2; return 1 ;;
         esac
     done
     shift
+    _fest=0
     for _a in "$@"; do
+        [ "$_a" = --no-pager ] || _fest=1
         case "$ESCAPE_ARGS" in
             *" $_a "*) echo "root-gleichwertiges argument abgelehnt: $_l" >&2; return 1 ;;
+        esac
+    done
+    [ "$_fest" = 1 ] && return 0
+    for _c in "$_b" "$_v"; do
+        case "$NEEDS_ARGS" in
+            *" $_c "*) echo "kommando ohne feste argumente abgelehnt: $_l" >&2; return 1 ;;
         esac
     done
 }
@@ -677,6 +729,9 @@ profile_rule_ok() {
 # Profil-Datei volle Rechte zurueckgeben - genau das, was der eingeschraenkte
 # Modus verhindern soll. Kommentar ist nur "#" mit Leerzeichen: "#include"
 # liest eine fremde Datei ein, "#1000" ist fuer sudo eine Benutzer-ID.
+#
+# Scheitert die Einrichtung, verschwindet auch die bisherige Datei: Sie kann
+# Rechte enthalten, die gerade entzogen werden.
 profile_apply() {
     slug="$1"; body_b64="$2"
     valid_slug "$slug" || die "ungueltiger profil-slug"
@@ -691,7 +746,7 @@ profile_apply() {
             *) continue ;;
         esac
         profile_rule_ok "$group" "$line" || exit 1
-    done || die "profil-regeln abgelehnt"
+    done || { rm -f "$path"; die "profil-regeln abgelehnt"; }
     getent group "$group" >/dev/null 2>&1 || {
         if command -v groupadd >/dev/null 2>&1; then groupadd "$group"
         elif command -v addgroup >/dev/null 2>&1; then addgroup "$group"
@@ -703,8 +758,8 @@ profile_apply() {
     else
         printf '%s\n' "$body" > "$path.tmp"
         chmod 440 "$path.tmp"
-        visudo -cf "$path.tmp" >/dev/null || { rm -f "$path.tmp"; die "sudoers-pruefung fehlgeschlagen"; }
-        mv "$path.tmp" "$path"
+        { visudo -cf "$path.tmp" >/dev/null && mv "$path.tmp" "$path"; } ||
+            { rm -f "$path.tmp" "$path"; die "sudoers-pruefung fehlgeschlagen"; }
     fi
     echo "lcm-helper: profil $slug eingerichtet"
 }
@@ -719,22 +774,13 @@ profile_member() {
         valid_slug "$slug" || die "ungueltiger profil-slug"
         want="lcm-prof-$slug"
     fi
-    leave_profile_groups "$name" "$want"
+    lcm_leave_profile_groups "$name" "$want" || die "profilgruppen von $name nicht verlassen"
     [ -n "$want" ] && { usermod -aG "$want" "$name" 2>/dev/null || addgroup "$name" "$want" 2>/dev/null || true; }
+    # Kontotyp "nur Dateizugriff": sshd muss die Beschraenkung belegen.
+    if [ -n "$want" ] && grep -qx "Match Group $want" /etc/ssh/sshd_config.d/70-lcm-profiles.conf 2>/dev/null; then
+        lcm_require_sftp_only "$name" || die "beschraenkung auf dateizugriff wirkt nicht fuer $name"
+    fi
     echo "lcm-helper: profil-mitgliedschaft von $name gesetzt"
-}
-
-# leave_profile_groups <name> [behalten]: alle lcm-prof-Gruppen verlassen
-# ausser der genannten. delgroup ist der Weg auf BusyBox: Dort fehlt gpasswd,
-# und deluser kennt nur "deluser USER" (wie setProfileMembershipScript).
-leave_profile_groups() {
-    for g in $(id -nG "$1" 2>/dev/null); do
-        case "$g" in
-            lcm-prof-*)
-                [ "$g" = "${2:-}" ] || gpasswd -d "$1" "$g" >/dev/null 2>&1 || deluser "$1" "$g" >/dev/null 2>&1 || delgroup "$1" "$g" >/dev/null 2>&1 || true
-                ;;
-        esac
-    done
 }
 
 # profile_sftp_content <slugs-csv|->: das sshd-Drop-in fuer die Profile mit
@@ -748,7 +794,7 @@ profile_sftp_content() {
     echo '# Von LCM verwaltet; nicht von Hand bearbeiten.'
     old_ifs="$IFS"; IFS=','; set -f
     for s in $1; do
-        printf 'Match Group lcm-prof-%s\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    X11Forwarding no\n    PermitTTY no\n\n' "$s"
+        printf 'Match Group lcm-prof-%s\n    ForceCommand internal-sftp\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n    PermitTTY no\n\n' "$s"
     done
     set +f; IFS="$old_ifs"
     echo 'Match all'
@@ -766,8 +812,15 @@ profile_sftp() {
         for s in $1; do valid_slug "$s" || die "ungueltiger profil-slug: $s"; done
         set +f; IFS="$old_ifs"
     fi
+    # Ohne Include-Zeile liest sshd das Drop-in nicht (openSUSE). Kommt sie
+    # erst jetzt dazu, muss sshd auch bei unveraendertem Drop-in neu laden.
+    added=""
+    if [ "$1" != "-" ] && ! sshd_include_present; then
+        sshd_ensure_include || die "sshd_config konnte nicht um die Include-Zeile ergaenzt werden"
+        added=1
+    fi
     want=$(profile_sftp_content "$1")
-    if [ "$(cat "$path" 2>/dev/null)" = "$want" ]; then
+    if [ -z "$added" ] && [ "$(cat "$path" 2>/dev/null)" = "$want" ]; then
         echo "lcm-helper: sftp-drop-in unveraendert"
         return 0
     fi
@@ -816,29 +869,7 @@ profile_acl() {
     else
         clean_abs_path "$p" || die "verzeichnisrecht abgelehnt: $p"
     fi
-    [ -d "$p" ] || { echo "pfad fehlt: $p"; return 0; }
-    [ "$(readlink -f "$p")" = "$p" ] || { echo "pfad enthaelt einen symlink, uebersprungen: $p"; return 0; }
-    if ! getent group "$group" >/dev/null 2>&1; then
-        [ "$action" = remove ] && { echo "gruppe $group fehlt, nichts zurueckzunehmen: $p"; return 0; }
-        die "gruppe $group fehlt"
-    fi
-    command -v setfacl >/dev/null 2>&1 || die "setfacl fehlt (paket acl)"
-    if [ "$action" = remove ]; then
-        # Ein fehlender Eintrag ist kein Fehler (setfacl -x meldet ihn nicht).
-        # Scheitert setfacl sonst, bleibt der Eintrag in LCM stehen, damit der
-        # naechste Abgleich es erneut versucht.
-        rc=0
-        setfacl -RP -x "g:$group" "$p" || rc=$?
-        setfacl -RP -d -x "g:$group" "$p" || rc=$?
-        [ "$rc" -eq 0 ] || die "setfacl -x fehlgeschlagen: $p"
-        return 0
-    fi
-    # Beide Aufrufe muessen gelingen: Ein gescheiterter erster darf nicht
-    # vom Erfolg des zweiten verdeckt werden.
-    rc=0
-    setfacl -RP -m "g:$group:$spec" "$p" || rc=$?
-    if [ "$mode" != deny ]; then setfacl -RP -d -m "g:$group:$spec" "$p" || rc=$?; fi
-    [ "$rc" -eq 0 ] || die "setfacl fehlgeschlagen: $p"
+    lcm_path_acl "$group" "${spec:-remove}" "$p" || die "verzeichnisrecht fehlgeschlagen: $p"
 }
 
 # profile-prune <slugs-csv|->: sudoers-Dateien und Gruppen nicht mehr
@@ -865,22 +896,15 @@ profile_prune() {
     echo "lcm-helper: profile aufgeraeumt"
 }
 
-# user-remove <name>: Benutzer samt Home und sudo-Grant entfernen (idempotent).
-# Distributionsbewusst (BusyBox hat kein userdel, nur deluser) und mit
-# Nachweis: besteht das Konto danach weiter, ist das ein FEHLER - kein
-# stilles "entfernt" bei bestehendem Zugang (R2-040).
+# user-remove <name>: Benutzer samt Home und sudo-Grant entfernen (idempotent):
+# erst sperren, Prozesse beenden, dann loeschen. Mit Nachweis: besteht das
+# Konto danach weiter, ist das ein FEHLER - kein stilles "entfernt" bei
+# bestehendem Zugang (R2-040).
 user_remove() {
     name="$1"
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
-    if id -u "$name" >/dev/null 2>&1; then
-        if command -v userdel >/dev/null 2>&1; then userdel -r "$name"
-        elif command -v deluser >/dev/null 2>&1; then deluser --remove-home "$name"
-        else die "weder userdel noch deluser vorhanden"
-        fi
-    fi
-    id -u "$name" >/dev/null 2>&1 && die "konto $name besteht weiterhin - entfernen fehlgeschlagen"
-    rm -f "/etc/sudoers.d/lcm-$name"
+    lcm_remove_account "$name" "${SUDO_USER:-}" || die "entfernen von $name unvollstaendig"
     echo "lcm-helper: benutzer $name entfernt"
 }
 
@@ -893,7 +917,8 @@ self_remove() {
     name="${SUDO_USER:-}"
     valid_user "$name" || die "self-remove nur ueber sudo"
     [ "$name" != "root" ] || die "root wird nicht entfernt"
-    rm -f "/home/$name/.ssh/authorized_keys"
+    # Als der Benutzer selbst: ueber sein ~/.ssh bestimmt er.
+    lcm_as_user "$name" 'rm -f "$HOME/.ssh/authorized_keys"'
     rm -f "/etc/sudoers.d/$name"
     if command -v userdel >/dev/null 2>&1; then userdel -rf "$name" >/dev/null 2>&1
     elif command -v deluser >/dev/null 2>&1; then deluser --remove-home "$name" >/dev/null 2>&1
@@ -904,24 +929,17 @@ self_remove() {
     echo "lcm-helper: service-user $name entfernt"
 }
 
-# user-lock <name>: deaktivierten Benutzer sperren - Passwort gesperrt, Konto
-# abgelaufen, LCM-Schluesselblock raus, sudo-Grant weg, Profilgruppen
-# verlassen. Konto und Home bleiben (Deaktivierung ist umkehrbar; endgueltig
-# ist user-remove). R2-039. Das Ablaufdatum sperrt auch einen Schluessel
-# ausserhalb des LCM-Blocks; user-ensure hebt es wieder auf (siehe lockUserScript).
+# user-lock <name>: deaktivierten Benutzer sperren (siehe lcm_lock_account).
+# Konto und Home bleiben (Deaktivierung ist umkehrbar; endgueltig ist
+# user-remove). user-ensure hebt Sperre und Ablaufdatum wieder auf.
 user_lock() {
     name="$1"
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
     if id -u "$name" >/dev/null 2>&1; then
-        usermod -L "$name" 2>/dev/null || passwd -l "$name" 2>/dev/null || true
-        usermod -e 1 "$name" 2>/dev/null || chage -E 1 "$name" 2>/dev/null || true
-        ak="/home/$name/.ssh/authorized_keys"
-        if [ -f "$ak" ]; then
-            sed -i '/# >>> LCM managed keys >>>/,/# <<< LCM managed keys <<</d' "$ak"
-        fi
+        lcm_lock_account "$name" "${SUDO_USER:-}" || die "sperren von $name unvollstaendig"
+    else
         rm -f "/etc/sudoers.d/lcm-$name"
-        leave_profile_groups "$name"
     fi
     echo "lcm-helper: benutzer $name gesperrt"
 }
@@ -935,9 +953,10 @@ user_disable() {
     name="$1"
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
-    id -u "$name" >/dev/null 2>&1 || die "unbekanntes konto: $name"
+    lcm_require_login_account "$name" || die "benutzer $name nicht deaktiviert"
     usermod -L "$name" 2>/dev/null || passwd -l "$name" 2>/dev/null || true
     usermod -e 1970-01-02 "$name" 2>/dev/null || chage -E 1 "$name" 2>/dev/null || true
+    [ "$(id -u "$name")" = 0 ] || lcm_end_sessions "$name" || die "sitzungen von $name laufen noch"
     echo "lcm-helper: benutzer $name deaktiviert"
 }
 
@@ -947,7 +966,7 @@ user_enable() {
     name="$1"
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
-    id -u "$name" >/dev/null 2>&1 || die "unbekanntes konto: $name"
+    lcm_require_login_account "$name" || die "benutzer $name nicht aktiviert"
     usermod -U "$name" 2>/dev/null || passwd -u "$name" 2>/dev/null || true
     usermod -e '' "$name" 2>/dev/null || chage -E -1 "$name" 2>/dev/null || true
     echo "lcm-helper: benutzer $name aktiviert"
@@ -1017,7 +1036,7 @@ host_self_update() {
 # LCM-Hosts umstellen. Die Skripte kommen aus subscription_apt.go (eine Quelle
 # fuer beide Modi); die Werte, die dort Variablen sind, werden hier geprueft:
 #   beta <paketserver-url>
-#   enterprise <repo-url> <instanz-id> <zugangsschluessel_b64>
+#   enterprise <repo-url> <instanz-id>   (zugangsschluessel auf stdin)
 host_apt_channel() {
     mode="$1"; shift
     case "$mode" in
@@ -1032,11 +1051,12 @@ host_apt_channel() {
             @@HOST_APT_BETA@@
             ;;
         enterprise)
-            [ $# -eq 3 ] || die "host-apt-channel enterprise <repo-url> <instanz-id> <zugangsschluessel_b64>"
-            REPO="$1"; LOGIN="$2"; SECRET=$(b64dec "$3") || exit 1
+            [ $# -eq 2 ] || die "host-apt-channel enterprise <repo-url> <instanz-id> (zugangsschluessel auf stdin)"
+            REPO="$1"; LOGIN="$2"
             valid_repo_url "$REPO" || die "ungueltige repository-adresse (nur https)"
             matches "$LOGIN" '^[A-Za-z0-9._-]{1,64}$' || die "ungueltige instanz-id"
-            matches "$SECRET" '^[A-Za-z0-9._~+=-]{1,256}$' || die "ungueltiger zugangsschluessel"
+            read_secret "kein zugangsschluessel auf stdin"
+            matches "$LCM_LINE" '^[A-Za-z0-9._~+=-]{1,256}$' || die "ungueltiger zugangsschluessel"
             @@HOST_APT_ENTERPRISE@@
             ;;
         *) die "host-apt-channel community|beta|enterprise" ;;
@@ -1180,6 +1200,12 @@ crowdsec_repo() {
     @@SEC_CROWDSEC_REPO@@
 }
 
+# crowdsec-refresh: nach der Paketinstallation verlorene Regeln neu einspielen
+# und den Dienst neu starten.
+crowdsec_refresh() {
+    @@SEC_CROWDSEC_REFRESH@@
+}
+
 # crowdsec-collections <name>...: Collections installieren.
 crowdsec_collections() {
     for c in "$@"; do
@@ -1190,22 +1216,23 @@ crowdsec_collections() {
 }
 
 # crowdsec-configure <local|keep|remote|console> <lapi-url|-> <lapi-login|->
-# <lapi-passwort_b64|-> <console-key|-> <ip>...: LAPI anbinden (nur remote und
-# console), Allowlist schreiben, Dienst aktivieren/laden.
+# - - <ip>...: LAPI anbinden (nur remote und console; das LAPI-Passwort bzw.
+# der Console-Key kommt als erste Zeile von stdin), Allowlist schreiben, Dienst
+# aktivieren/laden.
 crowdsec_configure() {
-    LAPI_MODE="$1"; LAPI_URL=""; LAPI_LOGIN=""; LAPI_PW_B64=""; CONSOLE_KEY=""
+    LAPI_MODE="$1"; LAPI_URL=""; LAPI_LOGIN=""
     case "$LAPI_MODE" in
         local|keep) ;;
         remote)
             valid_url "$2" || die "ungueltige lapi-url"
             matches "$3" '^[A-Za-z0-9._@-]{1,128}$' || die "ungueltiger lapi-login"
-            pw=$(b64dec "$4") || exit 1
-            [ -n "$pw" ] && [ "${#pw}" -le 256 ] && [ "$(printf '%s' "$pw" | wc -l)" -eq 0 ] || die "ungueltiges lapi-passwort"
-            LAPI_URL="$2"; LAPI_LOGIN="$3"; LAPI_PW_B64="$4"
+            read_secret "kein lapi-passwort auf stdin"
+            [ "${#LCM_LINE}" -le 256 ] || die "ungueltiges lapi-passwort"
+            LAPI_URL="$2"; LAPI_LOGIN="$3"
             ;;
         console)
-            matches "$5" '^[A-Za-z0-9]{1,128}$' || die "ungueltiger console-key"
-            CONSOLE_KEY="$5"
+            read_secret "kein console-key auf stdin"
+            matches "$LCM_LINE" '^[A-Za-z0-9]{1,128}$' || die "ungueltiger console-key"
             ;;
         *) die "ungueltiger lapi-modus" ;;
     esac
@@ -1289,8 +1316,9 @@ case "$cmd" in
     firewall-port)     [ $# -eq 3 ] || die "firewall-port allow|remove nftables|firewalld <port>"; firewall_port "$@" ;;
     fail2ban-config)   [ $# -ge 1 ] || die "fail2ban-config <ip>..."; fail2ban_config "$@" ;;
     crowdsec-repo)     [ $# -eq 1 ] || die "crowdsec-repo deb|rpm"; crowdsec_repo "$@" ;;
+    crowdsec-refresh)  [ $# -eq 0 ] || die "crowdsec-refresh"; crowdsec_refresh ;;
     crowdsec-collections) [ $# -ge 1 ] || die "crowdsec-collections <name>..."; crowdsec_collections "$@" ;;
-    crowdsec-configure) [ $# -ge 6 ] || die "crowdsec-configure <modus> <url|-> <login|-> <passwort_b64|-> <console-key|-> <ip>..."; crowdsec_configure "$@" ;;
+    crowdsec-configure) [ $# -ge 6 ] || die "crowdsec-configure <modus> <url|-> <login|-> - - <ip>... (geheimnis auf stdin)"; crowdsec_configure "$@" ;;
     crowdsec-lapi-url) [ $# -eq 0 ] || die "crowdsec-lapi-url"; crowdsec_lapi_url ;;
     security-service)  [ $# -eq 2 ] || die "security-service fail2ban|crowdsec <aktion>"; security_service "$@" ;;
     security-purge)    [ $# -eq 1 ] || die "security-purge fail2ban|crowdsec"; security_purge "$@" ;;

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"LCM/internal/core/domain"
-	"LCM/internal/cron"
 	"LCM/internal/dbmetrics"
 	"LCM/internal/infrastructure/registry"
 	"LCM/internal/infrastructure/sshx"
@@ -70,6 +69,10 @@ type Executor struct {
 	// cveDBFailJobAt ist die Unix-Zeit des letzten Fehler-Jobs des
 	// Datenbank-Abgleichs (siehe RefreshCVEDB).
 	cveDBFailJobAt atomic.Int64
+	// pins sind die Paket-Pins, die eine Aufräum-Regel beachten muss. Optional.
+	pins *repositories.PackagePinRepository
+	// lcmListeners nennt die Ports, auf denen LCM selbst lauscht (withOwnPorts).
+	lcmListeners func() ([]domain.ListeningPort, error)
 	// apps ist der Anwendungskatalog - nur für den zentralen Anwendungs-Check.
 	apps       *AppService
 	alerts     *AlertService
@@ -93,6 +96,13 @@ type Executor struct {
 	// permDrifts merkt sich die zuletzt gemeldete Rechte-Abweichung je Server
 	// und Regel (siehe enforcePermSync).
 	permDrifts driftMemory
+}
+
+// WithLcmListeners hinterlegt die eigenen Ports von LCM: Auf dem LCM-Host
+// bleiben sie beim Durchsetzen einer Firewall-Regel offen.
+func (e *Executor) WithLcmListeners(fn func() ([]domain.ListeningPort, error)) *Executor {
+	e.lcmListeners = fn
+	return e
 }
 
 // WithIPAllowlists verdrahtet die Auflösung benannter IP-Allowlists für die
@@ -127,6 +137,12 @@ func (e *Executor) WithRecorder(rec *SSHRecorder) *Executor {
 // der CVE-Scan sauber übersprungen (graceful degrade).
 func (e *Executor) WithScanner(scanner VulnScanner) *Executor {
 	e.scanner = scanner
+	return e
+}
+
+// WithPackagePins verdrahtet die Paket-Pins für Aufräum-Regeln.
+func (e *Executor) WithPackagePins(repo *repositories.PackagePinRepository) *Executor {
+	e.pins = repo
 	return e
 }
 
@@ -320,6 +336,9 @@ const GlobalServerSlots = 8
 // einmalig. Kehrt erst zurück, wenn alle Server abgearbeitet sind - die
 // Rules eines Schedules bleiben damit untereinander strikt sequenziell.
 func (e *Executor) RunRule(rule *domain.Rule, triggeredBy string) {
+	if triggeredBy == ActorScheduler && isCentralRule(rule.Type) && !e.centralRuleDue(rule) {
+		return
+	}
 	// Der Docker-Check ist ein zentraler Lauf auf dem LCM-Host (Registry-
 	// Update-Check + Trivy-Image-Scan über ALLE erfassten Images) - er
 	// läuft einmal pro Schedule-Lauf, nicht pro Server.
@@ -431,16 +450,19 @@ func (e *Executor) scheduleInterval(rule *domain.Rule) time.Duration {
 // bekommt je nach Wochentag eine andere Antwort - und ließe freitags ein
 // Zeitfenster zu, das ab Montag in den Folgelauf reicht.
 func cronInterval(expr string) time.Duration {
-	spec, err := cron.Parse(expr)
+	spec, err := parseStoredSchedule(expr)
 	if err != nil {
 		return 0
 	}
 	const samples = 8
 	var shortest time.Duration
 	prev := spec.Next(time.Now())
+	if prev.IsZero() {
+		return 0
+	}
 	for range samples {
 		next := spec.Next(prev)
-		if prev.IsZero() || next.IsZero() {
+		if next.IsZero() {
 			break
 		}
 		if gap := next.Sub(prev); shortest == 0 || gap < shortest {
@@ -489,6 +511,15 @@ func skipHealthPing(server *domain.Server, window time.Duration, now time.Time) 
 	}
 	return "letzter erfolgreicher Kontakt vor " + age.Round(time.Second).String() +
 		" (Takt " + window.String() + ")", true
+}
+
+// healthPingHasWork meldet Arbeit, die allein der Health-Ping erledigt:
+// Grundsatz-Regeln, liegen gebliebene Benutzer-Abgleiche und die fällige
+// Speichermessung. Dann läuft er trotz frischem Kontakt, sonst verhinderten
+// häufige andere Kontakte sie auf Dauer.
+func (e *Executor) healthPingHasWork(server *domain.Server) bool {
+	rules, err := e.groups.FindEnforceRulesForServer(server.ID)
+	return err != nil || len(rules) > 0 || e.provisioning.HasOpenTasks(server) || e.storageSampleDue(server.ID)
 }
 
 // runPlan bündelt, was für ALLE Server eines Regel-Laufs gleich gilt.
@@ -540,7 +571,7 @@ func (e *Executor) runOnServer(server *domain.Server, rule *domain.Rule, trigger
 	// letzter Kontakt ist frisch, und genau deshalb entfiel der Ping. Bleibt
 	// der Kontakt aus, wächst sein Alter über den Takt und der Ping läuft
 	// wieder; die Auslassung kann sich also nicht verselbständigen.
-	if reason, skip := skipHealthPing(server, plan.healthSkip, time.Now()); skip {
+	if reason, skip := skipHealthPing(server, plan.healthSkip, time.Now()); skip && !e.healthPingHasWork(server) {
 		slog.Debug("health ping skipped", "server", server.Name, "reason", reason)
 		return
 	}
@@ -577,6 +608,12 @@ func (e *Executor) runStarted(job *domain.Job, server *domain.Server, rule *doma
 	}
 	e.takeSlot()
 	defer e.freeSlot()
+	if triggeredBy == ActorScheduler {
+		var due bool
+		if server, rule, due = e.stillDue(job, server, rule); !due {
+			return
+		}
+	}
 	slog.Debug("job running", "job", job.ID, "server", server.Name, "rule", rule.Name)
 
 	// Demo-Server werden nie kontaktiert - die Simulation liefert plausiblen
@@ -634,7 +671,7 @@ func (e *Executor) runStarted(job *domain.Job, server *domain.Server, rule *doma
 	// Paket-Update-Rules (update/packages/security) laufen als root über die
 	// erkannte Paketverwaltung (apt/dnf/zypper) und frischen danach den
 	// Paketbestand auf.
-	if script, ok := ruleScript(e.settings, e.servers, server, rule); ok {
+	if script, ok := ruleScript(e.settings, e.servers, server, rule, effectivePinsOf(e.pins, server)); ok {
 		e.runAptRule(job, server, rule, script, triggeredBy)
 		return
 	}
@@ -804,8 +841,7 @@ const storageSampleInterval = time.Hour
 // Live-Wert am Server und fließt in den Tagesdurchschnitt des Speicher-Verlaufs
 // ein. Fehler sind unkritisch (best effort) und brechen den Health-Check nicht.
 func (e *Executor) sampleStorage(conn sshx.Conn, server *domain.Server) {
-	last, err := e.servers.LatestStorageSampleAt(server.ID)
-	if err == nil && !last.IsZero() && time.Since(last) < storageSampleInterval {
+	if !e.storageSampleDue(server.ID) {
 		return // innerhalb der letzten Stunde bereits gemessen
 	}
 	out, code, runErr := conn.Run(diskUsageCmd)
@@ -819,6 +855,11 @@ func (e *Executor) sampleStorage(conn sshx.Conn, server *domain.Server) {
 	now := time.Now()
 	_ = e.servers.UpdateFields(server.ID, map[string]any{"disk_total_mb": total, "disk_used_mb": used})
 	_ = e.servers.RecordStorageSample(server.ID, now.Format("2006-01-02"), total, used, now)
+}
+
+func (e *Executor) storageSampleDue(serverID uint) bool {
+	last, err := e.servers.LatestStorageSampleAt(serverID)
+	return err != nil || last.IsZero() || time.Since(last) >= storageSampleInterval
 }
 
 // recordEnforcement hält einen tatsächlichen Eingriff einer Grundsatz-Regel
@@ -913,7 +954,7 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 		be := firewallBackendOf(server, backend)
 		// Benannte Allowlists auflösen (angewendet werden die Quellen, der
 		// Hash erfasst sie → Änderungen an Listen lösen ein Neu-Anwenden aus).
-		ssh, applied, fwWarnings, err := expandSSHAndRules(serverSSHRule(server), rules, e.ipAllowlistExpand)
+		ssh, applied, fwWarnings, err := expandServerRules(server, rules, e.ipAllowlistExpand, e.lcmListeners)
 		if err != nil {
 			return fmt.Sprintf("  [%s] allowlists auflösen fehlgeschlagen: %v", rule.Name, err), nil
 		}
@@ -929,7 +970,7 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 		if err == nil && code == 0 && be.inSync(status, ssh, applied) {
 			_ = e.servers.UpdateFields(server.ID, map[string]any{
 				"firewall_active": true, "firewall_tool": backend,
-				"firewall_rules": firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV,
+				"firewall_rules": firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV, "firewall_found": firewallRulesJSON(applied),
 			})
 			return fmt.Sprintf("  [%s] firewall ok - regel umgesetzt (ports: %s)%s", rule.Name, want, warnSuffix), nil
 		}
@@ -940,7 +981,7 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 		_ = e.servers.UpdateFields(server.ID, map[string]any{
 			"firewall_active": true, // durch applyFirewallRules verifiziert
 			"firewall_tool":   usedBackend,
-			"firewall_rules":  firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV,
+			"firewall_rules":  firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV, "firewall_found": firewallRulesJSON(applied),
 		})
 		// Eine Grundsatz-Regel, die WIRKLICH eingreift, ändert den Zustand
 		// eines Produktivsystems - das gehört ins Log und ins Audit, nicht nur
@@ -1149,7 +1190,7 @@ func (e *Executor) runFirewallRule(job *domain.Job, server *domain.Server, rule 
 	})
 	defer conn.Close()
 
-	ssh, applied, warnings, err := expandSSHAndRules(serverSSHRule(server), rules, e.ipAllowlistExpand)
+	ssh, applied, warnings, err := expandServerRules(server, rules, e.ipAllowlistExpand, e.lcmListeners)
 	if err != nil {
 		e.jobs.Complete(job, "", nil, fmt.Errorf("allowlists auflösen: %w", err))
 		return
@@ -1164,6 +1205,7 @@ func (e *Executor) runFirewallRule(job *domain.Job, server *domain.Server, rule 
 			"firewall_tool":   usedBackend,
 			// Ehrlicher Portbestand: nur tatsächlich angewandte Regeln (R2-071).
 			"firewall_rules": firewallRulesJSON(rules), "firewall_allowed_ports": firewallRulesPortsCSV(applied),
+			"firewall_found": firewallRulesJSON(applied),
 		})
 	}
 	e.finishWithHealth(job, server, output, runErr)
@@ -1756,11 +1798,8 @@ func (e *Executor) scanServerDockerImages(ctx context.Context, server *domain.Se
 		slog.Warn("docker images not loadable for cve scan", "server", server.Name, "error", err)
 		return "Container-Images: Bestand nicht lesbar - nur Betriebssystempakete geprüft."
 	}
-	demo, err := e.demoServerIDs()
-	if err != nil {
-		demo = nil
-	}
-	return e.scanDockerImages(ctx, images, demo)
+	// Ein von Hand gestarteter Einzelscan gilt auch in der Wartung.
+	return e.scanDockerImages(ctx, images, map[uint]bool{server.ID: server.IsDemo})
 }
 
 // RunAlertCheck wertet die Monitoring-/Trigger-Kriterien aus und löst bei

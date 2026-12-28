@@ -13,7 +13,7 @@ var (
 	ErrCustomActionNameRequired = errors.New("name der custom-aktion ist erforderlich")
 	ErrCustomActionEmpty        = errors.New("die custom-aktion enthält kein einziges kommando")
 	ErrCustomActionNameTaken    = errors.New("eine custom-aktion mit diesem namen existiert bereits")
-	ErrCustomActionInUse        = errors.New("die custom-aktion wird von mindestens einer rule verwendet und kann nicht gelöscht werden")
+	ErrCustomActionInUse        = errors.New("die custom-aktion wird von einer rule oder anwendung verwendet und kann nicht gelöscht werden")
 )
 
 // CustomActionService verwaltet die benutzerdefinierten Aktionen
@@ -122,18 +122,29 @@ func (s *CustomActionService) Update(id uint, name, description, commands, actor
 	return action, nil
 }
 
+// ensureUnused verhindert das Löschen, solange eine Regel oder eine Anwendung
+// die Aktion referenziert. Eine gelöschte Sicherungs-Aktion ließe das Update
+// der Anwendung sonst ohne Sicherung zurück.
+func (s *CustomActionService) ensureUnused(id uint) error {
+	for _, count := range []func(uint) (int64, error){s.repo.CountRulesUsing, s.repo.CountAppsUsing} {
+		n, err := count(id)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrCustomActionInUse
+		}
+	}
+	return nil
+}
+
 func (s *CustomActionService) Delete(id uint, actor string) error {
 	action, err := s.repo.FindByID(id)
 	if err != nil {
 		return err
 	}
-	// Nicht löschbar, solange eine Rule sie referenziert.
-	n, err := s.repo.CountRulesUsing(id)
-	if err != nil {
+	if err := s.ensureUnused(id); err != nil {
 		return err
-	}
-	if n > 0 {
-		return ErrCustomActionInUse
 	}
 	if err := s.repo.Delete(id); err != nil {
 		return err

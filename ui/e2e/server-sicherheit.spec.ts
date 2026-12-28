@@ -171,7 +171,7 @@ test.describe('Serverdetail: Firewall und gefährliche Aktionen', () => {
     expect(gesendet.rules.some((regel: { port: number }) => regel.port === 9100)).toBeTruthy();
   });
 
-  test('beim LCM-Host stehen die Schnittstellen an den Ports, Port 80 für HTTP-01 mit Hinweis', async ({ page }) => {
+  test('beim LCM-Host stehen die eigenen Ports als offen gehalten, nicht als Vorschläge', async ({ page }) => {
     // Auf web01 veröffentlicht ein Container Port 80; der LCM-Host hat keinen.
     await page.route('**/api/v1/servers/1/docker', (route) => route.fulfill({ json: { containers: [] } }));
     // Die Demo hat keinen LCM-Host; die Rollen setzt sonst das Backend aus den Adress-Einstellungen.
@@ -192,17 +192,11 @@ test.describe('Serverdetail: Firewall und gefährliche Aktionen', () => {
     await firewall.getByRole('button', { name: 'Freigabe 1 entfernen' }).click();
     await firewall.getByRole('button', { name: 'Freigabe 1 entfernen' }).click();
 
-    await expect(firewall.getByRole('button', { name: 'Freigabe 443/tcp hinzufügen' })).toContainText('LCM GUI · Agent · MCP');
-    await expect(firewall.getByRole('button', { name: 'Freigabe 9320/tcp hinzufügen' })).toContainText('LCM Agent');
-    await expect(firewall.getByRole('button', { name: 'Freigabe 80/tcp hinzufügen' })).toContainText("LCM Let's Encrypt (HTTP-01)");
-
-    const hinweis = firewall.locator('lcm-notice').filter({ hasText: "Let's Encrypt braucht Port 80" });
-    await expect(hinweis).toBeVisible();
-    await hinweis.getByRole('button', { name: 'Port 80 freigeben' }).click();
-    // Freigegeben: Hinweis und Vorschlag verschwinden, die Bemerkung nennt den Zweck.
-    await expect(hinweis).toHaveCount(0);
-    await expect(firewall.getByRole('button', { name: 'Freigabe 80/tcp hinzufügen' })).toHaveCount(0);
-    await expect(firewall.getByRole('textbox', { name: 'Bemerkung' }).last()).toHaveValue("LCM Let's Encrypt (HTTP-01)");
+    const hinweis = firewall.locator('lcm-notice').filter({ hasText: 'LCM hält seine eigenen Ports offen' });
+    await expect(hinweis).toContainText('443/tcp · LCM GUI · Agent · MCP');
+    await expect(hinweis).toContainText('9320/tcp · LCM Agent');
+    await expect(hinweis).toContainText("80/tcp · LCM Let's Encrypt (HTTP-01)");
+    for (const port of [80, 443, 9320]) await expect(firewall.getByRole('button', { name: `Freigabe ${port}/tcp hinzufügen` })).toHaveCount(0);
   });
 
   test('Rechte einschränken erklärt die Folge und lässt sich abbrechen', async ({ page }) => {

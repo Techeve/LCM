@@ -77,6 +77,8 @@ export interface ServerSecurity {
   /** Maßgebliche Regeln als JSON-Text (leer: nur die alte Portliste ist bekannt). */
   firewallRules: string;
   firewallPorts: string;
+  /** Was der Server eingehend freigibt, als JSON-Text (beim Aktualisieren ausgelesen oder zuletzt angewendet). */
+  firewallFound: string;
   sshSources: SshSources;
   listening: ListeningPort[];
   lcmSourceIp: string;
@@ -108,6 +110,7 @@ export function normaliseServerSecurity(raw: unknown): ServerSecurity {
     firewallBackend: text(r.firewall_tool) || text(r.firewall_backend) || 'ufw',
     firewallRules: text(r.firewall_rules),
     firewallPorts: text(r.firewall_allowed_ports),
+    firewallFound: text(r.firewall_found),
     sshSources: { allowlist_ids: ids(s.allowlist_ids), source_ips: strings(s.source_ips) },
     listening: normaliseListening(parseJson(r.listening_ports, [])),
     lcmSourceIp: text(r.lcm_source_ip),

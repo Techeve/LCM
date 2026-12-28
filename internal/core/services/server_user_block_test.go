@@ -24,7 +24,7 @@ func TestGesperrterLcmBenutzerBleibtNachSyncGesperrt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatalf("zuordnen: %v", err)
 	}
 
@@ -47,10 +47,10 @@ func TestGesperrterLcmBenutzerBleibtNachSyncGesperrt(t *testing.T) {
 		t.Fatalf("sync: %v", err)
 	}
 	alle := strings.Join(env.Dialer.Commands, "\n")
-	if strings.Contains(alle, "install -d -m 700 -o deploy") {
+	if strings.Contains(alle, "usermod -s /bin/bash deploy") {
 		t.Errorf("der Sync hat das gesperrte Konto wieder provisioniert:\n%s", alle)
 	}
-	if !strings.Contains(alle, "usermod -L deploy") {
+	if !strings.Contains(alle, "lcm_lock_account deploy ") {
 		t.Errorf("der Sync hat das gesperrte Konto nicht gesperrt gehalten:\n%s", alle)
 	}
 	if !strings.Contains(out, "gesperrt") {
@@ -65,7 +65,7 @@ func TestGesperrterLcmBenutzerBleibtNachSyncGesperrt(t *testing.T) {
 	if _, err := env.Prov.SyncUsers(server, "admin"); err != nil {
 		t.Fatalf("sync nach freigabe: %v", err)
 	}
-	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "install -d -m 700 -o deploy") {
+	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "usermod -s /bin/bash deploy") {
 		t.Error("nach der Freigabe wurde das Konto nicht wieder provisioniert")
 	}
 }
@@ -81,7 +81,7 @@ func TestVerwaltetesKontoNichtEndgueltigEntfernbar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.Prov.RemoveServerUser(server, "deploy", "admin"); !errors.Is(err, services.ErrServerUserManaged) {

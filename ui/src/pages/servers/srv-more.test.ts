@@ -42,9 +42,9 @@ describe('lcm-srv-more: Agent-Token erneuern', () => {
     await element.updateComplete;
     element.shadowRoot!.querySelector('lcm-dialog')!.dispatchEvent(new CustomEvent('lcm-confirm'));
 
-    await vi.waitFor(() => expect(element.shadowRoot!.querySelector('lcm-modal pre:last-of-type')?.textContent).toContain('tok123'));
-    const command = element.shadowRoot!.querySelector('lcm-modal pre:last-of-type')!.textContent;
-    expect(command).toBe('sudo lcm-agent enroll https://agent.example.com tok123');
-    expect(command).not.toContain('<');
+    const shown = () => [...element.shadowRoot!.querySelector('lcm-modal')!.querySelectorAll('pre')].map((pre) => pre.textContent);
+    await vi.waitFor(() => expect(shown()).toContain('tok123'));
+    // Token und Befehl getrennt: Der Befehl fragt das Token ab.
+    expect(shown()).toEqual(['tok123', 'sudo lcm-agent enroll https://agent.example.com -']);
   });
 });

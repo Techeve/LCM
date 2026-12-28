@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 
+	"LCM/internal/core/domain"
+	"LCM/internal/core/services"
 	"LCM/internal/logging"
 )
 
@@ -30,10 +33,12 @@ type LogsController struct {
 	// path ist die rotierende Logdatei aus dem Datenverzeichnis. Leer, wenn
 	// LCM ohne Dateiprotokoll läuft (dann gibt es hier nichts zu zeigen).
 	path string
+	// validate prüft die Anmeldung eines laufenden Stroms erneut.
+	validate func(credential) (*domain.User, error)
 }
 
-func NewLogsController(logFile string) *LogsController {
-	return &LogsController{path: logFile}
+func NewLogsController(logFile string, auth *services.AuthService, apiKeys *services.APIKeyService) *LogsController {
+	return &LogsController{path: logFile, validate: credentialValidator(auth, apiKeys)}
 }
 
 // maxLines begrenzt, wie viele Zeilen eine Abfrage liefern darf. Mehr als das
@@ -75,6 +80,7 @@ func (ctrl *LogsController) Stream(c fiber.Ctx) error {
 		return errLogsNotConfigure
 	}
 	level, query := c.Query("level"), c.Query("q")
+	allowed := ctrl.stillAllowed(consoleLogin(c))
 
 	c.Set("Content-Type", "text/event-stream")
 	c.Set("Cache-Control", "no-cache")
@@ -87,31 +93,21 @@ func (ctrl *LogsController) Stream(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(context.Background(), streamMaxAge)
 		defer cancel()
 
+		var mu sync.Mutex
 		send := func(event, data string) bool {
+			mu.Lock()
+			defer mu.Unlock()
 			if _, err := w.WriteString("event: " + event + "\ndata: " + data + "\n\n"); err != nil {
 				return false
 			}
 			return w.Flush() == nil
 		}
 
-		// Ein Herzschlag hält die Verbindung durch Proxys hindurch offen und
-		// beendet den Strom, sobald der Browser weg ist - dann scheitert das
-		// Schreiben und die Goroutine endet, statt bis zum Zeitlimit zu leben.
-		beat := time.NewTicker(streamHeartbeat)
-		defer beat.Stop()
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-beat.C:
-					if !send("ping", "{}") {
-						cancel()
-						return
-					}
-				}
-			}
-		}()
+		var beat sync.WaitGroup
+		beat.Go(func() {
+			keepAlive(ctx, streamHeartbeat, allowed, send)
+			cancel()
+		})
 
 		_ = logging.Follow(ctx, ctrl.path, func(e logging.Entry) {
 			if !matches(e, level, query) {
@@ -125,8 +121,42 @@ func (ctrl *LogsController) Stream(c fiber.Ctx) error {
 				cancel()
 			}
 		})
+		// Erst wenn der Herzschlag still ist, darf der Schreiber zurückgehen.
+		cancel()
+		beat.Wait()
 	})
 	return nil
+}
+
+// stillAllowed prüft, ob die Anmeldung, mit der ein Strom begann, noch gilt
+// und das Log weiter lesen darf.
+func (ctrl *LogsController) stillAllowed(login services.ConsoleLogin) func() bool {
+	cred := credential{credSession, login.Credential}
+	if login.ViaAPIKey {
+		cred.kind = credAPIKey
+	}
+	return func() bool {
+		user, err := ctrl.validate(cred)
+		return err == nil && user.ID == login.UserID && user.HasPermission(domain.PermSettingsManage)
+	}
+}
+
+// keepAlive hält den Strom mit einem Herzschlag durch Proxys hindurch offen.
+// Es kehrt zurück, sobald die Anmeldung nicht mehr reicht, der Browser weg ist
+// oder der Strom anderweitig endet.
+func keepAlive(ctx context.Context, interval time.Duration, allowed func() bool, send func(event, data string) bool) {
+	beat := time.NewTicker(interval)
+	defer beat.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-beat.C:
+			if !allowed() || !send("ping", "{}") {
+				return
+			}
+		}
+	}
 }
 
 // Grenzen des Stroms: Ein Browser-Tab, den jemand offen vergisst, soll den

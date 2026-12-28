@@ -27,6 +27,7 @@ Scope `mcp` als Bearer-Token, siehe [MCP-Schnittstelle](/guides/mcp/).)
 **Browser-Sitzung:** Wie die Weboberfläche die Sitzung trägt, stellt der Betreiber
 unter *Einstellungen → Allgemein → Anmeldung im Browser* ein. Mehr dazu im
 [Sicherheitsmodell](/reference/security-model/#anmeldung-im-browser).
+Die Anmeldung nimmt nur `Content-Type: application/json` an.
 `POST /auth/login` liefert in der Standard-Variante den Sitzungswert im
 Antwortrumpf (`session_token`), den die Oberfläche als `X-LCM-Session` sendet; in
 der Cookie-Variante setzt es stattdessen das Cookie `__Host-lcm_session`. Ist für
@@ -36,7 +37,8 @@ mit dem TOTP-Code schließt den Login ab.
 **API-Key erzeugen** (unter *Einstellungen → API-Schlüssel*, benötigt
 `apikeys:manage`): Der Klartext-Key wird **nur einmal** in der Antwort
 angezeigt - sicher aufbewahren, ein verlorener Key lässt sich nicht erneut
-anzeigen, nur widerrufen und neu erzeugen.
+anzeigen, nur widerrufen und neu erzeugen. Anlegen und widerrufen geht **nur
+mit Browser-Sitzung**, nicht mit einem API-Key (`apikey.needs_session`).
 
 ```sh
 curl -s https://lcm.example.com/api/v1/servers \

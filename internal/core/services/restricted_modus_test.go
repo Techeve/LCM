@@ -25,14 +25,14 @@ func TestRumpfIstImVollModusUndImHelperDerselbe(t *testing.T) {
 	rules := []domain.FirewallRule{{Port: 80, Proto: "tcp", IPVersion: "any"}}
 	apt := defaultAptChannelPaths()
 	pins := []domain.PackagePin{{Name: "bash", NoRemove: true, Hold: true}}
-	cs, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil,
+	cs, _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil,
 		SecurityToolInput{Tool: "crowdsec", LapiMode: "local", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	cases := []struct{ name, full, body string }{
-		{"Kanal enterprise", enterpriseChannelScript("https://r.example/e", "id", "geheim"), enterpriseChannelBody(apt)},
+		{"Kanal enterprise", enterpriseChannelScript("https://r.example/e", "id"), enterpriseChannelBody(apt)},
 		{"Kanal beta", betaChannelScript("https://r.example"), betaChannelBody(apt)},
 		{"Kanal community", communityRevertScript(), communityRevertBody()},
 		{"Pins apt", pkgPinScript(false, pkgApt, pins), pinAptBody},
@@ -82,7 +82,7 @@ func TestEingeschraenkterModusRuftDenHelper(t *testing.T) {
 	rules := []domain.FirewallRule{{Port: 80, Proto: "tcp", IPVersion: "any", Comment: "web"}}
 	srv := &domain.Server{ServiceUser: "svc", RestrictedSudo: true, PackageManager: pkgApt}
 	pins := []domain.PackagePin{{Name: "linux-image-*", NoRemove: true}, {Name: "bash", Hold: true}}
-	cs, err := crowdsecInstallScript(true, pkgApt, "10.0.0.5", nil,
+	cs, _, err := crowdsecInstallScript(true, pkgApt, "10.0.0.5", nil,
 		SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}},
 		CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: "geheim"})
 	if err != nil {
@@ -142,47 +142,58 @@ func TestEingeschraenkterModusRuftDenHelper(t *testing.T) {
 	}
 }
 
-// TestZugangsdatenStehenNichtImKlartext: Geheimnisse, die als Variable oder als
-// Helper-Parameter an den Server gehen, schwärzt die Protokollierung - auch in
-// der Form '\” der sudo-Verpackung.
-func TestZugangsdatenStehenNichtImKlartext(t *testing.T) {
+// Geheimnisse einer Einrichtung stehen in keinem Kommando - weder im Klartext
+// noch kodiert -, sondern kommen über stdin.
+func TestZugangsdatenStehenInKeinemKommando(t *testing.T) {
 	const secret = "deadbeef00112233445566778899aabbccddeeff00112233"
-	srv := &domain.Server{ServiceUser: "svc", RestrictedSudo: true}
-	cs := func(restricted bool) string {
-		s, err := crowdsecInstallScript(restricted, pkgApt, "10.0.0.5", nil,
-			SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}},
-			CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: secret})
+	restricted := &domain.Server{ServiceUser: "svc", RestrictedSudo: true}
+	full := &domain.Server{ServiceUser: "svc"}
+	crowdsec := func(mode string, srv *domain.Server, cfg CrowdSecConfig) (string, string) {
+		script, sec, err := crowdsecInstallScript(srv.RestrictedSudo, pkgApt, "10.0.0.5", nil,
+			SecurityToolInput{Tool: "crowdsec", LapiMode: mode, Collections: []string{"crowdsecurity/sshd"}}, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s
+		return script, sec
 	}
-	console := func(restricted bool) string {
-		s, err := crowdsecInstallScript(restricted, pkgApt, "10.0.0.5", nil,
-			SecurityToolInput{Tool: "crowdsec", LapiMode: "console", Collections: []string{"crowdsecurity/sshd"}},
-			CrowdSecConfig{ConsoleKey: secret})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	scripts := map[string]string{
-		"Kanal Voll":           enterpriseChannelScript("https://r.example/e", "id", secret),
-		"Kanal Helper":         hostScript(srv, "", "host-apt-channel", "enterprise", "https://r.example/e", "id", helperB64(secret)),
-		"CrowdSec Voll":        cs(false),
-		"CrowdSec Helper":      cs(true),
-		"CrowdSec Konsole V":   console(false),
-		"CrowdSec Konsole Hlp": console(true),
-	}
-	for name, script := range scripts {
-		for _, wrapped := range []string{script, privRun(srv, script), "sudo sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"} {
-			red := redactSecrets(wrapped)
+	lapi := CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: secret}
+	console := CrowdSecConfig{ConsoleKey: secret}
+	for _, srv := range []*domain.Server{full, restricted} {
+		lapiScript, lapiSecret := crowdsec("remote", srv, lapi)
+		consoleScript, consoleSecret := crowdsec("console", srv, console)
+		for name, c := range map[string]struct{ script, secret string }{
+			"LAPI":    {lapiScript, lapiSecret},
+			"Console": {consoleScript, consoleSecret},
+			"Kanal":   {enterpriseChannelStep(srv, "https://r.example/e", "id"), secret},
+		} {
+			cmd, stdin := rootSecretCmd(srv, c.script, c.secret)
 			for _, leak := range []string{secret, helperB64(secret)} {
-				if strings.Contains(red, leak) {
-					t.Errorf("%s: %q bleibt im Protokoll stehen:\n%s", name, leak, red)
+				if strings.Contains(cmd, leak) {
+					t.Errorf("%s (eingeschränkt %v): %q steht im Kommando:\n%s", name, srv.RestrictedSudo, leak, cmd)
 				}
 			}
+			if stdin != secret+"\n" {
+				t.Errorf("%s (eingeschränkt %v): stdin %q", name, srv.RestrictedSudo, stdin)
+			}
 		}
+	}
+}
+
+// Der Rahmen um ein Skript mit Geheimnis liest die erste Zeile von stdin,
+// bevor das Skript läuft, und gibt sie unverändert weiter.
+func TestRootSecretCmdLiestDasGeheimnisVonStdin(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("kein sh")
+	}
+	const secret = `ge heim \n "x" $HOME *`
+	root := &domain.Server{ServiceUser: "root"}
+	cmd, stdin := rootSecretCmd(root, `printf '<%s>' "$LCM_LINE"`, secret)
+	run := exec.Command(sh, "-c", cmd)
+	run.Stdin = strings.NewReader(stdin)
+	out, err := run.CombinedOutput()
+	if err != nil || string(out) != "<"+secret+">" {
+		t.Errorf("ausgabe %q, %v", out, err)
 	}
 }
 
@@ -219,10 +230,7 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"host-apt-channel", "beta"},
 		{"host-apt-channel", "beta", "ftp://x.example"},
 		{"host-apt-channel", "beta", "https://a.example/x;rm"},
-		{"host-apt-channel", "enterprise", "http://r.example/e", "id", b64("geheim")},
-		{"host-apt-channel", "enterprise", "https://r.example/e", "id;rm", b64("geheim")},
-		{"host-apt-channel", "enterprise", "https://r.example/e", "id", "!!!kein-base64"},
-		{"host-apt-channel", "enterprise", "https://r.example/e", "id", b64("ge heim;rm")},
+		{"host-apt-channel", "enterprise", "https://r.example/e", "id", b64("geheim")},
 		{"package-pins", "apt", "a;b", "-"},
 		{"package-pins", "apt", "-", "x y"},
 		{"package-pins", "apt", "$(id)", "-"},
@@ -250,10 +258,6 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"crowdsec-collections", "--help"},
 		{"crowdsec-collections", "a;b"},
 		{"crowdsec-configure", "bogus", "-", "-", "-", "-", "1.2.3.4"},
-		{"crowdsec-configure", "remote", "ftp://x", "l", b64("pw"), "-", "1.2.3.4"},
-		{"crowdsec-configure", "remote", "http://x", "l;id", b64("pw"), "-", "1.2.3.4"},
-		{"crowdsec-configure", "remote", "http://x", "l", b64("a\nb"), "-", "1.2.3.4"},
-		{"crowdsec-configure", "console", "-", "-", "-", "key;id", "1.2.3.4"},
 		{"crowdsec-configure", "keep", "-", "-", "-", "-", "evil;ip"},
 		{"crowdsec-configure", "keep", "-", "-", "-", "-"},
 		{"security-service", "evil", "start"},
@@ -265,13 +269,11 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"security-bans", "evil"},
 		// Zeilenumbrüche: grep prüft zeilenweise, eine passende Zeile darf nicht reichen.
 		{"host-apt-channel", "beta", "https://a.example/x\nevil"},
-		{"host-apt-channel", "enterprise", "https://r.example/e", "id", b64("geheim\n[x]")},
 		{"package-pins", "apt", "nginx\nDPkg::Pre-Invoke {\"x\"};", "-"},
 		{"firewall-port", "allow", "nftables", "22\n23"},
 		{"firewall-apply", "firewalld", "--add-port=22/tcp\n--direct"},
 		{"fail2ban-config", "1.2.3.4\n[sshd]\nactionban = x"},
 		{"crowdsec-collections", "a\n--help"},
-		{"crowdsec-configure", "console", "-", "-", "-", "key\nx", "1.2.3.4"},
 		{"security-unban", "fail2ban", "1.2.3.4\nx"},
 		{"timezone", "Europe/Berlin\nx"},
 		// repos-https nimmt nur http-URLs ohne Sonderzeichen an.
@@ -300,9 +302,32 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"profile-sftp", "web\nMatch all\nPermitRootLogin yes"},
 		{"profile-sftp", ""},
 	}
+	// Fälle mit Geheimnis auf stdin.
+	mitStdin := []struct {
+		stdin string
+		args  []string
+	}{
+		{"geheim\n", []string{"host-apt-channel", "enterprise", "http://r.example/e", "id"}},
+		{"geheim\n", []string{"host-apt-channel", "enterprise", "https://r.example/e", "id;rm"}},
+		{"ge heim;rm\n", []string{"host-apt-channel", "enterprise", "https://r.example/e", "id"}},
+		{"", []string{"host-apt-channel", "enterprise", "https://r.example/e", "id"}},
+		{"pw\n", []string{"crowdsec-configure", "remote", "ftp://x", "l", "-", "-", "1.2.3.4"}},
+		{"pw\n", []string{"crowdsec-configure", "remote", "http://x", "l;id", "-", "-", "1.2.3.4"}},
+		{strings.Repeat("x", 300) + "\n", []string{"crowdsec-configure", "remote", "http://x", "l", "-", "-", "1.2.3.4"}},
+		{"", []string{"crowdsec-configure", "remote", "http://x", "l", "-", "-", "1.2.3.4"}},
+		{"key;id\n", []string{"crowdsec-configure", "console", "-", "-", "-", "-", "1.2.3.4"}},
+	}
 	for _, args := range cases {
-		cmd := exec.Command(sh, append([]string{helper}, args...)...)
+		mitStdin = append(mitStdin, struct {
+			stdin string
+			args  []string
+		}{"", args})
+	}
+	for _, c := range mitStdin {
+		cmd := exec.Command(sh, append([]string{helper}, c.args...)...)
+		cmd.Stdin = strings.NewReader(c.stdin)
 		out, err := cmd.CombinedOutput()
+		args := c.args
 		if err == nil {
 			t.Errorf("%v wurde angenommen:\n%s", args, out)
 			continue
@@ -550,7 +575,7 @@ func TestPaketkanalImEingeschraenktenModus(t *testing.T) {
 			t.Fatal(err)
 		}
 		var scripts []string
-		svc.WithLcmHostRunner(func(name, script, actor string, after func(ok bool)) (*domain.Job, error) {
+		svc.WithLcmHostRunner(func(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error) {
 			scripts = append(scripts, script)
 			return &domain.Job{}, nil
 		})
@@ -563,7 +588,7 @@ func TestPaketkanalImEingeschraenktenModus(t *testing.T) {
 			t.Fatalf("erwartet 3 Skripte, bekommen %d", len(scripts))
 		}
 		for i, s := range scripts {
-			isHelper := strings.HasPrefix(s, "lcm-helper host-apt-channel ")
+			isHelper := strings.Contains(s, "lcm-helper host-apt-channel ")
 			if isHelper != restricted {
 				t.Errorf("restricted=%v Skript %d: Helper-Aufruf=%v:\n%s", restricted, i, isHelper, s)
 			}
@@ -575,8 +600,8 @@ func TestPaketkanalImEingeschraenktenModus(t *testing.T) {
 			if strings.Contains(scripts[2], "deadbeef00112233") {
 				t.Errorf("enterprise: der Zugangsschlüssel steht im Klartext:\n%s", scripts[2])
 			}
-			if !strings.Contains(scripts[2], helperB64("deadbeef00112233")) {
-				t.Errorf("enterprise: der Zugangsschlüssel geht nicht base64-kodiert an den Helper:\n%s", scripts[2])
+			if strings.Contains(scripts[2], helperB64("deadbeef00112233")) || !strings.Contains(scripts[2], `"$LCM_LINE" | lcm-helper host-apt-channel 'enterprise'`) {
+				t.Errorf("enterprise: der Zugangsschlüssel geht nicht über stdin an den Helper:\n%s", scripts[2])
 			}
 		}
 	}
@@ -586,7 +611,7 @@ func TestPaketkanalImEingeschraenktenModus(t *testing.T) {
 // der Helper nicht als ungültig abweisen. Der Login danach scheitert absichtlich,
 // damit der Fall keinen Rumpf erreicht.
 func TestHelperKenntIPv6AdressenInURLs(t *testing.T) {
-	out, err := exec.Command("sh", helperTestScript(t), "crowdsec-configure", "remote", "http://[::1]:8080", "l;id", helperB64("pw"), "-", "1.2.3.4").CombinedOutput()
+	out, err := exec.Command("sh", helperTestScript(t), "crowdsec-configure", "remote", "http://[::1]:8080", "l;id", "-", "-", "1.2.3.4").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "lapi-login") {
 		t.Errorf("erwartet Ablehnung des Logins, nicht der URL: %s", out)
 	}

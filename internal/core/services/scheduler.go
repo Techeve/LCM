@@ -17,7 +17,7 @@ import (
 	"LCM/internal/storage/repositories"
 )
 
-// cleanupCron ist der feste Zeitplan der Log-Bereinigung (täglich 03:30).
+// cleanupCron ist der feste Zeitplan der Bereinigung (täglich 03:30).
 // Die Aufbewahrungsdauer selbst ist über die globalen Einstellungen
 // konfigurierbar (LogRetentionDays / BackupRetention).
 const cleanupCron = "30 3 * * *"
@@ -227,7 +227,7 @@ func (s *Scheduler) Reload() error {
 		if !sched.Enabled {
 			continue
 		}
-		entryID, err := s.cron.AddFunc(sched.CronExpr, func() {
+		entryID, err := s.add(sched.CronExpr, func() {
 			slog.Debug("schedule fired", "schedule", sched.Name, "cron", sched.CronExpr,
 				"rules", len(sched.Rules))
 			s.executor.RunSchedule(&sched, "scheduler")
@@ -261,9 +261,9 @@ func (s *Scheduler) Reload() error {
 		// Watchdog: holt überfällige Backups nach (siehe maybeCatchUpBackup).
 		s.addSystem("backup-watchdog", backupWatchdogCron, s.maybeCatchUpBackup)
 	}
-	if settings.LogRetentionDays > 0 {
-		s.addSystem(KindCleanup, cleanupCron, func() { s.executor.RunCleanup("scheduler") })
-	}
+	// Immer: Die Bereinigung trägt auch Sicherungen und Verläufe; die Log-Frist
+	// 0 nimmt darin nur die Logs aus.
+	s.addSystem(KindCleanup, cleanupCron, func() { s.executor.RunCleanup("scheduler") })
 	// CVE-Scan (Trivy) - täglicher Abgleich des Paketbestands.
 	if settings.CVEScanEnabled && settings.CVEScanCron != "" {
 		s.addSystem(KindCVE, settings.CVEScanCron, func() { s.executor.RunCVEScan("scheduler") })
@@ -304,7 +304,7 @@ func (s *Scheduler) addAgentUpdateWindows() error {
 	}
 	for i := range policies {
 		groupID, expr := policies[i].GroupID, policies[i].CronExpr
-		_, err := s.cron.AddFunc(expr, func() {
+		_, err := s.add(expr, func() {
 			safego.Go("agent-update-window", func() { s.runAgentUpdate(groupID) })
 		})
 		if err != nil {
@@ -315,10 +315,20 @@ func (s *Scheduler) addAgentUpdateWindows() error {
 	return nil
 }
 
+// add registriert run unter einem gespeicherten Ausdruck (siehe
+// parseStoredSchedule).
+func (s *Scheduler) add(expr string, run func()) (cron.EntryID, error) {
+	sched, err := parseStoredSchedule(expr)
+	if err != nil {
+		return 0, err
+	}
+	return s.cron.Add(sched, run), nil
+}
+
 // addSystem registriert einen System-Schedule unter seiner Art. Erwartet den
 // gehaltenen Mutex (läuft aus Reload).
 func (s *Scheduler) addSystem(kind, spec string, run func()) {
-	id, err := s.cron.AddFunc(spec, run)
+	id, err := s.add(spec, run)
 	if err != nil {
 		slog.Error("system schedule could not be registered", "kind", kind, "expr", spec, "error", err)
 		return
@@ -414,7 +424,8 @@ type ScheduleOverview struct {
 	GroupID    uint          `json:"group_id,omitempty"` // nur bei Gruppen-Schedules
 	NextRun    string        `json:"next_run"`           // RFC3339, leer wenn inaktiv
 	Enabled    bool          `json:"enabled"`
-	Rules      []domain.Rule `json:"rules,omitempty"` // die Rules des Schedules
+	Invalid    bool          `json:"invalid,omitempty"` // der Ausdruck ist unlesbar, der Zeitplan läuft nie
+	Rules      []domain.Rule `json:"rules,omitempty"`   // die Rules des Schedules
 }
 
 // Overview liefert alle Zeitpläne (Gruppen-Schedules + System-Schedules)
@@ -472,12 +483,10 @@ func (s *Scheduler) Overview() ([]ScheduleOverview, error) {
 			NextRun:  nextFor(KindBackup, spec), Enabled: true,
 		})
 	}
-	if settings.LogRetentionDays > 0 {
-		out = append(out, ScheduleOverview{
-			Kind: KindCleanup, Name: "Log-Bereinigung", Type: domain.RuleTypeCleanup,
-			CronExpr: cleanupCron, NextRun: nextFor(KindCleanup, cleanupCron), Enabled: true,
-		})
-	}
+	out = append(out, ScheduleOverview{
+		Kind: KindCleanup, Name: "Log-Bereinigung", Type: domain.RuleTypeCleanup,
+		CronExpr: cleanupCron, NextRun: nextFor(KindCleanup, cleanupCron), Enabled: true,
+	})
 	if settings.CVEScanCron != "" {
 		out = append(out, ScheduleOverview{
 			Kind: KindCVE, Name: "CVE-Scan (Trivy)", Type: domain.RuleTypeCVEScan,
@@ -505,12 +514,22 @@ func (s *Scheduler) Overview() ([]ScheduleOverview, error) {
 			Enabled: true,
 		})
 	}
+	markInvalid(out)
 	return out, nil
+}
+
+// markInvalid kennzeichnet Einträge, deren Ausdruck sich nicht lesen lässt -
+// sonst stünden sie als eingeschaltet da und liefen nie.
+func markInvalid(overview []ScheduleOverview) {
+	for i := range overview {
+		_, err := parseStoredSchedule(overview[i].CronExpr)
+		overview[i].Invalid = err != nil
+	}
 }
 
 // nextForSpec liefert den nächsten Lauf eines Cron-Ausdrucks als RFC3339.
 func (s *Scheduler) nextForSpec(spec string) string {
-	sched, err := cron.Parse(spec)
+	sched, err := parseStoredSchedule(spec)
 	if err != nil {
 		return ""
 	}

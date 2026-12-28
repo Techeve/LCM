@@ -47,6 +47,15 @@ func BlindIndex(value string) string {
 	return blindCipher.BlindIndex(value)
 }
 
+// EmailIndex ist der Blindindex einer E-Mail-Adresse. Ohne Adresse bleibt er
+// leer, sonst träfen sich alle Konten ohne Adresse am Unique-Index.
+func EmailIndex(email string) string {
+	if strings.TrimSpace(email) == "" {
+		return ""
+	}
+	return BlindIndex(email)
+}
+
 // decryptField entschlüsselt einen at-rest-verschlüsselten Wert (z.B. den
 // Servernamen), der über eine JOIN-Aggregat-Query am GORM-Serializer vorbei
 // geladen wurde. Tolerant: Legacy-Klartext / fehlender Cipher werden

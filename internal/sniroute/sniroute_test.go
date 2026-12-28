@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,5 +356,42 @@ func TestNameUndHostVergleichenOhneGrossschreibungPortUndPunkt(t *testing.T) {
 	}
 	if got := sniroute.Name("Agent.Example.ORG."); got != "agent.example.org" {
 		t.Errorf("Name = %q", got)
+	}
+}
+
+// Eine einzelne Quelle belegt nur einen Teil der Plätze; ausgenommene Quellen
+// (der eigene Reverse-Proxy) zählen nicht.
+func TestHandshakeGrenzeJeQuelle(t *testing.T) {
+	cases := []struct {
+		name      string
+		unlimited func(netip.Addr) bool
+		dropped   bool
+	}{
+		{"gewöhnliche Quelle", nil, true},
+		{"ausgenommene Quelle", func(a netip.Addr) bool { return a.IsLoopback() }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, addr := startRouter(t, sniroute.Config{
+				Fallback: "ui", HandshakeTimeout: 2 * time.Second,
+				MaxPendingPerSource: 1, Unlimited: tc.unlimited,
+			}, "ui")
+			first, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = first.Close() }()
+			second, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = second.Close() }()
+
+			_ = second.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			_, err = second.Read(make([]byte, 1))
+			if got := !isTimeout(err); got != tc.dropped {
+				t.Errorf("zweite Verbindung: Read liefert %v, abgewiesen erwartet: %v", err, tc.dropped)
+			}
+		})
 	}
 }

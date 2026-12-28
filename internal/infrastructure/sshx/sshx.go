@@ -34,29 +34,85 @@ import (
 // onWrite ist das Lebenszeichen des laufenden Kommandos: Der Puffer füllt
 // sich, WÄHREND das Kommando läuft - jeder eintreffende Block belegt, dass
 // die Gegenseite noch arbeitet. Darauf stützt sich der Job-Watchdog, statt
-// eine feste Maximaldauer zu unterstellen. Das Feld wird vor dem Start
-// gesetzt und danach nur noch gelesen.
+// eine feste Maximaldauer zu unterstellen.
+//
+// Wie viel kommt, bestimmt der verwaltete Server. Behalten werden deshalb nur
+// Anfang und Ende (wie beim Agent), und onOverflow bricht ein Kommando ab,
+// dessen Ausgabe kein Ende nimmt. Beide Felder werden vor dem Start gesetzt
+// und danach nur noch gelesen.
 type syncBuffer struct {
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	onWrite func()
+	mu         sync.Mutex
+	head       bytes.Buffer
+	tail       []byte
+	total      int
+	onWrite    func()
+	onOverflow func()
 }
+
+const (
+	// maxOutputBytes ist, was von der Ausgabe eines Kommandos im Speicher
+	// bleibt, je zur Hälfte Anfang und Ende. Paketlisten großer Server
+	// bleiben weit darunter; der Agent ist auf 4 MiB begrenzt.
+	maxOutputBytes = 16 << 20
+	// maxTotalOutputBytes: Wer mehr schreibt, wird abgebrochen - sonst hielte
+	// endlose Ausgabe das Kommando und seine Verbindung für immer am Leben.
+	maxTotalOutputBytes = 256 << 20
+)
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
-	n, err := b.buf.Write(p)
+	overflowed := b.total <= maxTotalOutputBytes && b.total+len(p) > maxTotalOutputBytes
+	b.total += len(p)
+	b.keep(p)
 	b.mu.Unlock()
 	if b.onWrite != nil {
 		b.onWrite()
 	}
-	return n, err
+	if overflowed && b.onOverflow != nil {
+		b.onOverflow()
+	}
+	return len(p), nil
+}
+
+// keep hängt p an den Anfang an, bis er voll ist, den Rest an das Ende. Das
+// Ende wird erst beim Doppelten zurückgeschnitten, damit nicht jeder Block
+// Megabytes verschiebt.
+func (b *syncBuffer) keep(p []byte) {
+	n := min(maxOutputBytes/2-b.head.Len(), len(p))
+	b.head.Write(p[:n])
+	b.tail = append(b.tail, p[n:]...)
+	if len(b.tail) > maxOutputBytes {
+		b.tail = append(b.tail[:0], b.tail[len(b.tail)-maxOutputBytes/2:]...)
+	}
+}
+
+func (b *syncBuffer) overflowed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.total > maxTotalOutputBytes
 }
 
 func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.String()
+	head, tail := b.head.Bytes(), b.tail
+	if b.total <= maxOutputBytes {
+		return string(head) + string(tail)
+	}
+	// Auf ganze Zeilen kürzen: Auswertungen lesen die Ausgabe zeilenweise.
+	if i := bytes.LastIndexByte(head, '\n'); i >= 0 {
+		head = head[:i+1]
+	}
+	tail = tail[len(tail)-maxOutputBytes/2:]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:]
+	}
+	omitted := b.total - len(head) - len(tail)
+	return fmt.Sprintf("%s\n[LCM: %d Bytes der Ausgabe ausgelassen]\n%s", bytes.TrimSuffix(head, []byte("\n")), omitted, tail)
 }
+
+// ErrOutputTooLarge: Das Kommando hat mehr ausgegeben, als LCM entgegennimmt.
+var ErrOutputTooLarge = fmt.Errorf("ssh-kommando abgebrochen: mehr als %d MiB Ausgabe", maxTotalOutputBytes>>20)
 
 // ErrHostKeyMismatch signalisiert einen abweichenden Host-Key -
 // möglicher Man-in-the-Middle-Angriff, Verbindung wird verweigert.
@@ -338,7 +394,7 @@ func (c *clientConn) RunStdin(cmd, stdin string) (string, int, error) {
 	c.activity()
 	defer c.activity()
 
-	buf := syncBuffer{onWrite: c.activity}
+	buf := syncBuffer{onWrite: c.activity, onOverflow: func() { _ = session.Close() }}
 	session.Stdout = &buf
 	session.Stderr = &buf
 	if stdin != "" {
@@ -349,6 +405,9 @@ func (c *clientConn) RunStdin(cmd, stdin string) (string, int, error) {
 
 	err = session.Run(cmd)
 	output := buf.String()
+	if buf.overflowed() {
+		return output, -1, ErrOutputTooLarge
+	}
 	if err == nil {
 		return output, 0, nil
 	}

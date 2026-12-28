@@ -41,3 +41,22 @@ func TestHostExistsPortScoped(t *testing.T) {
 		t.Error("excludeID muss den eigenen Server ausschließen")
 	}
 }
+
+// TestHostExistsEigenerRechner: localhost, 127.0.0.1 und ::1 sind dieselbe
+// Adresse - sonst entstünde daneben ein zweiter LCM-Host.
+func TestHostExistsEigenerRechner(t *testing.T) {
+	env := newTestEnv(t)
+	repo := repositories.NewServerRepository(env.DB())
+	s := &domain.Server{Name: "lcm", Host: "localhost", SSHPort: 22, PrivateKeyEnc: "x", HostKeyFingerprint: "fp"}
+	if err := repo.Create(s); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"127.0.0.1", "::1", "LOCALHOST"} {
+		if taken, _ := repo.HostExists(host, 22, 0); !taken {
+			t.Errorf("%s:22 muss als belegt gelten", host)
+		}
+		if taken, _ := repo.HostExists(host, 2222, 0); taken {
+			t.Errorf("%s:2222 ist ein anderer Port", host)
+		}
+	}
+}

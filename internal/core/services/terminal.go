@@ -56,11 +56,38 @@ var ErrTerminalAgentDisabled = errors.New("die konsole ist auf diesem server abg
 // herunterdrehen können.
 var TerminalIdleTimeout = 15 * time.Minute
 
-// OpenTerminal öffnet eine interaktive Sitzung auf einem Server.
-//
-// Der Aufrufer MUSS die Sitzung schließen - daran hängen der Mitschnitt, die
-// SSH-Verbindung, der Konsolen-Platz und der Eintrag in OpenConsoles.
-func (s *ServerService) OpenTerminal(scope repositories.AccessScope, id uint, actor, term string, cols, rows int) (sshx.Terminal, error) {
+// TerminalRecheckInterval ist der Takt, in dem eine offene Konsole prüft, ob
+// ihr Inhaber sie noch haben darf - für jeden Weg, den kein Ereignis meldet
+// (Kommandozeile, Ablauf, globaler Schalter). Variable für Tests.
+var TerminalRecheckInterval = 10 * time.Second
+
+// TerminalRecheckGrace ist, wie lange eine Konsole offen bleibt, wenn die
+// Nachprüfung selbst scheitert (Datenbank kurz nicht erreichbar): Sofort zu
+// trennen risse bei jedem Schluckauf die Arbeit ab, ohne Grenze bliebe die
+// Konsole bei dauerhaftem Fehler ungeprüft offen. Variable für Tests.
+var TerminalRecheckGrace = time.Minute
+
+// ConsoleTerminal ist eine offene Web-Konsole.
+type ConsoleTerminal interface {
+	sshx.Terminal
+	// Recheck meldet, dass sich etwas geändert hat und sofort neu zu prüfen
+	// ist, ob die Konsole offen bleiben darf.
+	Recheck() <-chan struct{}
+}
+
+// CheckConsole meldet, ob auf diesem Server für diesen Sichtbereich eine
+// Konsole offen sein darf (nil: ja).
+func (s *ServerService) CheckConsole(scope repositories.AccessScope, id uint) error {
+	_, err := s.consoleServer(scope, id)
+	return err
+}
+
+// RecheckConsoles lässt jede offene Konsole sofort prüfen, ob sie noch offen
+// sein darf - nach jeder Änderung, die einen Entzug bedeuten kann.
+func (s *ServerService) RecheckConsoles() { s.consoles.recheckAll() }
+
+// consoleServer liefert den Server, wenn auf ihm eine Konsole erlaubt ist.
+func (s *ServerService) consoleServer(scope repositories.AccessScope, id uint) (*domain.Server, error) {
 	// Ohne verdrahtete Einstellungen bleibt die Konsole zu - siehe
 	// WithSettings. Lieber eine Funktion, die nicht geht, als eine, die
 	// entgegen dem Willen des Betreibers doch geht.
@@ -79,6 +106,18 @@ func (s *ServerService) OpenTerminal(scope repositories.AccessScope, id uint, ac
 		return nil, err
 	}
 	if err := terminalPossible(server); err != nil {
+		return nil, err
+	}
+	return server, nil
+}
+
+// OpenTerminal öffnet eine interaktive Sitzung auf einem Server.
+//
+// Der Aufrufer MUSS die Sitzung schließen - daran hängen der Mitschnitt, die
+// SSH-Verbindung, der Konsolen-Platz und der Eintrag in OpenConsoles.
+func (s *ServerService) OpenTerminal(scope repositories.AccessScope, id uint, actor, term string, cols, rows int) (ConsoleTerminal, error) {
+	server, err := s.consoleServer(scope, id)
+	if err != nil {
 		return nil, err
 	}
 
@@ -106,8 +145,9 @@ func (s *ServerService) OpenTerminal(scope repositories.AccessScope, id uint, ac
 
 	s.audit.Log(actor, "server.terminal.open", "server", id, server.Name)
 	slog.Info("terminal opened", "server", server.Name, "actor", actor)
+	recheck, unregister := s.registerConsole(id, actor)
 	return &serverTerminal{Terminal: t, conn: conn, server: server.Name, actor: actor, audit: s.audit, id: id,
-		unregister: s.registerConsole(id, actor)}, nil
+		recheck: recheck, unregister: unregister}, nil
 }
 
 // registerConsole trägt eine offene Konsole ein und meldet es als server.status:
@@ -115,10 +155,10 @@ func (s *ServerService) OpenTerminal(scope repositories.AccessScope, id uint, ac
 // erst beim nächsten Nachfragen). Die Meldung heißt hier „an diesem Server hat
 // sich etwas geändert, neu laden" - die Ampel selbst bleibt unberührt. Die
 // zurückgegebene Funktion trägt wieder aus und meldet ebenso.
-func (s *ServerService) registerConsole(id uint, actor string) func() {
-	remove := s.consoles.add(id, actor)
+func (s *ServerService) registerConsole(id uint, actor string) (<-chan struct{}, func()) {
+	recheck, remove := s.consoles.add(id, actor)
 	s.bus.Publish(events.ServerStatus(&id))
-	return func() {
+	return recheck, func() {
 		remove()
 		s.bus.Publish(events.ServerStatus(&id))
 	}
@@ -230,10 +270,13 @@ type serverTerminal struct {
 	actor      string
 	audit      *AuditService
 	id         uint
+	recheck    <-chan struct{}
 	unregister func()
 	closeOnce  sync.Once
 	closeErr   error
 }
+
+func (t *serverTerminal) Recheck() <-chan struct{} { return t.recheck }
 
 func (t *serverTerminal) Close() error {
 	t.closeOnce.Do(func() {
@@ -260,14 +303,24 @@ func (t *serverTerminal) Close() error {
 // öffnet eine Root-Shell.
 //
 // Eine Fahrkarte ist deshalb das Gegenteil davon: Sie gilt dreißig Sekunden,
-// genau einmal, für genau einen Server und genau den Benutzer, der sie geholt
-// hat. Steht sie später in einem Protokoll, ist sie längst wertlos.
+// genau einmal, für genau einen Server und genau die Anmeldung, mit der sie
+// geholt wurde. Steht sie später in einem Protokoll, ist sie längst wertlos.
 type TerminalTickets struct {
 	store *ticketStore[terminalTicket]
 }
 
+// ConsoleLogin ist die Anmeldung, mit der eine Konsole geholt wurde. Sie wird
+// beim Einlösen und danach, solange die Konsole offen ist, erneut geprüft.
+type ConsoleLogin struct {
+	UserID uint
+	// Credential ist die öffentliche ID der Browser-Sitzung oder, mit ViaAPIKey,
+	// der API-Schlüssel. Er bleibt nur im Speicher und wird nie protokolliert.
+	Credential string
+	ViaAPIKey  bool
+}
+
 type terminalTicket struct {
-	actor    string
+	login    ConsoleLogin
 	serverID uint
 	// clientIP ist die Adresse, die die Fahrkarte geholt hat. Nur sie darf
 	// sie einlösen - eine mitgelesene Fahrkarte nützt von woanders nichts.
@@ -278,18 +331,18 @@ func NewTerminalTickets() *TerminalTickets {
 	return &TerminalTickets{store: newTicketStore[terminalTicket]()}
 }
 
-// Issue stellt eine Fahrkarte für einen Benutzer und einen Server aus,
+// Issue stellt eine Fahrkarte für eine Anmeldung und einen Server aus,
 // gebunden an die Client-Adresse, die sie geholt hat.
-func (t *TerminalTickets) Issue(actor string, serverID uint, clientIP string) (string, error) {
-	return t.store.issue(terminalTicket{actor: actor, serverID: serverID, clientIP: clientIP})
+func (t *TerminalTickets) Issue(login ConsoleLogin, serverID uint, clientIP string) (string, error) {
+	return t.store.issue(terminalTicket{login: login, serverID: serverID, clientIP: clientIP})
 }
 
 // Redeem löst eine Fahrkarte ein. Sie gilt genau einmal, nur für den
 // Server, für den sie ausgestellt wurde, und nur von der Adresse, die sie
-// geholt hat.
-func (t *TerminalTickets) Redeem(token string, serverID uint, clientIP string) (string, bool) {
+// geholt hat. Ob die Anmeldung noch gilt, prüft der Aufrufer.
+func (t *TerminalTickets) Redeem(token string, serverID uint, clientIP string) (ConsoleLogin, bool) {
 	ticket, ok := t.store.redeem(token, func(tk terminalTicket) bool {
 		return tk.serverID == serverID && tk.clientIP == clientIP
 	})
-	return ticket.actor, ok
+	return ticket.login, ok
 }

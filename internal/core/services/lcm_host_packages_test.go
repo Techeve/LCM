@@ -65,7 +65,7 @@ func TestLcmHostPackageScriptIstGueltigesSh(t *testing.T) {
 // ruleScript.
 func TestRuleScriptKoppeltAufDemLcmHostAb(t *testing.T) {
 	rule := &domain.Rule{Type: domain.RuleTypeSecurity}
-	script, ok := ruleScript(nil, nil, lcmHost(false), rule)
+	script, ok := ruleScript(nil, nil, lcmHost(false), rule, nil)
 	if !ok || !strings.Contains(script, "systemd-run") {
 		t.Errorf("Security-Regel auf dem LCM-Host nicht abgekoppelt:\n%s", script)
 	}

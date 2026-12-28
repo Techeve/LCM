@@ -317,6 +317,13 @@ func (s *Server) stopLocked() <-chan struct{} {
 	return stopped
 }
 
+const (
+	// maxBodyBytes: Ein Werkzeugaufruf ist wenige Kilobyte groß.
+	maxBodyBytes = 1 << 20
+	// maxConnections begrenzt gleichzeitige Verbindungen.
+	maxConnections = 256
+)
+
 // buildApp baut die schlanke Fiber-App: NUR der /mcp-JSON-RPC-Endpunkt, keine
 // UI, keine REST-API.
 func (s *Server) buildApp() *fiber.App {
@@ -324,6 +331,11 @@ func (s *Server) buildApp() *fiber.App {
 		AppName:     "LCM-MCP",
 		ReadTimeout: 30 * time.Second,
 		IdleTimeout: 120 * time.Second,
+		// Der Rumpf wird vor der Anmeldung gelesen: klein halten (das gilt
+		// auch entpackt), und nicht mehr Verbindungen, als ein paar Clients
+		// brauchen.
+		BodyLimit:   maxBodyBytes,
+		Concurrency: maxConnections,
 		// Der Status des Fehlers (403 des Netzbereich-Filters), sonst 500.
 		ErrorHandler: func(c fiber.Ctx, err error) error { return c.SendStatus(apierr.StatusOf(err)) },
 	})

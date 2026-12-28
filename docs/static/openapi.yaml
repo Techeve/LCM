@@ -359,6 +359,8 @@ paths:
       description: 'Der Klartext-Key ist NUR in dieser Response enthalten.
 
 
+        Nur mit Browser-Sitzung: Mit API-Key antwortet der Aufruf mit 400 `apikey.needs_session`.
+
         Benötigte Berechtigung: `apikeys:manage`.'
       requestBody:
         required: true
@@ -375,7 +377,6 @@ paths:
                   type: integer
       security:
       - sessionAuth: []
-      - apiKeyAuth: []
       responses:
         '200':
           description: Erfolgreich.
@@ -397,12 +398,13 @@ paths:
           type: string
       security:
       - sessionAuth: []
-      - apiKeyAuth: []
       description: >-
         Zweistufig: der erste Aufruf WIDERRUFT den Key (sofort ungültig, der
         Eintrag bleibt mit revoked=true als Historie sichtbar); ein zweiter
         Aufruf auf dem bereits widerrufenen Key entfernt ihn endgültig.
 
+
+        Nur mit Browser-Sitzung: Mit API-Key antwortet der Aufruf mit 400 `apikey.needs_session`.
 
         Benötigte Berechtigung: `apikeys:manage`.
       responses:
@@ -657,6 +659,16 @@ paths:
       - Auth
       summary: Setup T O T P
       operationId: authCtrl_SetupTOTP
+      description: Verlangt das aktuelle Passwort des angemeldeten Benutzers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                current_password:
+                  type: string
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -704,6 +716,8 @@ paths:
           description: Nicht angemeldet.
         '403':
           description: Keine Berechtigung.
+        '503':
+          description: Zu viele gleichzeitige Passwortprüfungen (`auth.password_busy`); zählt nicht als Fehlversuch.
   /api/v1/auth/login/2fa:
     post:
       tags:
@@ -4033,6 +4047,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Pflicht: der geprüfte Host-Key-Fingerprint aus der Probe. Fehlt er, antwortet LCM mit 400 (server.fingerprint_required) und nennt den vorgefundenen in params.fingerprint; es wird nicht angemeldet."
                 restricted_access:
                   type: boolean
       security:
@@ -4122,9 +4137,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
-                  description: >-
-                    Der in der Oberflaeche bestaetigte
-                    Zertifikats-Fingerprint (SHA-256).
+                  description: "Pflicht: der geprüfte Zertifikats-Fingerprint (SHA-256) aus der Probe. Fehlt er, antwortet LCM mit 400 (server.fingerprint_required)."
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -4171,6 +4184,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Pflicht: der geprüfte Host-Key-Fingerprint aus der Probe. Fehlt er, antwortet LCM mit 400 (server.fingerprint_required) und nennt den vorgefundenen in params.fingerprint; es wird nicht angemeldet."
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -5271,7 +5285,9 @@ paths:
       description: 'Startet den Portscan als Job: TCP-Verbindungsaufbau auf eine
         feste Liste gaengiger Ports (plus SSH- und DSM-Port des Servers), an
         den Adressen des gespeicherten Servers - nie an einer Adresse aus der
-        Anfrage, ein Rumpf wird nicht gelesen. Hoechstens vier Verbindungen
+        Anfrage, ein Rumpf wird nicht gelesen. Eine vom Server gemeldete IPv6
+        zaehlt nicht, wenn sie einem anderen Server oder LCM gehoert, private
+        nur bei einem Host im privaten Netz. Hoechstens vier Verbindungen
         zugleich, zwei Sekunden je Port. In der oeffentlichen Demo gesperrt,
         Demo-Server werden nicht kontaktiert.
 
@@ -7192,6 +7208,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Pflicht, wenn sich der Host-Key geändert hat; ein unveränderter Schlüssel braucht keine Bestätigung. Fehlt er, antwortet LCM mit 400 (server.fingerprint_required)."
                 restricted_access:
                   type: boolean
       security:
@@ -7506,6 +7523,10 @@ paths:
         /security-tool/manage.
 
 
+        Zentrale Zugangsdaten: Ohne `settings:manage` geht `remote` nur, solange
+        genau eine LAPI hinterlegt ist, und `console` gar nicht.
+
+
         Benötigte Berechtigung: `servers:write`.'
       parameters:
       - name: id
@@ -7580,7 +7601,9 @@ paths:
         '401':
           description: Nicht angemeldet.
         '403':
-          description: Keine Berechtigung.
+          description: >-
+            Keine Berechtigung - auch bei `console` oder bei `remote` mit mehreren
+            LAPIs ohne `settings:manage`.
         '409':
           description: >-
             RouterOS-Gerät, oder CrowdSec ist auf dieser Distribution nicht
@@ -9098,6 +9121,7 @@ paths:
       summary: CrowdSec-LAPIs als Auswahl bei der CrowdSec-Einrichtung (Lese-Sicht, ohne Passwörter).
       operationId: opsCtrl_CrowdSecLapiPicker
       description: 'CrowdSec-LAPIs als Auswahl für die Aktion „Sicherheit-Tools" (Modus remote).
+        Ohne `settings:manage` ist die Liste leer, sobald mehr als eine LAPI hinterlegt ist.
 
 
         Benötigte Berechtigung: `servers:read`.'
@@ -9117,7 +9141,7 @@ paths:
       - Server
       summary: APT-Caches als Auswahl für die Regel „APT-Cache anbinden" und die Server-Aktion (Lese-Sicht).
       operationId: opsCtrl_AptCachePicker
-      description: 'Benötigte Berechtigung: `servers:read`.'
+      description: 'Benötigte Berechtigung: `servers:read`. Ohne `settings:manage` sind die Adressen ohne Zugangsdaten.'
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -9413,6 +9437,9 @@ paths:
           description: Nicht angemeldet.
         '403':
           description: Keine Berechtigung.
+        '404':
+          description: Protokoll nicht gefunden, auch wenn die Sitzung zu keinem sichtbaren
+            Server gehört.
   /api/v1/system/backups:
     get:
       tags:
@@ -9614,6 +9641,56 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
+          description: Erfolgreich.
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+  /api/v1/system/backups/staged-restore:
+    get:
+      tags:
+      - System
+      summary: Zeigt die vorgemerkte Wiederherstellung
+      operationId: opsCtrl_StagedRestore
+      description: 'Sagt, ob beim nächsten Start eine Wiederherstellung eingespielt wird, mit Zeitpunkt der Vormerkung und Ablauf. Eine Vormerkung gilt 24 Stunden.
+
+        Benötigte Berechtigung: `backups:manage`.'
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          description: Erfolgreich.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staged:
+                    type: boolean
+                  staged_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+    delete:
+      tags:
+      - System
+      summary: Verwirft die vorgemerkte Wiederherstellung
+      operationId: opsCtrl_DiscardStagedRestore
+      description: 'Die vorgemerkte Wiederherstellung wird nicht mehr eingespielt.
+
+        Benötigte Berechtigung: `backups:manage`.'
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
           description: Erfolgreich.
         '401':
           description: Nicht angemeldet.
@@ -10354,7 +10431,8 @@ paths:
         und braucht keine CA. Der Body darf `names`, `dns_provider`,
         `dns_values` und `dns_check_nameservers` wie bei `PUT /system/acme`
         enthalten; was fehlt (auch ein Geheimnis), kommt aus den gespeicherten
-        Einstellungen. Ohne Body gelten die gespeicherten.
+        Einstellungen. Ein gespeichertes Geheimnis gilt nur für die
+        unveränderte Adresse (`api_url`, `endpoint`). Ohne Body gelten die gespeicherten.
 
 
         Benötigte Berechtigung: `system:endpoints` (nur `admin`).
@@ -10769,7 +10847,7 @@ paths:
       security:
       - sessionAuth: []
       - apiKeyAuth: []
-      description: 'Benötigte Berechtigung: `users:write`.'
+      description: 'Benötigte Berechtigung: `users:write`, mit Rollen zusätzlich `roles:write`.'
       responses:
         '200':
           description: Erfolgreich.

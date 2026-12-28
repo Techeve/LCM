@@ -15,7 +15,7 @@ import (
 //   - Revision/Hardware aus /proc/cpuinfo - Rückfallebene für alte Pi-Kernel
 //     ohne Device-Tree und Quelle für den SoC.
 //   - lscpu - der CPU-Name auf ARM; dort gibt es die Zeile `model name` nicht,
-//     die auf x86 die CPU benennt.
+//     die auf x86 die CPU benennt. Mit LC_ALL=C, denn es übersetzt „Model name“.
 //
 // Ausgabe je Fund als „schlüssel=wert"-Zeile; fehlende Quellen bleiben stumm.
 const hardwareScanCmd = `{ for f in /proc/device-tree/model /sys/firmware/devicetree/base/model; do ` +
@@ -23,7 +23,7 @@ const hardwareScanCmd = `{ for f in /proc/device-tree/model /sys/firmware/device
 	`for f in sys_vendor product_name; do ` +
 	`[ -r /sys/class/dmi/id/$f ] && printf '%s=%s\n' "$f" "$(cat /sys/class/dmi/id/$f)"; done; ` +
 	`sed -n 's/^Revision[[:space:]]*:[[:space:]]*/revision=/p;s/^Hardware[[:space:]]*:[[:space:]]*/soc=/p' /proc/cpuinfo; ` +
-	`lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*/cpu=/p' | head -1; ` +
+	`LC_ALL=C lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*/cpu=/p' | head -1; ` +
 	`} 2>/dev/null; true`
 
 // dmiPlaceholders sind die Platzhalter, die Mainboard-Hersteller ab Werk in

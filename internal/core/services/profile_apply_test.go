@@ -63,52 +63,6 @@ func TestSudoersWirdVorDemTauschGeprueft(t *testing.T) {
 	}
 }
 
-// TestMitgliedschaftIstExklusiv: Ein Konto gehört in GENAU EINE Profilgruppe.
-// Ohne das Lösen der übrigen summierten sich Rechte beim Profilwechsel auf -
-// genau das soll dieses Feature abschaffen.
-func TestMitgliedschaftIstExklusiv(t *testing.T) {
-	script := setProfileMembershipScript("anna", "webserver")
-	if !strings.Contains(script, "lcm-prof-*") {
-		t.Errorf("fremde profilgruppen werden nicht gelöst: %s", script)
-	}
-	if !strings.Contains(script, "usermod -aG lcm-prof-webserver anna") {
-		t.Errorf("aufnahme in die gewünschte gruppe fehlt: %s", script)
-	}
-	// Ohne Profil bleibt nur das Lösen übrig.
-	ohne := setProfileMembershipScript("anna", "")
-	if strings.Contains(ohne, "usermod -aG") {
-		t.Errorf("ohne profil darf keine gruppe gesetzt werden: %s", ohne)
-	}
-	if !strings.Contains(ohne, "lcm-prof-*") {
-		t.Errorf("ohne profil müssen bestehende mitgliedschaften gelöst werden: %s", ohne)
-	}
-}
-
-// TestMitgliedschaftLoesenAufBusyBox: Auf BusyBox-Systemen (Alpine) gibt es
-// kein gpasswd, und deluser kennt NUR die Form "deluser USER" - mit zwei
-// Argumenten bricht es mit einer Usage-Meldung ab, ohne etwas zu tun. Fehlt
-// der dritte Weg, bleibt das Konto beim Profilwechsel in der alten
-// Profilgruppe und behält deren sudo-Rechte ZUSÄTZLICH zu den neuen. Genau das
-// soll die Exklusivität verhindern.
-//
-// Im Langzeittest (Etappe G) auf Alpine 3.23 nachgewiesen: "deluser USER
-// GROUP" endet mit Exit 1 und gelöster Mitgliedschaft - Fehlanzeige;
-// "delgroup USER GROUP" endet mit Exit 0 und löst sie, ohne Benutzer oder
-// Gruppe anzutasten.
-func TestMitgliedschaftLoesenAufBusyBox(t *testing.T) {
-	script := setProfileMembershipScript("anna", "webserver")
-	for _, route := range []string{"gpasswd -d anna", "deluser anna", "delgroup anna"} {
-		if !strings.Contains(script, route) {
-			t.Errorf("weg %q fehlt - auf mindestens einer Distributionsfamilie bliebe die alte mitgliedschaft stehen: %s", route, script)
-		}
-	}
-	// Die Reihenfolge ist nicht beliebig: delgroup ist der letzte Ausweg,
-	// nicht der erste - auf Systemen mit shadow-utils gehört gpasswd zuerst.
-	if strings.Index(script, "gpasswd -d anna") > strings.Index(script, "delgroup anna") {
-		t.Errorf("delgroup steht vor gpasswd: %s", script)
-	}
-}
-
 // TestAufraeumenNimmtNurEigeneSpuren: Aufgeräumt wird anhand des Präfixes auf
 // dem Server selbst. Eine Gruppe mit Mitgliedern wird nicht gelöscht - LCM
 // fasst fremde Zuordnungen nicht an.

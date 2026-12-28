@@ -67,8 +67,13 @@ func addFakeDSM(t *testing.T, env *testEnv, dev *fakeDSM) *domain.Server {
 	srv := httptest.NewTLSServer(dev)
 	t.Cleanup(srv.Close)
 	addr := srv.Listener.Addr().(*net.TCPAddr)
+	fp, err := env.Servers.ProbeDSM(repositories.ScopeAll(), addr.IP.String(), addr.Port)
+	if err != nil {
+		t.Fatalf("DSM-Zertifikat lesen: %v", err)
+	}
 	server, err := env.Servers.CreateDSMServer(services.DSMRequest{
-		Name: "nas01", Host: addr.IP.String(), Port: addr.Port, Account: "lcm", Password: "geheim", Actor: "admin",
+		Scope: repositories.ScopeAll(), Name: "nas01", Host: addr.IP.String(), Port: addr.Port, Account: "lcm", Password: "geheim",
+		ConfirmedFingerprint: fp, Actor: "admin",
 	})
 	if err != nil {
 		t.Fatalf("DSM aufnehmen: %v", err)

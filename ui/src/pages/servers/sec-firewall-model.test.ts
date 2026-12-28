@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ListeningPort } from '../../api/servers-security';
 import { emptyFirewallRow } from '../groups/rule-model';
-import { acmeSuggestion, hasEditorErrors, initialRows, listeningLabel, listeningSuggestions, openPortsSummary, ruleFromListening, rulesPayload, sshLocksOut, sshPayload, sshSourceErrors, withLcmAddress } from './sec-firewall-model';
+import { hasEditorErrors, initialRows, listeningLabel, listeningSuggestions, openPortsSummary, ownPorts, ruleFromListening, rulesPayload, sshLocksOut, sshPayload, sshSourceErrors, withLcmAddress } from './sec-firewall-model';
 import { emptyInstallForm, installPayload } from './sec-tool-install';
 import { chosenTargets } from './sec-harden';
 
@@ -16,9 +16,15 @@ const tr = (key: string) => words[key] ?? key;
 
 describe('initialRows', () => {
   it('prefers the stored rules and falls back to the old port list', () => {
-    expect(initialRows({ firewallRules: '[{"port":443,"proto":"udp"}]', firewallPorts: '80' }).map((r) => `${r.port}/${r.proto}`)).toEqual(['443/udp']);
-    expect(initialRows({ firewallRules: '', firewallPorts: '80, 443' }).map((r) => r.port)).toEqual(['80', '443']);
-    expect(initialRows({ firewallRules: '[]', firewallPorts: '' })).toEqual([]);
+    expect(initialRows({ firewallRules: '[{"port":443,"proto":"udp"}]', firewallFound: '', firewallPorts: '80' }).map((r) => `${r.port}/${r.proto}`)).toEqual(['443/udp']);
+    expect(initialRows({ firewallRules: '', firewallFound: '', firewallPorts: '80, 443' }).map((r) => r.port)).toEqual(['80', '443']);
+    expect(initialRows({ firewallRules: '[]', firewallFound: '', firewallPorts: '' })).toEqual([]);
+  });
+
+  it('takes the rules read from the server, without the ones LCM sets for itself', () => {
+    const found = '[{"port":51820,"proto":"udp","source_ips":["10.0.0.0/8"],"comment":"VPN"},{"port":9310,"proto":"tcp","comment":"LCM selbst: GUI"}]';
+    expect(initialRows({ firewallRules: '[]', firewallFound: found, firewallPorts: '9310,51820' })).toMatchObject([{ port: '51820', proto: 'udp', source_ips: '10.0.0.0/8', comment: 'VPN' }]);
+    expect(initialRows({ firewallRules: '', firewallFound: '[]', firewallPorts: '9310' })).toEqual([]);
   });
 });
 
@@ -34,6 +40,11 @@ describe('listeningSuggestions', () => {
     ];
     const rows = [{ ...emptyFirewallRow(), port: '80' }];
     expect(listeningSuggestions(listening, rows, 22, [8080]).map((l) => `${l.port}/${l.proto}`)).toEqual(['443/tcp', '53/udp']);
+  });
+
+  it('does not suggest the ports LCM keeps open itself', () => {
+    const listening = [port({ port: 9310, lcm_roles: ['ui'] }), port({ port: 80, lcm_roles: ['acme'] }), port({ port: 9100, process: 'node_exporter' })];
+    expect(listeningSuggestions(listening, [], 22, []).map((l) => l.port)).toEqual([9100]);
   });
 
   it('turns a suggestion into a rule with the service as note', () => {
@@ -54,11 +65,13 @@ describe('listeningLabel', () => {
     expect(ruleFromListening(port({ port: 9320, process: 'lcm', lcm_roles: ['agent'] }), tr).comment).toBe('LCM Agent');
     expect(ruleFromListening(port({ port: 9100, process: 'node_exporter' }), tr).comment).toBe('node_exporter');
   });
+});
 
-  it('finds the HTTP-01 port among the suggestions', () => {
-    const acme = port({ port: 80, lcm_roles: ['acme'] });
-    expect(acmeSuggestion([port({ port: 9310, lcm_roles: ['ui'] }), acme])).toBe(acme);
-    expect(acmeSuggestion([port({ port: 9310, lcm_roles: ['ui'] })])).toBeUndefined();
+describe('ownPorts', () => {
+  it('lists each LCM port once and leaves out the ones with an own rule', () => {
+    const listening = [port({ port: 9310, lcm_roles: ['ui'] }), port({ port: 9310, bind: '::', lcm_roles: ['ui'] }), port({ port: 9320, lcm_roles: ['agent'] }), port({ port: 9100 })];
+    expect(ownPorts(listening, []).map((l) => l.port)).toEqual([9310, 9320]);
+    expect(ownPorts(listening, [{ ...emptyFirewallRow(), port: '9310' }]).map((l) => l.port)).toEqual([9320]);
   });
 });
 

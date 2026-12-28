@@ -3,6 +3,8 @@ package repositories
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -51,9 +53,15 @@ func (r *ServerRepository) MarkUnreachable(id uint, lastError string) error {
 	})
 }
 
+// withGroups lädt die Gruppen der Server mit - nur die, die der Scope sehen
+// darf: Ein Server kann auch in Gruppen anderer Betreuer stehen.
+func (r *ServerRepository) withGroups(scope AccessScope) *gorm.DB {
+	return r.db.Preload("Groups", scope.scopeGroups)
+}
+
 func (r *ServerRepository) FindByID(scope AccessScope, id uint) (*domain.Server, error) {
 	var server domain.Server
-	q := scope.scopeServers(r.db.Preload("Groups"))
+	q := scope.scopeServers(r.withGroups(scope))
 	if err := q.First(&server, id).Error; err != nil {
 		return nil, translate(err)
 	}
@@ -78,20 +86,28 @@ func (r *ServerRepository) FindByName(name string) (*domain.Server, error) {
 // legitimen Setups fälschlich als Duplikat abweisen. Der Host liegt
 // AES-verschlüsselt und ohne Blindindex in der DB und ist daher nicht per SQL
 // abfragbar - deshalb werden alle Server geladen und in Go verglichen
-// (getrimmt, case-insensitiv; Port 0 zählt als 22). excludeID > 0 schließt
+// (siehe comparableHost; Port 0 zählt als 22). excludeID > 0 schließt
 // einen Server (z. B. den gerade bearbeiteten) von der Prüfung aus.
 func (r *ServerRepository) HostExists(host string, port int, excludeID uint) (bool, error) {
-	target := strings.ToLower(strings.TrimSpace(host))
+	ids, err := r.HostHolders(host, port, excludeID)
+	return len(ids) > 0, err
+}
+
+// HostHolders nennt die Server, die unter dieser Adresse geführt werden,
+// ohne Rücksicht auf einen Sichtbereich.
+func (r *ServerRepository) HostHolders(host string, port int, excludeID uint) ([]uint, error) {
+	target := comparableHost(host)
 	if target == "" {
-		return false, nil
+		return nil, nil
 	}
 	if port <= 0 {
 		port = 22
 	}
 	var servers []domain.Server
 	if err := r.db.Select("id", "host", "ssh_port").Find(&servers).Error; err != nil {
-		return false, err
+		return nil, err
 	}
+	var ids []uint
 	for i := range servers {
 		if servers[i].ID == excludeID {
 			continue
@@ -100,18 +116,48 @@ func (r *ServerRepository) HostExists(host string, port int, excludeID uint) (bo
 		if sPort <= 0 {
 			sPort = 22
 		}
-		if strings.ToLower(strings.TrimSpace(servers[i].Host)) == target && sPort == port {
-			return true, nil
+		if comparableHost(servers[i].Host) == target && sPort == port {
+			ids = append(ids, servers[i].ID)
 		}
 	}
-	return false, nil
+	return ids, nil
+}
+
+// HostKeyHolders nennt die Server mit diesem Host-Key: dieselbe Maschine unter
+// anderer Adresse oder ein Klon. Ohne Sichtbereich, siehe HostHolders.
+func (r *ServerRepository) HostKeyHolders(fingerprint string, excludeID uint) ([]domain.Server, error) {
+	if fingerprint == "" {
+		return nil, nil
+	}
+	servers, err := r.FindAllUnscoped()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(servers, func(s domain.Server) bool {
+		return s.ID == excludeID || s.HostKeyFingerprint != fingerprint
+	}), nil
+}
+
+// comparableHost ist die Vergleichsform einer Adresse: getrimmt, ohne
+// Groß-/Kleinschreibung und Schlusspunkt, IP-Adressen in ihrer Grundform, und
+// localhost, 127.0.0.1 und ::1 gelten als dieselbe - sonst entstünden
+// nebeneinander zwei LCM-Hosts.
+func comparableHost(host string) string {
+	if domain.IsLoopbackHost(host) {
+		return "localhost"
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return addr.Unmap().String()
+	}
+	return host
 }
 
 func (r *ServerRepository) FindAll(scope AccessScope) ([]domain.Server, error) {
 	var servers []domain.Server
 	// Kein ORDER BY name: der Name ist verschlüsselt (Sortierung wäre
 	// bedeutungslos) - nach dem Entschlüsseln in Go sortieren.
-	q := scope.scopeServers(r.db.Preload("Groups"))
+	q := scope.scopeServers(r.withGroups(scope))
 	if err := q.Find(&servers).Error; err != nil {
 		return nil, err
 	}
@@ -124,9 +170,10 @@ func (r *ServerRepository) FindAll(scope AccessScope) ([]domain.Server, error) {
 // Filter der Serverliste (Name, Host, OS, Kernel) wirken auf entschlüsselten
 // Spalten und laufen deshalb erst danach in Go.
 func (r *ServerRepository) FindSelected(scope AccessScope, groupID uint, ids []uint) ([]domain.Server, error) {
-	q := scope.scopeServers(r.db.Preload("Groups"))
+	q := scope.scopeServers(r.withGroups(scope))
 	if groupID > 0 {
-		q = q.Where("servers.id IN (SELECT server_id FROM server_group_servers WHERE server_group_id = ?)", groupID)
+		group := scope.scopeGroups(r.db.Table("server_groups").Select("server_groups.id").Where("server_groups.id = ?", groupID))
+		q = q.Where("servers.id IN (SELECT server_id FROM server_group_servers WHERE server_group_id IN (?))", group)
 	}
 	if len(ids) > 0 {
 		q = q.Where("servers.id IN ?", ids)

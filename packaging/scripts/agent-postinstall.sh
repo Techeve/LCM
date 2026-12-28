@@ -2,7 +2,7 @@
 # agent-postinstall - registers the unit and keeps the package out of normal
 # upgrades. The service deliberately does NOT start automatically: the unit
 # carries ConditionPathExists=/etc/lcm-agent/agent.json, and only
-# `lcm-agent enroll <url> <token>` writes that config and activates it.
+# `lcm-agent enroll <url> -` writes that config and activates it.
 #
 # It NEVER restarts a running agent, neither on a first install nor on an
 # upgrade: A restart (even from outside LCM) stops the unit, and a running LCM
@@ -293,7 +293,7 @@ if [ ! -e "$ROOT/etc/lcm-agent/agent.json" ]; then
   Einrichtung mit dem Token aus dem LCM-Onboarding
   (Modus "Agent"):
 
-      sudo lcm-agent enroll <lcm-server-url> <token>
+      sudo lcm-agent enroll <lcm-server-url> -
 
 ============================================================
 
@@ -307,7 +307,7 @@ EOF
   Set it up with the token from the LCM onboarding
   (mode "Agent"):
 
-      sudo lcm-agent enroll <lcm-server-url> <token>
+      sudo lcm-agent enroll <lcm-server-url> -
 
 ============================================================
 

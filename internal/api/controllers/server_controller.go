@@ -29,6 +29,10 @@ func mapServerError(err error) error {
 	if errors.Is(err, repositories.ErrNotFound) {
 		return errServerNotFound
 	}
+	var unconfirmed *services.FingerprintRequiredError
+	if errors.As(err, &unconfirmed) {
+		return errFingerprintRequired.With("fingerprint", unconfirmed.Fingerprint)
+	}
 	return mapSentinel(err, serverErrors)
 }
 
@@ -66,7 +70,7 @@ func (ctrl *ServerController) Probe(c fiber.Ctx) error {
 	if err := checkPort("port", req.Port); err != nil {
 		return err
 	}
-	res, err := ctrl.servers.Probe(req.Host, req.Port)
+	res, err := ctrl.servers.Probe(scopeFor(c), req.Host, req.Port)
 	if err != nil {
 		return errServerProbeFailed.With("detail", err.Error())
 	}
@@ -112,6 +116,7 @@ func (ctrl *ServerController) Join(c fiber.Ctx) error {
 		ConfirmedFingerprint: req.ConfirmedFingerprint,
 		RestrictedAccess:     req.RestrictedAccess,
 		Actor:                actor(c),
+		Scope:                scopeFor(c),
 	})
 	if err != nil {
 		return mapServerActionError(err)
@@ -201,6 +206,7 @@ func (ctrl *ServerController) CreateRouterOS(c fiber.Ctx) error {
 		AuthMethod:           req.AuthMethod,
 		ConfirmedFingerprint: req.ConfirmedFingerprint,
 		Actor:                actor(c),
+		Scope:                scopeFor(c),
 	})
 	if err != nil {
 		return mapServerError(err)
@@ -229,7 +235,7 @@ func (ctrl *ServerController) ProbeDSM(c fiber.Ctx) error {
 	if err := checkPort("port", req.Port); err != nil {
 		return err
 	}
-	fp, err := ctrl.servers.ProbeDSM(req.Host, req.Port)
+	fp, err := ctrl.servers.ProbeDSM(scopeFor(c), req.Host, req.Port)
 	if err != nil {
 		return errServerProbeFailed.With("detail", err.Error())
 	}
@@ -264,6 +270,7 @@ func (ctrl *ServerController) CreateDSM(c fiber.Ctx) error {
 		Account: req.Account, Password: req.Password,
 		ConfirmedFingerprint: req.ConfirmedFingerprint,
 		Actor:                actor(c),
+		Scope:                scopeFor(c),
 	})
 	if err != nil {
 		return mapServerError(err)
@@ -783,6 +790,8 @@ func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 // lapi_id und kommagetrennt collections, allowlist_ips, allowlist_ids.
 func previewSecurityTool(c fiber.Ctx) services.SecurityToolInput {
 	return services.SecurityToolInput{
+		SettingsAccess: canManageSettings(c),
+
 		Tool:         c.Query("tool"),
 		Bouncer:      c.Query("bouncer") != "false",
 		Collections:  queryList(c, "collections"),
@@ -791,6 +800,12 @@ func previewSecurityTool(c fiber.Ctx) services.SecurityToolInput {
 		AllowlistIPs: queryList(c, "allowlist_ips"),
 		AllowlistIDs: queryIDs(c, "allowlist_ids"),
 	}
+}
+
+// canManageSettings: Wer die globalen Einstellungen verwaltet, darf deren
+// Zugangsdaten auch auf Server bringen.
+func canManageSettings(c fiber.Ctx) bool {
+	return middlewares.CurrentUser(c).HasPermission(domain.PermSettingsManage)
 }
 
 // queryList liest eine kommagetrennte Liste aus der Query (leer → nil).
@@ -1871,6 +1886,7 @@ func (ctrl *ServerController) ConfigureSecurityTool(c fiber.Ctx) error {
 	in := services.SecurityToolInput{
 		Tool: req.Tool, AllowlistIPs: req.AllowlistIPs, AllowlistIDs: req.AllowlistIDs, Bouncer: bouncer,
 		Collections: req.Collections, LapiMode: req.LapiMode, LapiID: req.LapiID,
+		SettingsAccess: canManageSettings(c),
 	}
 	return ctrl.startPackageJob(c, func(id uint) (*domain.Job, error) {
 		return ctrl.servers.ConfigureSecurityTool(scopeFor(c), id, in, actor(c))

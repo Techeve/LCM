@@ -29,8 +29,8 @@ func TestConsoleDoesNotBlockJobs(t *testing.T) {
 // einer Sitzung kann von beiden Seiten kommen.
 func TestConsoleRegistryUnregistersOnce(t *testing.T) {
 	r := newConsoleRegistry()
-	done := r.add(3, "tony")
-	other := r.add(4, "anna")
+	_, done := r.add(3, "tony")
+	_, other := r.add(4, "anna")
 	if got := r.list(); len(got) != 2 || got[0].Actor != "tony" {
 		t.Fatalf("offen: %+v", got)
 	}
@@ -42,5 +42,27 @@ func TestConsoleRegistryUnregistersOnce(t *testing.T) {
 	other()
 	if len(r.list()) != 0 {
 		t.Fatal("register nicht leer")
+	}
+}
+
+// TestKonsolenWerdenZurNachpruefungGerufen: Jede offene Konsole bekommt den
+// Ruf, und ein zweiter vor der Antwort blockiert niemanden.
+func TestKonsolenWerdenZurNachpruefungGerufen(t *testing.T) {
+	r := newConsoleRegistry()
+	first, doneFirst := r.add(3, "tony")
+	second, doneSecond := r.add(4, "anna")
+	defer doneSecond()
+	r.recheckAll()
+	r.recheckAll()
+	for _, ch := range []<-chan struct{}{first, second} {
+		if len(ch) != 1 {
+			t.Errorf("erwartet genau einen anstehenden Ruf, bekam %d", len(ch))
+		}
+	}
+	<-first
+	doneFirst()
+	r.recheckAll()
+	if len(first) != 0 {
+		t.Error("eine ausgetragene Konsole wird noch gerufen")
 	}
 }

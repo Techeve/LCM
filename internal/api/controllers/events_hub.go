@@ -152,7 +152,13 @@ func newEventHub(bus *events.Bus, validate func(credential) (*domain.User, error
 // NewEventHub verdrahtet den Kanal mit den Diensten, die Anmeldung prüfen und
 // Sichtbereiche auflösen.
 func NewEventHub(bus *events.Bus, auth *services.AuthService, apiKeys *services.APIKeyService, servers *services.ServerService) *EventHub {
-	validate := func(cred credential) (*domain.User, error) {
+	return newEventHub(bus, credentialValidator(auth, apiKeys), servers.VisibleServerIDs)
+}
+
+// credentialValidator prüft den Nachweis einer langlebigen Verbindung erneut -
+// dasselbe wie die Anmelde-Middleware.
+func credentialValidator(auth *services.AuthService, apiKeys *services.APIKeyService) func(credential) (*domain.User, error) {
+	return func(cred credential) (*domain.User, error) {
 		if cred.kind == credSession {
 			// Nur prüfen, nicht verlängern: Eine offene Verbindung ist keine
 			// Aktivität und darf die Sitzung nicht wachhalten.
@@ -164,7 +170,6 @@ func NewEventHub(bus *events.Bus, auth *services.AuthService, apiKeys *services.
 		}
 		return user, err
 	}
-	return newEventHub(bus, validate, servers.VisibleServerIDs)
 }
 
 // WithBuildInfo hinterlegt, woher Version und Build für den Hello-Rahmen kommen.
@@ -190,6 +195,17 @@ func (h *EventHub) CloseSession(sessionID string) {
 	}
 	h.closeMatching(func(c *eventConn) bool { return c.cred.kind == credSession && c.key == sessionID },
 		closeUnauthorized, reasonSessionInvalid)
+}
+
+// CloseOtherSessions schließt die Verbindungen der übrigen Browser-Sitzungen
+// eines Benutzers. API-Key-Verbindungen bleiben. nil-sicher.
+func (h *EventHub) CloseOtherSessions(userID uint, keepID string) {
+	if h == nil {
+		return
+	}
+	h.closeMatching(func(c *eventConn) bool {
+		return c.cred.kind == credSession && c.userID == userID && c.key != keepID
+	}, closeUnauthorized, reasonSessionInvalid)
 }
 
 // CloseBrowserSessions schließt die Verbindungen aller Browser-Sitzungen

@@ -20,6 +20,7 @@ import {
   type JoinedServer,
 } from '../../../api/provisioning';
 import { api } from '../../../lib/api';
+import { auth } from '../../../lib/auth';
 import { I18nController } from '../../../lib/controllers';
 import { errorText, t } from '../../../lib/i18n';
 import { LIMITS } from '../../../lib/validate';
@@ -35,6 +36,7 @@ import {
   joinBody,
   parsePort,
   reconnectBody,
+  sshAuthMethods,
   sshProblems,
   type FormProblems,
   type KnownServer,
@@ -223,10 +225,24 @@ export class LcmJoinSsh extends LitElement {
   }
 
   #authOptions(): ChoiceOption[] {
-    return [
-      { id: 'password', label: t('joinWizard.auth.password'), icon: 'lock' },
-      { id: 'key', label: t('joinWizard.auth.systemKey'), icon: 'key' },
-    ];
+    const options: Record<JoinAuthMethod, ChoiceOption> = {
+      password: { id: 'password', label: t('joinWizard.auth.password'), icon: 'lock' },
+      key: { id: 'key', label: t('joinWizard.auth.systemKey'), icon: 'key' },
+    };
+    return sshAuthMethods(auth.user?.roles ?? []).map((method) => options[method]);
+  }
+
+  /** Die Wahl des Anmeldeverfahrens; mit nur einem Weg gibt es nichts zu wählen. */
+  #authChoice() {
+    const options = this.#authOptions();
+    if (options.length < 2) return nothing;
+    return html`<lcm-choice
+      variant="segmented"
+      label=${t('joinWizard.auth.label')}
+      .options=${options}
+      value=${this._form.authMethod}
+      @lcm-change=${(event: CustomEvent<{ value: JoinAuthMethod }>) => this.#set({ authMethod: event.detail.value })}
+    ></lcm-choice>`;
   }
 
   /** Was LCM auf dem Ziel tut – in der Bestätigung und während es läuft. */
@@ -320,13 +336,7 @@ export class LcmJoinSsh extends LitElement {
 
   #authFields(problems: SshProblems) {
     const form = this._form;
-    return html`<lcm-choice
-        variant="segmented"
-        label=${t('joinWizard.auth.label')}
-        .options=${this.#authOptions()}
-        value=${form.authMethod}
-        @lcm-change=${(event: CustomEvent<{ value: JoinAuthMethod }>) => this.#set({ authMethod: event.detail.value })}
-      ></lcm-choice>
+    return html`${this.#authChoice()}
       ${form.authMethod === 'password'
         ? html`<lcm-input
             label=${t('joinWizard.field.password')}

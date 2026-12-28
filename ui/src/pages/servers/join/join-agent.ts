@@ -180,7 +180,7 @@ export class LcmJoinAgent extends LitElement {
   }
 
   #ready(result: AgentResult) {
-    const commands = agentCommands(location, this._listener, result.token, result.download_pin, this._system);
+    const commands = agentCommands(location, this._listener, result.download_pin, this._system);
     return html`<div class="stack">
       <h2>${t('joinWizard.agent.readyTitle', { name: result.server.name })}</h2>
       <lcm-notice tone="warn">${t('joinWizard.agent.once')}</lcm-notice>
@@ -194,6 +194,7 @@ export class LcmJoinAgent extends LitElement {
         ${this.#command(t('joinWizard.agent.repo'), commands.repo, t('joinWizard.agent.repoHint'))}
         ${this.#system()}
         ${this.#command(t('joinWizard.agent.install'), commands.install, t(`joinWizard.agent.installHint.${this._system}`))}
+        ${this.#command(t('joinWizard.agent.token'), result.token, t('joinWizard.agent.tokenHint'))}
         ${this.#command(
           t('joinWizard.agent.enroll'),
           commands.enroll,

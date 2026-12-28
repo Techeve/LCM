@@ -72,8 +72,12 @@ einen schnellen Test, aber Updates musst du dann selbst einspielen.
 ## Schritt 3 - Agent anmelden
 
 ```bash
-sudo lcm-agent enroll https://lcm.example.de:9320 <token>
+sudo lcm-agent enroll https://lcm.example.de:9320 -
 ```
+
+Der Befehl fragt nach dem Token; die Eingabe bleibt unsichtbar. Für Skripte
+gibt es `--token-file <datei>`. Eine Adresse mit `http://` auf einem anderen
+Rechner nimmt er nur mit `--allow-http` an.
 
 Das braucht **root**, weil der Agent als Systemdienst eingerichtet wird. Der
 Befehl prüft zuerst die Verbindung und legt erst danach die Konfiguration an -

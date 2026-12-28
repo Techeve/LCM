@@ -132,7 +132,8 @@ const betaFallback = "https://repo.techeve.example"
 
 // enterprise baut das Umstell-Skript für diese Sandbox.
 func (s *aptSandbox) enterprise() string {
-	return enterpriseChannelScriptIn(s.paths, entURL, "instanz", "geheim")
+	// Den Schlüssel liest im Lauf der Rahmen von stdin.
+	return "LCM_LINE=geheim\n" + enterpriseChannelScriptIn(s.paths, entURL, "instanz")
 }
 
 // beta baut die Umstellung auf den Beta-Kanal für diese Sandbox.

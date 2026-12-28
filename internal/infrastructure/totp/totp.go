@@ -62,22 +62,24 @@ func Code(secret string, t time.Time) (string, error) {
 	return fmt.Sprintf("%0*d", digits, value%mod), nil
 }
 
-// Validate prüft einen Code gegen das Secret. Ein Fenster von ±1 Periode
-// (skew) toleriert Uhr-Abweichungen zwischen Server und Authenticator.
-// Der Vergleich ist konstant-zeitlich (kein Timing-Leak).
-func Validate(secret, code string) bool {
+// Validate prüft einen Code gegen das Secret und liefert das Zeitfenster, zu
+// dem er gehört - damit der Aufrufer nur neuere Codes annehmen kann. Ein
+// Fenster von ±1 Periode (skew) toleriert Uhr-Abweichungen zwischen Server und
+// Authenticator. Der Vergleich ist konstant-zeitlich (kein Timing-Leak).
+func Validate(secret, code string) (step int64, ok bool) {
 	code = strings.TrimSpace(code)
 	now := time.Now()
 	for _, skew := range []time.Duration{0, -period * time.Second, period * time.Second} {
-		expected, err := Code(secret, now.Add(skew))
+		at := now.Add(skew)
+		expected, err := Code(secret, at)
 		if err != nil {
-			return false
+			return 0, false
 		}
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
-			return true
+			return at.Unix() / period, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // QRCodeDataURI kodiert eine otpauth://-URI als PNG-QR-Code und liefert

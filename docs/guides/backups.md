@@ -19,6 +19,12 @@ Ein `.lcmbak` ist ein verschlüsseltes ZIP. Es bündelt:
 - die **Konfiguration** (`config.json`),
 - das **TLS-Zertifikat**.
 
+Die im Feld „Passphrase für geplante Backups" hinterlegte Passphrase steckt nur
+dann in der Datenbank des Archivs, wenn das Archiv mit genau ihr verschlüsselt
+ist. Bei Empfänger-Schlüsseln, einer eigenen Passphrase im Dialog oder einer
+Passphrase aus Umgebung bzw. Credential fehlt sie - wer das Archiv öffnet,
+erfährt sie so nicht.
+
 Verschlüsselt wird auf eine von zwei Arten - die Spalte *Verschlüsselt mit* in
 der Backup-Liste zeigt, welche:
 
@@ -90,7 +96,8 @@ zeigt die Seite *Einstellungen → Backups* direkt an:
    oder als Umgebungsvariable `LCM_BACKUP_PASSPHRASE`. Ein unbeaufsichtigtes
    Backup kann nach nichts fragen; ohne Schlüssel lässt sich der Zeitplan gar
    nicht erst aktivieren, und ein beim Start vorgefundener aktiver Zeitplan
-   ohne Schlüssel wird abgeschaltet (Warnung im Protokoll).
+   ohne Schlüssel wird abgeschaltet, wenn noch nie gesichert wurde (Warnung im
+   Protokoll).
 
 Was hinterlegt ist, zeigt die Backups-Seite als Badge (**„Empfänger-Schlüssel
 gesetzt"** / **„Passphrase gesetzt"** / **„Schlüssel fehlt"**); fehlt beides
@@ -181,6 +188,14 @@ verschlüsselt wurde - LCM erkennt am Präfix `AGE-SECRET-KEY-1`, dass es ein
 Schlüssel ist. Eine Passphrase für ein Empfänger-verschlüsseltes Archiv wird
 mit einer klaren Meldung abgewiesen.
 
+:::caution[Nach der Wiederherstellung die Passphrase prüfen]
+War das Archiv nicht mit der hinterlegten Passphrase verschlüsselt, ist sie
+nach der Wiederherstellung leer. Die Backups-Seite zeigt dann **„Schlüssel
+fehlt"** und bei aktivierten automatischen Backups eine Warnung; geplante Läufe
+schlagen sichtbar fehl (Job-Verlauf, Alarm „System-Backup überfällig"). Trage die
+Passphrase unter *Einstellungen → Backups* neu ein.
+:::
+
 Der Restore läuft über **Staging + Apply-on-Startup**: LCM legt die
 wiederherzustellenden Dateien bereit und wendet sie beim nächsten Start an.
 Ob LCM sich dafür selbst neu startet, steuert `RestoreAutoRestart` bzw. die
@@ -198,6 +213,16 @@ Docker-Restart-Policy greift:
 Environment=LCM_RESTORE_AUTO_RESTART=1
 Restart=on-failure
 ```
+
+Eine vorbereitete Wiederherstellung gilt **24 Stunden**. Die Seite zeigt sie bis
+dahin an und bietet **Verwerfen** an; ein späterer Neustart verwirft sie und
+startet mit dem bisherigen Stand.
+
+Aus der `config.json` des Backups übernimmt LCM nicht, was nur für den jeweiligen
+Host gilt: `trivy_path`, `trivy_url`, `trivy_token`, `acme_dns_exec`, `log_file`,
+`backup_dir`, `tls_ca_cert`, `tls_ca_key` und `tls_certificates` bleiben auf dem
+Stand der Instanz, in die du wiederherstellst. Beim Umzug auf einen neuen Host
+trägst du eigene Werte dort erneut ein.
 
 :::tip
 Nach dem Anstoßen einer Wiederherstellung meldet die UI dich automatisch ab -

@@ -48,13 +48,18 @@ func New() *Cron {
 	return &Cron{}
 }
 
-// AddFunc registriert fn unter spec. Läuft der Cron schon, zählt der erste
-// Termin ab jetzt, sonst ab Start.
+// AddFunc registriert fn unter spec, siehe Add.
 func (c *Cron) AddFunc(spec string, fn func()) (EntryID, error) {
 	sched, err := Parse(spec)
 	if err != nil {
 		return 0, err
 	}
+	return c.Add(sched, fn), nil
+}
+
+// Add registriert fn unter sched. Läuft der Cron schon, zählt der erste
+// Termin ab jetzt, sonst ab Start.
+func (c *Cron) Add(sched Schedule, fn func()) EntryID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lastID++
@@ -64,7 +69,7 @@ func (c *Cron) AddFunc(spec string, fn func()) (EntryID, error) {
 		c.notify()
 	}
 	c.entries = append(c.entries, e)
-	return e.id, nil
+	return e.id
 }
 
 // Remove entfernt einen Eintrag; ein laufender Lauf läuft zu Ende.

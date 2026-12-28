@@ -86,3 +86,41 @@ func TestLiveDBRefresh(t *testing.T) {
 	}
 	t.Logf("Stand %s, zweiter Lauf: %s", info.UpdatedAt, second.Output)
 }
+
+// TestLiveScanRPM prüft Rocky und AlmaLinux gegen das echte Trivy: Alte
+// Versionen aus 9.3 müssen Funde bringen, ein neueres openssl-libs keinen.
+// Übersprungen ohne Trivy.
+func TestLiveScanRPM(t *testing.T) {
+	scanner := New("trivy", os.Getenv("TRIVY_CACHE_DIR"))
+	if !scanner.Available() {
+		t.Skip("trivy nicht installiert - Integrationslauf übersprungen")
+	}
+	scan := func(osID, version string, pkgs ...domain.Package) []domain.Vulnerability {
+		vulns, err := scanner.Scan(context.Background(),
+			Target{OSID: osID, OSVersionID: version, PackageManager: "dnf", Packages: pkgs})
+		if err != nil {
+			t.Fatalf("%s: Scan fehlgeschlagen: %v", osID, err)
+		}
+		return vulns
+	}
+	const oldOpenSSL = "1:3.0.7-24.el9"
+	for _, osID := range []string{"rocky", "almalinux"} {
+		found := map[string]int{}
+		for _, v := range scan(osID, "9.3",
+			domain.Package{Name: "openssl-libs", Version: oldOpenSSL, Arch: "x86_64"},
+			domain.Package{Name: "glibc", Version: "2.34-83.el9.7", Arch: "x86_64"}) {
+			found[v.PackageName]++
+			if v.PackageName == "openssl-libs" && v.InstalledVersion != oldOpenSSL {
+				t.Errorf("%s: Fund nennt %q statt der Version des Bestands", osID, v.InstalledVersion)
+			}
+		}
+		t.Logf("%s 9.3: Funde je Paket %v", osID, found)
+		if found["openssl-libs"] == 0 || found["glibc"] == 0 {
+			t.Errorf("%s: alte Versionen ohne Funde: %v", osID, found)
+		}
+	}
+	// Ohne die Epoche gälte 99 als älter als jede Fix-Version „1:3…“.
+	if newer := scan("rocky", "9.7", domain.Package{Name: "openssl-libs", Version: "1:99.0-1.el9", Arch: "x86_64"}); len(newer) != 0 {
+		t.Errorf("neueres openssl-libs mit %d Funden, erster %+v", len(newer), newer[0])
+	}
+}

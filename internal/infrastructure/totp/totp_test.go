@@ -22,14 +22,15 @@ func TestCodeIsSixDigits(t *testing.T) {
 func TestValidateAcceptsCurrentCode(t *testing.T) {
 	secret, _ := GenerateSecret()
 	code, _ := Code(secret, time.Now())
-	if !Validate(secret, code) {
+	if _, ok := Validate(secret, code); !ok {
 		t.Error("aktueller code wurde nicht akzeptiert")
 	}
 }
 
 func TestValidateRejectsWrongCode(t *testing.T) {
 	secret, _ := GenerateSecret()
-	if Validate(secret, "000000") && Validate(secret, "123456") {
+	_, first := Validate(secret, "000000")
+	if _, second := Validate(secret, "123456"); first && second {
 		t.Error("beliebige codes wurden akzeptiert")
 	}
 }

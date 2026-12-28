@@ -20,6 +20,8 @@ import (
 // LCM-Host und setzt eine Debian/Ubuntu-Basis (apt) voraus.
 
 var (
+	// ErrLcmHostAmbiguous: mehrere Einträge zeigen auf den eigenen Rechner.
+	ErrLcmHostAmbiguous = errors.New("mehrere Server-Einträge zeigen auf den LCM-Rechner selbst - bis auf einen entfernen")
 	// ErrNotLcmHost: Die Aktion ist nur für den LCM-Host (localhost) erlaubt.
 	ErrNotLcmHost = errors.New("aktion nur für den LCM-Host (localhost) verfügbar")
 	// ErrLcmHostNotApt: Trivy/apt-cacher-ng werden nur auf Debian/Ubuntu (apt)
@@ -362,6 +364,10 @@ func (s *ServerService) checkLcmHostApt(server *domain.Server) error {
 	if !server.IsLcmHost() {
 		return ErrNotLcmHost
 	}
+	// Die Aktionen wirken für die ganze Instanz (CVE-Scan, APT-Cache, LAPI).
+	if !s.isTheLcmHost(server) {
+		return ErrLcmHostAmbiguous
+	}
 	// Eine Stelle für alle vier Einrichtungs-Aktionen: Was hier durchkommt,
 	// läuft anschließend per SSH als root auf dem vermeintlich eigenen Host.
 	if s.inContainer() {
@@ -582,27 +588,35 @@ func (s *ServerService) hostAptCacheURL(host *domain.Server) string {
 	return lcmCacheURL(host)
 }
 
-// findLcmHost sucht den LCM-Host (localhost, apt) unter den für den Aufrufer
-// sichtbaren Servern - dort läuft und verwaltet LCM apt-cacher-ng ggf. selbst.
+// isTheLcmHost meldet, ob der Server der eine, eindeutige LCM-Host ist.
+func (s *ServerService) isTheLcmHost(server *domain.Server) bool {
+	host := LcmHostServer(s.servers)
+	return host != nil && host.ID == server.ID
+}
+
+// findLcmHost liefert den LCM-Host (localhost, apt), wenn der Aufrufer ihn
+// sehen darf - dort läuft und verwaltet LCM apt-cacher-ng ggf. selbst. Ob er
+// eindeutig ist, entscheidet der ganze Bestand, nicht die Sicht des Aufrufers.
 func (s *ServerService) findLcmHost(scope repositories.AccessScope) *domain.Server {
-	servers, err := s.servers.FindAll(scope)
+	host := LcmHostServer(s.servers)
+	if host == nil || host.PackageManager != "apt" {
+		return nil
+	}
+	visible, err := s.servers.FindByID(scope, host.ID)
 	if err != nil {
 		return nil
 	}
-	for i := range servers {
-		if servers[i].IsLcmHost() && servers[i].PackageManager == "apt" {
-			return &servers[i]
-		}
-	}
-	return nil
+	return visible
 }
 
 // RunLcmHostScript führt ein Skript als normalen Job auf dem LCM-Host aus
 // (Subscription: apt-Kanal-Umstellung). after wird - sofern gesetzt - nach
 // Job-Ende asynchron mit dem Erfolg gerufen; so setzen Aufrufer Folgezustand
-// erst, wenn der Job WIRKLICH durch ist, nicht schon beim Start.
-func (s *ServerService) RunLcmHostScript(name, script, actor string, after func(ok bool)) (*domain.Job, error) {
-	return s.RunLcmHostJob(domain.RuleTypeScript, name, script, actor, after)
+// erst, wenn der Job WIRKLICH durch ist, nicht schon beim Start. secret liest
+// das Skript von stdin ($LCM_LINE); leer, wenn es keines braucht.
+func (s *ServerService) RunLcmHostScript(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error) {
+	plan := packagePlan{jobType: domain.RuleTypeScript, name: name, script: script, secret: secret}
+	return s.runLcmHostPlan(plan, actor, after)
 }
 
 // RunLcmHostJob ist dasselbe mit wählbarer Job-Art. Die Art ist nicht
@@ -610,6 +624,10 @@ func (s *ServerService) RunLcmHostScript(name, script, actor string, after func(
 // überhaupt darf (restrictedAllowsRule) und ob der Wiederanlauf einen vom
 // Update abgeschnittenen Job als Erfolg wertet (selfUpdateJobTypes).
 func (s *ServerService) RunLcmHostJob(jobType, name, script, actor string, after func(ok bool)) (*domain.Job, error) {
+	return s.runLcmHostPlan(packagePlan{jobType: jobType, name: name, script: script}, actor, after)
+}
+
+func (s *ServerService) runLcmHostPlan(want packagePlan, actor string, after func(ok bool)) (*domain.Job, error) {
 	host := s.findLcmHost(repositories.ScopeAll())
 	if host == nil {
 		return nil, ErrNotLcmHost
@@ -618,7 +636,9 @@ func (s *ServerService) RunLcmHostJob(jobType, name, script, actor string, after
 	// Selbst-Update per systemd-run) - ein zweites Abkoppeln verschachtelte
 	// die Units.
 	job, err := s.runPlanned(repositories.ScopeAll(), host.ID, actor, func(server *domain.Server) (packagePlan, error) {
-		return s.basePackagePlan(server, jobType, name, func(string) string { return script })
+		p, err := s.basePackagePlan(server, want.jobType, want.name, func(string) string { return want.script })
+		p.secret = want.secret
+		return p, err
 	})
 	if err != nil {
 		return nil, err

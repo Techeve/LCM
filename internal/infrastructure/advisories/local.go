@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,11 +40,17 @@ type LocalOSV struct {
 	baseURL string
 	http    *http.Client
 
+	// refreshMu reiht Spiegelläufe auf: Tageslauf und Handauslösung können
+	// zusammentreffen.
+	refreshMu sync.Mutex
+
 	mu    sync.RWMutex
 	index map[string][]localEntry // Schlüssel: "<Ökosystem>\x00<Paket>"
 	// loadedAt hält fest, welcher Indexstand geladen ist - nach einem
 	// Spiegellauf wird neu eingelesen.
 	loadedAt time.Time
+	// maxDump ist maxDumpBytes; die Tests setzen es anders.
+	maxDump int64
 }
 
 // localEntry ist eine betroffene Versionsspanne eines Pakets.
@@ -58,9 +66,16 @@ type localEntry struct {
 
 const osvBucketURL = "https://storage.googleapis.com/osv-vulnerabilities"
 
-// mirrorTimeout: Der Dump ist einige zehn MB groß und wird einmal täglich
+// mirrorTimeout: Der Dump ist 10 bis 100 MB groß, bei Ubuntu 1 GB, und wird einmal täglich
 // geholt - großzügig, aber nicht unbegrenzt.
 const mirrorTimeout = 30 * time.Minute
+
+// Grenzen für den Spiegel: Ein Dump ist heute weit unter 2 GiB, ein einzelner
+// Datensatz weit unter 16 MiB.
+const (
+	maxDumpBytes   = 2 << 30
+	maxRecordBytes = 16 << 20
+)
 
 // indexFile ist der Name der aufbereiteten Kopie im Datenverzeichnis.
 const indexFile = "osv-index.json"
@@ -73,6 +88,7 @@ func NewLocalOSV(dir, baseURL string) *LocalOSV {
 		dir:     dir,
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		http:    &http.Client{Timeout: mirrorTimeout},
+		maxDump: maxDumpBytes,
 	}
 }
 
@@ -102,27 +118,32 @@ func (l *LocalOSV) MirroredAt() time.Time {
 	return info.ModTime()
 }
 
-// Refresh holt die Dumps der benötigten Ökosysteme und baut daraus den
-// Index. ecosystems sind OSV-Unterökosysteme wie "Debian:12" oder
-// "Ubuntu:22.04" - heruntergeladen wird jeweils das Eltern-Ökosystem
-// (OSV stellt die Unterökosysteme nicht mehr einzeln bereit), gefiltert
-// wird lokal.
-func (l *LocalOSV) Refresh(ctx context.Context, ecosystems []string) (string, error) {
+// Refresh holt die Dumps für die Pakete des Bestands (purls) und baut daraus den
+// Index. Heruntergeladen wird jeweils das Eltern-Ökosystem ("Debian"), OSV stellt
+// die Unterökosysteme ("Debian:12") nicht mehr einzeln bereit. Der Index nimmt
+// davon nur Meldungen zu Paketen des Bestands auf: Ganz Ubuntu kostete über 500 MB
+// Speicher. Ein neu installiertes Paket ist ab dem nächsten Lauf dabei.
+func (l *LocalOSV) Refresh(ctx context.Context, purls []string) (string, error) {
 	if l.dir == "" {
 		return "", fmt.Errorf("kein verzeichnis für die lokale kopie gesetzt")
 	}
-	if len(ecosystems) == 0 {
+	wanted := map[string]bool{} // indexKey(Ökosystem, Paket)
+	ecosystems, parents := map[string]bool{}, map[string]bool{}
+	for _, purl := range purls {
+		p, _ := parsePurl(purl)
+		for _, eco := range p.ecosystems {
+			wanted[indexKey(eco, p.name)] = true
+			ecosystems[eco] = true
+			parents[parentEcosystem(eco)] = true
+		}
+	}
+	if len(wanted) == 0 {
 		return "Keine Distributionen im Bestand - nichts zu spiegeln.", nil
 	}
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
 		return "", err
-	}
-
-	wanted := make(map[string]bool, len(ecosystems))
-	parents := map[string]bool{}
-	for _, eco := range ecosystems {
-		wanted[eco] = true
-		parents[parentEcosystem(eco)] = true
 	}
 
 	index := map[string][]localEntry{}
@@ -135,24 +156,7 @@ func (l *LocalOSV) Refresh(ctx context.Context, ecosystems []string) (string, er
 		advisories += n
 	}
 
-	// Erst in eine Nebendatei schreiben, dann umbenennen: Ein Abbruch mitten
-	// im Schreiben hinterlässt sonst einen halben Index, den die Abfrage für
-	// vollständig hielte.
-	tmp := filepath.Join(l.dir, indexFile+".tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", err
-	}
-	if err := json.NewEncoder(f).Encode(index); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, filepath.Join(l.dir, indexFile)); err != nil {
+	if err := l.writeIndex(index); err != nil {
 		return "", err
 	}
 
@@ -162,11 +166,30 @@ func (l *LocalOSV) Refresh(ctx context.Context, ecosystems []string) (string, er
 	l.mu.Unlock()
 
 	return fmt.Sprintf("%d meldung(en) für %s gespiegelt",
-		advisories, strings.Join(sortedKeys(wanted), ", ")), nil
+		advisories, strings.Join(sortedKeys(ecosystems), ", ")), nil
+}
+
+// writeIndex schreibt erst in eine eigene Nebendatei und benennt sie dann um:
+// Ein Abbruch mitten im Schreiben hinterlässt sonst einen halben Index, den die
+// Abfrage für vollständig hielte.
+func (l *LocalOSV) writeIndex(index map[string][]localEntry) error {
+	f, err := os.CreateTemp(l.dir, indexFile+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }() // nach dem Umbenennen ohne Wirkung
+	if err := json.NewEncoder(f).Encode(index); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(l.dir, indexFile))
 }
 
 // mirrorEcosystem lädt den Dump eines Eltern-Ökosystems und übernimmt daraus
-// die Einträge der gewünschten Unterökosysteme.
+// die Einträge der gewünschten Pakete.
 func (l *LocalOSV) mirrorEcosystem(ctx context.Context, parent string, wanted map[string]bool, index map[string][]localEntry) (int, error) {
 	url := l.baseURL + "/" + parent + "/all.zip"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -191,7 +214,10 @@ func (l *LocalOSV) mirrorEcosystem(ctx context.Context, parent string, wanted ma
 		return 0, err
 	}
 	defer os.Remove(tmp.Name())
-	size, err := io.Copy(tmp, res.Body)
+	size, err := io.Copy(tmp, io.LimitReader(res.Body, l.maxDump+1))
+	if err == nil && size > l.maxDump {
+		err = fmt.Errorf("dump ist größer als %d bytes", l.maxDump)
+	}
 	if err != nil {
 		tmp.Close()
 		return 0, err
@@ -226,11 +252,13 @@ func (l *LocalOSV) mirrorEcosystem(ctx context.Context, parent string, wanted ma
 
 // osvRecord ist der Ausschnitt eines OSV-Datensatzes, den der Index braucht.
 type osvRecord struct {
-	ID       string   `json:"id"`
-	Summary  string   `json:"summary"`
-	Modified string   `json:"modified"`
-	Aliases  []string `json:"aliases"`
-	Affected []struct {
+	ID       string `json:"id"`
+	Summary  string `json:"summary"`
+	Modified string `json:"modified"`
+	// Withdrawn ist gesetzt, wenn die Meldung zurückgezogen wurde.
+	Withdrawn string   `json:"withdrawn"`
+	Aliases   []string `json:"aliases"`
+	Affected  []struct {
 		Package struct {
 			Name      string `json:"name"`
 			Ecosystem string `json:"ecosystem"`
@@ -262,7 +290,7 @@ func readOSVRecord(file *zip.File) (*osvRecord, error) {
 	}
 	defer rc.Close()
 	var rec osvRecord
-	if err := json.NewDecoder(rc).Decode(&rec); err != nil {
+	if err := json.NewDecoder(io.LimitReader(rc, maxRecordBytes)).Decode(&rec); err != nil {
 		return nil, err
 	}
 	return &rec, nil
@@ -271,10 +299,13 @@ func readOSVRecord(file *zip.File) (*osvRecord, error) {
 // addRecord übernimmt die passenden Versionsspannen eines Datensatzes in den
 // Index. Rückgabe: ob überhaupt etwas übernommen wurde.
 func addRecord(rec *osvRecord, wanted map[string]bool, index map[string][]localEntry) bool {
+	if rec.Withdrawn != "" {
+		return false
+	}
 	used := false
 	for _, aff := range rec.Affected {
-		eco, name := aff.Package.Ecosystem, aff.Package.Name
-		if name == "" || !wanted[eco] {
+		key := indexKey(aff.Package.Ecosystem, aff.Package.Name)
+		if !wanted[key] {
 			continue
 		}
 		for _, rng := range aff.Ranges {
@@ -287,7 +318,6 @@ func addRecord(rec *osvRecord, wanted map[string]bool, index map[string][]localE
 					fixed = ev.Fixed
 				}
 			}
-			key := indexKey(eco, name)
 			index[key] = append(index[key], localEntry{
 				AdvisoryID: rec.ID,
 				Introduced: introduced,
@@ -326,9 +356,11 @@ func (l *LocalOSV) Query(_ context.Context, purls []string) (map[string][]Adviso
 		if !ok {
 			continue
 		}
-		for _, entry := range index[indexKey(p.ecosystem, p.name)] {
-			if affected(p.pkgType, p.version, entry) {
-				out[purl] = append(out[purl], Advisory{ID: entry.AdvisoryID})
+		for _, eco := range p.ecosystems {
+			for _, entry := range index[indexKey(eco, p.name)] {
+				if affected(p.pkgType, p.version, entry) {
+					out[purl] = appendAdvisory(out[purl], Advisory{ID: entry.AdvisoryID})
+				}
 			}
 		}
 	}
@@ -348,7 +380,7 @@ func (l *LocalOSV) Details(_ context.Context, ids []string) (map[string]Detail, 
 	}
 	out := make(map[string]Detail, len(ids))
 	for key, entries := range index {
-		_, pkg, _ := strings.Cut(key, "\x00")
+		ecosystem, pkg, _ := strings.Cut(key, "\x00")
 		for i := range entries {
 			e := &entries[i]
 			if !wanted[e.AdvisoryID] {
@@ -366,9 +398,7 @@ func (l *LocalOSV) Details(_ context.Context, ids []string) (map[string]Detail, 
 					d.Modified = t
 				}
 			}
-			if e.Fixed != "" && d.FixedVersions[pkg] == "" {
-				d.FixedVersions[pkg] = e.Fixed
-			}
+			addFixed(d.FixedVersions, ecosystem, pkg, e.Fixed)
 			out[e.AdvisoryID] = d
 		}
 	}
@@ -432,10 +462,12 @@ func (l *LocalOSV) load() (map[string][]localEntry, error) {
 
 // purlParts sind die für den Abgleich nötigen Bestandteile eines purl.
 type purlParts struct {
-	pkgType   string // deb | rpm
-	name      string
-	version   string
-	ecosystem string // OSV-Unterökosystem, z.B. "Debian:12"
+	pkgType string // deb | rpm
+	name    string
+	version string
+	// ecosystems sind die OSV-Unterökosysteme, z.B. "Debian:12". Mehrere hat nur
+	// Red Hat.
+	ecosystems []string
 }
 
 // parsePurl zerlegt "pkg:deb/debian/openssl@3.0.11-1?distro=debian-12".
@@ -463,51 +495,78 @@ func parsePurl(purl string) (purlParts, bool) {
 			distro = value
 		}
 	}
-	p.ecosystem = ecosystemFor(distro)
-	return p, p.ecosystem != ""
+	p.ecosystems = ecosystemsFor(distro)
+	return p, len(p.ecosystems) > 0
 }
 
-// EcosystemForPurl liefert das OSV-Unterökosystem eines purl - der Aufrufer
+// EcosystemsForPurl liefert die OSV-Unterökosysteme eines purl - der Aufrufer
 // braucht das, um zu wissen, welche Dumps überhaupt gespiegelt werden müssen.
 // Leer heißt: Für diese Distribution gibt es keinen passenden Bestand.
-func EcosystemForPurl(purl string) string {
+func EcosystemsForPurl(purl string) []string {
 	p, ok := parsePurl(purl)
 	if !ok {
-		return ""
+		return nil
 	}
-	return p.ecosystem
+	return p.ecosystems
 }
 
-// ecosystemFor bildet die Distro-Kennung eines purl ("debian-12") auf das
-// OSV-Unterökosystem ab ("Debian:12").
-func ecosystemFor(distro string) string {
+// ecosystemsFor bildet die Distro-Kennung eines purl ("debian-12") auf die
+// OSV-Unterökosysteme ab ("Debian:12").
+func ecosystemsFor(distro string) []string {
 	name, versionID, ok := strings.Cut(distro, "-")
 	if !ok || name == "" || versionID == "" {
-		return ""
+		return nil
 	}
 	switch strings.ToLower(name) {
 	case "debian":
-		return "Debian:" + versionID
+		return []string{"Debian:" + versionID}
 	case "ubuntu":
-		return "Ubuntu:" + versionID
+		return []string{ubuntuEcosystem(versionID)}
 	case "rocky":
-		return "Rocky Linux:" + versionID
+		return []string{"Rocky Linux:" + versionID}
 	case "almalinux", "alma":
-		return "AlmaLinux:" + versionID
+		return []string{"AlmaLinux:" + versionID}
 	case "rhel", "redhat":
-		return "Red Hat:" + versionID
+		return redHatEcosystems(versionID)
 	case "opensuse.leap":
-		return "openSUSE:Leap " + versionID
+		return []string{"openSUSE:Leap " + versionID}
 	case "sles":
-		return "SUSE:SLES " + versionID
+		return []string{"SUSE:SLES " + versionID}
 	case "alpine":
 		// OSV führt Alpine je Zweig: "alpine-3.22" → "Alpine:v3.22".
-		return "Alpine:v" + versionID
+		return []string{"Alpine:v" + versionID}
 	default:
 		// Unbekannte Distribution: kein Ökosystem, also keine Aussage. Das
 		// ist ehrlicher, als sie einem falschen Bestand zuzuordnen.
-		return ""
+		return nil
 	}
+}
+
+// reUbuntuLTS trifft die LTS-Versionen: April eines geraden Jahres.
+var reUbuntuLTS = regexp.MustCompile(`^\d[02468]\.04$`)
+
+// ubuntuEcosystem nennt das Ökosystem einer Ubuntu-Version. LTS-Versionen tragen
+// in den Daten einen Zusatz ("Ubuntu:22.04:LTS"), Zwischenversionen nicht.
+func ubuntuEcosystem(versionID string) string {
+	if reUbuntuLTS.MatchString(versionID) {
+		return "Ubuntu:" + versionID + ":LTS"
+	}
+	return "Ubuntu:" + versionID
+}
+
+// redHatEcosystems nennt die Bereiche, in denen OSV die Meldungen einer
+// Hauptversion führt: bis 9 je Repository, ab 10 je Unterversion. Die reicht bei
+// Red Hat bis .10; einen Bereich, den es noch nicht gibt, beantwortet OSV leer.
+func redHatEcosystems(major string) []string {
+	base := "Red Hat:enterprise_linux:" + major
+	if n, err := strconv.Atoi(major); err != nil || n < 10 {
+		return []string{base + "::baseos", base + "::appstream", base + "::crb"}
+	}
+	var out []string
+	for minor := range 11 {
+		out = append(out, base+"."+strconv.Itoa(minor))
+	}
+	return out
 }
 
 // parentEcosystem liefert das Eltern-Ökosystem, unter dem OSV den Dump

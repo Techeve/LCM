@@ -16,8 +16,8 @@ description: |
   LCM Remote Agent - verbindet diesen Server AUSGEHEND mit einem LCM-Server
   (MQTT über WebSocket auf dem HTTPS-Port des LCM). Für Server hinter NAT,
   ohne feste IP oder unterwegs. Einrichtung nach der Installation:
-  sudo lcm-agent enroll <lcm-server-url> <token>
-  (Token aus dem LCM-Onboarding, Modus "Agent".)
+  sudo lcm-agent enroll <lcm-server-url> -
+  (fragt das Token aus dem LCM-Onboarding ab, Modus "Agent".)
 
 contents:
   # Das arch-passende Binary wird vor dem Packen auf diesen festen Namen

@@ -138,7 +138,7 @@ Die Felder erklären die Tabellen im nächsten Abschnitt. Die Spalte
 | `address_mode` | Text | `separate` | Adressmodus: `separate` (A), `one_name` (B) oder `shared_port` (C). | gespiegelt |
 | `public_host` | Text | leer | Modus B: der eine Name für alle Dienste, ohne Schema, Port und Pfad. | gespiegelt |
 | `public_base_url` | Text | leer | Adresse der Weboberfläche von außen (Modus A und C). LCM baut daraus Links in E-Mails. | gespiegelt |
-| `shared_tls_listen` | Text | leer | Adresse des gemeinsamen TLS-Ports, etwa `:443` oder `127.0.0.1:443`. Gesetzt heißt Modus C. Der Host davor ist die Bind-Adresse, er steht nur in der Datei. Im Entwicklungsmodus (`--dev`) gilt der Schlüssel nicht. | gespiegelt (der Port) |
+| `shared_tls_listen` | Text | leer | Adresse des gemeinsamen TLS-Ports, etwa `:443` oder `127.0.0.1:443`. Gesetzt heißt Modus C. Der Host davor ist die Bind-Adresse, er steht nur in der Datei. Ist die Adresse unlesbar, lauscht der Port nur auf `127.0.0.1`, und das Log nennt den Fehler. Im Entwicklungsmodus (`--dev`) gilt der Schlüssel nicht. | gespiegelt (der Port) |
 
 Die Modi und was LCM daraus ableitet, steht unter
 [Öffentliche Adressen & Adressmodus](/guides/adressen/).

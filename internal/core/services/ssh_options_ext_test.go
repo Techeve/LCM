@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/storage/repositories"
 )
 
@@ -111,5 +112,22 @@ func TestSetSSHRootLoginRestrictedUsesHelper(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("kein lcm-helper ssh-options im Kommando: %v", env.Dialer.Commands)
+	}
+}
+
+// TestRootLoginSperreOhneWirkungImEingeschraenktenModus: Meldet der Helper,
+// dass sshd root weiter zulässt, gilt die Sperre nicht als gesetzt.
+func TestRootLoginSperreOhneWirkungImEingeschraenktenModus(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	env.DB().Model(&domain.Server{}).Where("id = ?", id).Update("restricted_sudo", true)
+	env.Dialer.Responses["lcm-helper ssh-options"] = sshx.FakeResponse{Output: "LCMEFFECTIVE=yes\n"}
+
+	if _, err := env.Servers.SetSSHRootLogin(repositories.ScopeAll(), id, true, "admin"); err == nil {
+		t.Fatal("wirkungslose sperre als erfolg gemeldet")
+	}
+	srv, _ := repositories.NewServerRepository(env.DB()).FindByID(repositories.ScopeAll(), id)
+	if srv.SSHRootLoginDisabled {
+		t.Error("sperre gespeichert, obwohl sie nicht wirkt")
 	}
 }

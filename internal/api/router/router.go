@@ -173,8 +173,10 @@ func New(deps Deps) *fiber.App {
 		app.Use(middlewares.AccessLog(logger))
 	}
 	// Rumpf-Budget je Route, bevor irgendjemand den Rumpf liest: 1 MiB für
-	// alles, das große Limit nur für den Backup-Upload.
-	app.Use(middlewares.BodyBudget(controllers.MaxBodyBytes, controllers.IsLargeUploadPath))
+	// alles, das große Limit nur für das Formular des Backup-Uploads. Gepackte
+	// Rümpfe nimmt LCM nicht an, sie unterliefen beides.
+	app.Use(middlewares.RefuseEncodedBody())
+	app.Use(middlewares.BodyBudget(controllers.MaxBodyBytes, controllers.MaxUploadBytes, controllers.IsLargeUploadPath))
 	app.Use(middlewares.SecurityHeaders())
 	// Rate-Limit VOR der Key-Validierung: drosselt auch Brute-Force
 	// mit ungültigen Keys. Betrifft nur Requests mit X-API-Key-Header.
@@ -202,8 +204,8 @@ func New(deps Deps) *fiber.App {
 	userCtrl := controllers.NewUserController(deps.Users, deps.TOTP, loginGuard).WithEvents(eventHub)
 	apiKeyCtrl := controllers.NewAPIKeyController(deps.APIKeys)
 	systemCtrl := controllers.NewSystemController(deps.System)
-	logsCtrl := controllers.NewLogsController(deps.LogFile)
-	terminalCtrl := controllers.NewTerminalController(deps.Servers, services.NewTerminalTickets())
+	logsCtrl := controllers.NewLogsController(deps.LogFile, deps.Auth, deps.APIKeys)
+	terminalCtrl := controllers.NewTerminalController(deps.Servers, deps.Auth, deps.APIKeys)
 	serverCtrl := controllers.NewServerController(deps.Servers)
 	jobCtrl := controllers.NewJobController(deps.Jobs, deps.Audit)
 	groupCtrl := controllers.NewGroupController(deps.Groups, deps.Scheduler)
@@ -228,10 +230,14 @@ func New(deps Deps) *fiber.App {
 	api := app.Group("/api/v1")
 	// Für alle Felder gleich: SQL in Strings und Zahlen außerhalb des Sinnvollen.
 	api.Use(middlewares.InputGuard())
-	// Jede ändernde Anfrage kann eine Ampel verschieben (Einstellungen,
-	// Container-Relevanz, Speicherüberwachung ...) - der Cache der fertigen
-	// Bewertungen fängt danach neu an (siehe services/server_status.go).
-	api.Use(middlewares.AfterChange(func() { deps.Servers.ForgetStatus(nil) }))
+	// Eine angemeldete Änderung kann eine Ampel verschieben (Einstellungen,
+	// Container-Relevanz, Speicherüberwachung ...). Der Cache der fertigen
+	// Bewertungen vergisst danach den betroffenen Server, bei Änderungen ohne
+	// einzelnen Server alle (siehe services/server_status.go).
+	api.Use(middlewares.AfterServerChange(deps.Servers.ForgetStatus))
+	// Jede ändernde Anfrage kann eine offene Konsole entziehen (Sperre,
+	// Abmeldung, Rollen ...): Alle prüfen sofort nach.
+	api.Use(middlewares.AfterChange(deps.Servers.RecheckConsoles))
 	// Unveränderte JSON-Antworten auf GET kosten per ETag/If-None-Match nur ein 304.
 	api.Use(middlewares.ETag())
 
@@ -797,6 +803,9 @@ func New(deps Deps) *fiber.App {
 	// Historie (Rollback). Download eines vorhandenen Backups.
 	api.Post("/system/backups/restore-upload", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.RestoreUpload)
 	api.Post("/system/backups/recipients/generate", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.GenerateBackupRecipient)
+	// Vor den Routen mit :name - sonst läse DELETE den Pfad als Dateinamen.
+	api.Get("/system/backups/staged-restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.StagedRestore)
+	api.Delete("/system/backups/staged-restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DiscardStagedRestore)
 	api.Get("/system/backups/:name/download", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DownloadBackup)
 	api.Delete("/system/backups/:name", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DeleteBackup)
 	api.Post("/system/backups/:name/restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.RestoreBackup)
@@ -920,6 +929,7 @@ func NewAgentGateway(ws fiber.Handler, trust *netfilter.ProxyTrustHolder, access
 	app.Use(recover.New())
 	app.Use(middlewares.ResolveClientIP(trust))
 	app.Use(middlewares.IPAllowlist(access, netfilter.EndpointAgent, logger))
+	app.Use(middlewares.RefuseEncodedBody())
 	app.Use(middlewares.SecurityHeaders())
 	if ws != nil {
 		app.Get(wire.WSPath, ws)

@@ -90,6 +90,15 @@ func TestCompareRPM(t *testing.T) {
 		// Echte RPM-Versionen.
 		{"3.0.7-24.el9", "3.0.7-25.el9", -1, "Release-Zähler"},
 		{"3.0.7-24.el9", "3.0.7-24.el9_2", -1, "Punktfreigabe"},
+		// Version und Release getrennt (B3.1): erst die Version, dann das Release.
+		{"1.0.1-1", "1.0-2", 1, "Version vor Release"},
+		{"6.1.2-4.9.1", "6.1-150000.5.33.1", 1, "SUSE-Release zählt erst nach der Version"},
+		{"1:3.0.7-24.el9", "3.0.7-30.el9", 1, "Epoche vor Release"},
+		// Caret: nach der Version, aber vor jeder weiteren Stelle.
+		{"1.0^git1", "1.0", 1, "Caret nach dem Ende"},
+		{"1.0^git1", "1.0.1", -1, "Caret vor weiterer Stelle"},
+		{"1.0~rc1^git1", "1.0~rc1", 1, "Caret nach Tilde"},
+		{"1.0^git1~pre", "1.0^git1", -1, "Tilde nach Caret"},
 	}
 	for _, c := range cases {
 		if got := compareRPM(c.a, c.b); got != c.want {

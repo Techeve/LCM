@@ -319,38 +319,10 @@ func TestSubscriptionDaysLeft(t *testing.T) {
 	}
 }
 
-// TestEnterpriseChannelScriptRedaction: der Zugangsschlüssel steht im
-// Umstell-Skript - im SSH-Protokoll darf er NICHT auftauchen, auch nicht
-// in der sudo-verpackten Variante mit escapten Quotes.
-func TestEnterpriseChannelScriptRedaction(t *testing.T) {
-	const secret = "deadbeef00112233445566778899aabbccddeeff00112233"
-	script := enterpriseChannelScript("https://repo.example/enterprise", "11111111-aaaa-4bbb-8ccc-000000000001", secret)
-
-	if !strings.Contains(script, secret) {
-		t.Fatal("Vorbedingung: das Skript enthält den Schlüssel")
-	}
-	red := redactSecrets(script)
-	if strings.Contains(red, secret) {
-		t.Error("redactSecrets lässt den Zugangsschlüssel im Klartext durch")
-	}
-	if !strings.Contains(red, "11111111-aaaa") {
-		t.Error("die Instanz-ID (kein Geheimnis) sollte lesbar bleiben")
-	}
-
-	// sudo-Verpackung: einfache Quotes werden zu '\'' escaped (wie in privRun).
-	wrapped := "sudo sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
-	if !strings.Contains(wrapped, secret) {
-		t.Fatal("Vorbedingung: auch verpackt enthält das Kommando den Schlüssel")
-	}
-	if strings.Contains(redactSecrets(wrapped), secret) {
-		t.Error("redactSecrets lässt den Schlüssel in der sudo-Verpackung durch")
-	}
-}
-
 // TestChannelScriptsRollback: das Umstell-Skript muss den Rückbau bei
 // fehlgeschlagener Prüfung enthalten, der Rückweg die Leere-Quellen-Sperre.
 func TestChannelScriptsRollback(t *testing.T) {
-	script := enterpriseChannelScript("https://repo.example/enterprise", "i", "s")
+	script := enterpriseChannelScript("https://repo.example/enterprise", "i")
 	for _, must := range []string{"mv \"$COM.disabled\" \"$COM\"", "Pin: release a=community", "rm -f \"$AUTH\" \"$ENT\"", "chmod 0600", "Dir::Etc::sourcelist"} {
 		if !strings.Contains(script, must) {
 			t.Errorf("Umstell-Skript ohne %q", must)

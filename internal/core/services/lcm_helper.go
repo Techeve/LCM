@@ -64,6 +64,9 @@ func helperEmbeds() []string {
 		"@@HOST_TRIVY@@", trivyInstallScript,
 		"@@ACCOUNT_UNLOCK@@", accountUnlockFragment(`"$name"`),
 		"@@ACCOUNT_UNEXPIRE@@", accountUnexpireFragment(`"$name"`),
+		"@@AUTHORIZED_KEYS@@", authorizedKeysFunctions(),
+		"@@ACCOUNT_FUNCTIONS@@", accountFunctions(),
+		"@@PATH_ACL@@", pathACLScript,
 		"@@HOST_SANDBOX@@", sandboxInstallScript,
 		"@@HOST_APTCACHER@@", aptCacherInstallScript,
 		"@@HOST_APTCACHER_RESTART@@", aptCacherRestartScript,
@@ -92,6 +95,7 @@ func helperEmbeds() []string {
 		"@@FW_FIREWALLD_PORT_REMOVE@@", firewalldRemovePortBody,
 		"@@SEC_FAIL2BAN_CONFIG@@", fail2banConfigBody,
 		"@@SEC_CROWDSEC_REPO@@", crowdsecRepoBody,
+		"@@SEC_CROWDSEC_REFRESH@@", crowdsecRefreshBody,
 		"@@SEC_CROWDSEC_COLLECTIONS@@", crowdsecCollectionsBody,
 		"@@SEC_CROWDSEC_CONFIGURE@@", crowdsecConfigureBody,
 		"@@SEC_CROWDSEC_LAPI_URL@@", crowdsecLapiURLBody,
@@ -110,6 +114,7 @@ func helperEmbeds() []string {
 		"@@HTTPS_BACKUP_DIR@@", httpsBackupDir,
 		"@@ROOT_EQUIVALENT_BINARIES@@", strings.Join(domain.RootEquivalentBinaries(), " "),
 		"@@ESCAPE_ARGUMENTS@@", strings.Join(domain.EscapeArguments(), " "),
+		"@@NEEDS_ARGUMENTS@@", strings.Join(domain.NeedsArgumentsBinaries(), " "),
 		"@@BLOCKED_RULE_PATHS@@", strings.Join(domain.BlockedRulePaths(), " "),
 	}
 }
@@ -211,12 +216,7 @@ func helperUserEnsureCmd(u *domain.LinuxUser, password string, effect profileEff
 	if effect.NoShell {
 		shell = "nologin"
 	}
-	var block strings.Builder
-	block.WriteString(managedBegin + "\n")
-	for _, k := range u.SSHKeys {
-		block.WriteString(strings.TrimSpace(k.PublicKey) + "\n")
-	}
-	block.WriteString(managedEnd + "\n")
+	block, _ := managedKeyBlock(u)
 
 	// Der per-Benutzer-Grant kennt nur „volle Rechte oder keine". Eigene
 	// Profile wirken über die Profilgruppe (helperProfileMemberCmd).
@@ -228,13 +228,21 @@ func helperUserEnsureCmd(u *domain.LinuxUser, password string, effect profileEff
 	if u.FullName != "" {
 		fullname = helperB64(u.FullName)
 	}
-	args := []string{u.Username, shell, helperB64(block.String()), sudoFlag, fullname}
+	args := []string{u.Username, shell, helperB64(block), sudoFlag, fullname}
 	if password == "" {
 		return helperCmd("user-ensure", append(args, "-")...), ""
 	}
 	// Ein Helper ohne user-ensure-stdin lehnt das Kommando ab; der Vorlauf
 	// nennt dann den Grund statt „unbekanntes Kommando".
 	return helperCurrentStep(true) + "\n" + helperCmd("user-ensure-stdin", args...), helperB64(password) + "\n"
+}
+
+// helperUserSyncCmd legt ein Konto an und setzt seine Profilgruppe. Die
+// Gruppe folgt auch, wenn user-ensure scheitert: Sonst hielte ein Benutzer mit
+// seinem ~/.ssh eine Rücknahme seiner Rechte auf.
+func helperUserSyncCmd(u *domain.LinuxUser, password string, effect profileEffect) (cmd, stdin string) {
+	cmd, stdin = helperUserEnsureCmd(u, password, effect)
+	return cmd + "; lcm_rc=$?; " + helperProfileMemberCmd(u.Username, effect.GroupSlug) + ` && [ "$lcm_rc" = 0 ]`, stdin
 }
 
 // sshOptionsApplyCmd liefert das Kommando, das das per-Server-SSH-Drop-in auf

@@ -51,6 +51,32 @@ The policy applies when a password is **set**. Passwords already in use stay
 valid until they are next changed.
 :::
 
+## Activation and reset links
+
+A link works **exactly once** and only until it expires (invitations 48 hours by
+default, 30 days at most; password reset 1 hour). It sets a password but **never
+unblocks an account**: it cannot be redeemed for blocked or system accounts, and
+none is issued for them. A
+password rejected as too weak does not use it up.
+
+An open link of an LCM account also expires as soon as
+
+- the password is changed or set by an administrator,
+- the account is blocked or unblocked,
+- another link of the same account is redeemed,
+- the account's email address changes,
+- an administrator issues a new link.
+
+An open link of a Linux user expires as soon as a new one is issued or one is
+redeemed, the user is blocked, their email address changes, an SSH key is
+revoked, or the user is removed from a server or a group. A blocked Linux user
+cannot redeem a link.
+
+"Forgot password?" does not invalidate an open invitation - otherwise anyone who
+knows the address could do that. After unblocking, a new link is needed. It sends
+at most three links per account and hour (a freshly issued invitation counts);
+the response stays the same.
+
 ## Two-factor authentication (TOTP)
 
 **In regular operation, 2FA is enabled by default for administrators.** When
@@ -63,6 +89,10 @@ requirement.
 In **development (`--dev`) and demo mode (`--demo`)** the requirement is
 deliberately off - there it would only get in the way, and neither mode is
 intended for production.
+
+Setting it up requires the **current password** - a stolen session alone cannot
+set a second factor. Enabling it ends all **other sessions** of the account; your
+own stays.
 
 Enforcement is server-side and complete: `middlewares.AccountRemediation` works
 as an allowlist (fail-closed) and lets an account that must set up 2FA reach only
@@ -85,6 +115,10 @@ without a failure. Check and count happen in **one** operation under the same
 lock - otherwise hundreds of parallel requests could slip past the check together
 before the first failure is recorded.
 
+Being signed in does not allow unlimited password guesses either: changing the
+password, changing the email address and setting up 2FA share one counter per
+account (threshold 5).
+
 The client IP is determined **once per request** (`middlewares.ResolveClientIP`)
 and shared by the IP allowlist, the login lockout, the access log and the
 security log. Behind a reverse proxy it comes from `X-Forwarded-For` - but only
@@ -97,12 +131,16 @@ locked login for the entire installation; and without the list anyone reaching
 the port directly could choose their own address.
 
 An accepted **TOTP code is valid exactly once** (RFC 6238): the same code is not
-accepted a second time within the verification window. Login reports this as its
+accepted a second time within the verification window, and after it only a newer
+one is accepted - no earlier one either. Login reports this as its
 own error (`auth.totp_reused`) so nobody mistakes a correct code for a wrong one;
 the lockout counts it like a wrong code. The challenge of the two-step login is
 revoked after the second step. At login, passwords above
 1024 bytes are not hashed at all - argon2id is deliberately expensive, and the
-endpoint is reachable anonymously.
+endpoint is reachable anonymously. For the same reason login runs at most as many
+password checks at the same time as LCM uses cores; beyond that it answers
+`auth.password_busy` (503) after a short wait. That does not count as a failed
+attempt.
 
 ## Links in emails: `public_base_url`
 
@@ -220,7 +258,14 @@ servers.Get("/:id/storage-history", middlewares.RequirePermission(domain.PermSer
 
 `RequirePermission` responds 401 (not logged in) or 403 (logged in, but the right is missing). Role resolution happens in the background: `Authenticate` loads the user with `Preload("Roles.Permissions")`, and `HasPermission` then only checks in-memory.
 
+**Visibility:** someone who only manages their own groups sees only those groups
+on a server. Without `users:read` or `linuxusers:read` the group view names other
+people without addresses and sign-in data. Without `settings:manage`, secrets in
+the commands of custom actions are masked.
+
 **The right `system:endpoints`** manages LCM's endpoints: allowed networks per service and certificates (upload, removal, reload, Let's Encrypt). It belongs to **`admin` alone** and is part of neither `settings:manage` nor the manager's rights: whoever changes it decides who can reach LCM and whom browsers and agents accept LCM from.
+
+**`admin` only, although `servers:write` is enough otherwise:** signing in with the system SSH key when adding or reconnecting a server. It opens every server prepared for it, and the target address can be chosen freely. The same applies to an address that points to the LCM host itself (`localhost`, `127.0.0.1`, `::1` and equivalent spellings): that entry on port 22 counts as the LCM host and gets tasks that affect the whole instance. If several entries point there, LCM runs none of these tasks until only one is left.
 
 **Introducing a new permission:**
 
@@ -233,6 +278,7 @@ servers.Get("/:id/storage-history", middlewares.RequirePermission(domain.PermSer
 
 For processes without a browser (CI, cron, other services) there are API keys (`X-API-Key` header):
 
+- Creating and revoking needs a browser session: an API key cannot issue or remove keys.
 - Created via `POST /api/v1/apikeys` (permission `apikeys:manage`); the plaintext key (`lcm_…`) is included **only in this one response**.
 - Only the SHA-256 hash is stored. A DB leak does not reveal any valid keys.
 - Each key runs in the permission context of the user who created it - RBAC applies unchanged.
@@ -338,7 +384,7 @@ Input validation therefore rejects whatever cannot be bounded:
 | relative path | the user's search path would decide which program runs as root |
 | wildcards (`*`, `?`, `[]`) | `apt-get install *` permits any package - package scripts run as root |
 | shell metacharacters, **comma** | in sudoers the comma **separates** commands; one comma would smuggle a second command into the same rule |
-| bare `systemctl`, `apt-get`, `docker` … | without a sub-action every one of them is allowed, including `systemctl edit` - an editor as root |
+| bare `systemctl`, `apt-get`, `docker`, `find`, `tar`, `rsync`, `git`, `dpkg` … | without fixed arguments every call is allowed, including `systemctl edit` - an editor as root |
 
 Two additions LCM makes itself:
 
@@ -350,21 +396,24 @@ Two additions LCM makes itself:
   the file back as root afterwards.
 
 Programs from which an arbitrary command can be started as root **regardless of
-the arguments** - shells, interpreters, editors, pagers, `dd`, `tee`, `chmod` …
-- are not forbidden, but they require an explicit confirmation per rule plus an
+the arguments** - shells, interpreters, editors, pagers, launchers (`timeout`,
+`systemd-run`, the dynamic loader), `dd`, `tee`, `chmod` … - and calls such as
+`systemctl edit` or `docker run` are not forbidden, but they require an explicit confirmation per rule plus an
 audit entry. The list is deliberately **not** exhaustive: it catches the common
 cases, the responsibility for composing a profile stays with the operator.
 
 In **restricted mode** it is not LCM that writes the file but the
 `lcm-helper` - and it does not take the specification on trust. It accepts only
 exactly the line form LCM writes itself: its own profile group, one target user,
-only `NOPASSWD:` or `PASSWD:`, an absolute path or `sudoedit <file>`. It rejects
+only `NOPASSWD:` or `PASSWD:`, an absolute path or `sudoedit <file>`, with a
+backslash only in front of a colon (the way sudoers wants it). It rejects
 `ALL` in any form, commas, wildcards, `#include` lines and every program from
 the same list of root-equivalent programs LCM checks when saving. After that
 `visudo` runs. Without that check a compromised LCM could hand the restricted
 service user exactly the full rights back through a profile file that the mode
 is meant to prevent. Confirmed root-equivalent rules are therefore dropped in
-restricted mode, with a note in the job log. Likewise `repo-add` accepts no
+restricted mode, with a note in the job log; the same applies to stored bare
+commands. Likewise `repo-add` accepts no
 source with `trusted`, `Trusted:` or `allow-insecure`.
 
 A Linux user with the profile "full root rights", on the other hand, gets root
@@ -375,7 +424,10 @@ deliberately gives a user. The interface says so when assigning it.
 which code can be started as root: `/etc/cron*`, `/var/spool/cron`,
 `/etc/systemd`, `/run/systemd`, `/etc/pam.d`, `/etc/ld.so.*`, `/etc/profile*`,
 `/etc/environment`, `/etc/sudo*`, `/etc/init.d`, `/etc/logrotate*`,
-`/etc/apt/apt.conf.d` and more, plus the service user's home. For read and write
+the sources and configuration of the package managers (`/etc/apt`, `/etc/yum*`,
+`/etc/dnf`, `/etc/zypp`, `/etc/pacman*`, `/etc/apk`, `/etc/rpm`),
+`/etc/kernel`, `/etc/grub.d`, `/etc/local.d`, `/etc/conf.d` and more, plus the
+service user's home. For read and write
 a path above them is blocked too, such as `/var`, because the grant reaches down
 recursively. Stored rules on paths blocked since then drop out visibly at the
 next sync. The helper checks the same list again.
@@ -468,6 +520,7 @@ any other server: self-management does not waive strict host-key checking.
 | Case | Behaviour |
 |---|---|
 | `LCM_NO_SELF_MANAGE=1` during installation | Account, sudoers rule and handover file are never created |
+| Update of an existing installation | Nothing is set up anew - only the first installation does that |
 | Container (Docker/Podman/LXC) | No entry - "localhost" there is the container, not the host |
 | No SSH service reachable | No entry |
 | localhost already managed | No duplicate (detected via loopback + port 22, not by name) |
@@ -475,8 +528,13 @@ any other server: self-management does not waive strict host-key checking.
 
 The last case is the important escape hatch: anyone who does not want
 self-management deletes the server in the web interface. That removes the entry
-**and** records that it must not be re-created - otherwise it would return at
-the next `apt upgrade`, because `postinstall.sh` runs again.
+**and** records that it must not be re-created.
+
+Updates create neither the account nor the sudoers rule. Opting out with
+`LCM_NO_SELF_MANAGE=1`, or removing them by hand later, therefore stays in
+effect. To manage this machine after all, add it in the web interface like any
+other server. The same applies if no SSH service was present at the first
+installation.
 
 :::note[Manual cleanup]
 Deleting the server removes LCM's access. The account and the sudoers rule stay
@@ -494,7 +552,9 @@ The data directory (`/var/lib/lcm`: database, master key, the TLS keys of
 uploaded and obtained certificates too, backups) belongs to the service user
 alone: `0700`, secrets `0600`. That includes the control socket `control.sock`
 (`0600`): only the service user and root may send the `lcm tls` and `lcm network`
-commands to the running service, there is no login of its own. The configuration
+commands to the running service. Every call carries the token from
+`control.token` (`0600`, new at every start): a sandboxed scanner runs as the
+same user but cannot read that file. The configuration
 (`/etc/lcm`) belongs to root, group `lcm` may read and write (restore), nobody
 else. The package script sets this - and LCM **checks it itself at start and
 every 15 minutes** (`internal/perms`): files owned by the service are tightened
@@ -586,6 +646,7 @@ Servers behind NAT connect **outbound** via `lcm-agent` (MQTT over WebSocket) on
 The optional MCP listener (`internal/mcp`, off by default, port `9330`, bind address like the web UI) exposes **read-only** server properties to AI agents. Security-relevant points:
 
 - **Dedicated scope:** access only with an API key of scope `mcp` (bearer token); such keys work nowhere else.
+- **The owner's permissions:** every request requires `servers:read` on the key's owner and no pending obligation (password change, 2FA setup), otherwise **403**. Only the servers within the owner's visibility are visible.
 - **Whitelist DTO:** only the curated `ServerView` struct is serialized - **never** `domain.Server`. By construction it carries no passwords, login users, private/public keys, host-key fingerprints, or agent tokens.
 - **No write tools:** only `list_servers`, `get_server`, and `fleet_summary` - no configuring actions.
 - **Always encrypted:** the endpoint speaks HTTPS only (LCM's certificate pool), on existing installations too. A client using `http://` does not get through.
@@ -604,4 +665,5 @@ The optional MCP listener (`internal/mcp`, off by default, port `9330`, bind add
 - **Body budget:** 1 MiB per request, checked on the headers before the body is read (`middlewares.BodyBudget`, request streaming). The large 64 MiB limit applies to the backup upload alone. Bodies without a length (chunked) are rejected outside the upload.
 - **Email address only with password:** your own address receives the password reset. Changing it requires the current password - a stolen session alone cannot redirect the account to a foreign address.
 - **Console ticket within scope:** the ticket for the web console is issued only for servers the user may see - the console permission alone is not enough.
+- **Console only while the sign-in is valid:** the ticket is bound to the user and the sign-in (browser session or API key). When it is redeemed and while the console is open, LCM checks the sign-in, the active account, `servers:console`, the visibility of the server and whether the console is still allowed - at once after every changing request, otherwise every 10 seconds. If the check itself fails (database unreachable), the console ends after one minute.
 - **Security log:** logins (`login.ok`, `login.failed`, `login.locked`, `login.2fa.*`), password and email changes, second factor, API keys and console tickets are written as **one journal line** with the fixed text `security` and the client address (`middlewares.SecurityEvent`). Successes are INFO, everything else WARN: `journalctl -u lcm -p warning | grep security`. Unlike the audit log in the database, the journal can be forwarded and is usable by fail2ban (`event=login.failed ip=<HOST>`).

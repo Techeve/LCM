@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -93,34 +93,42 @@ func pollLCM(ctx context.Context, c *lcmClient, every time.Duration, out chan<- 
 // LCM und steht deshalb nicht als lcm_down in der Datei.
 var errNoKey = errors.New("kein API-Schlüssel")
 
-// fetch fragt GET /api/v1/system/db ab. Wie der Healthcheck von LCM: HTTPS
-// gegen das Zertifikat aus dem Datenverzeichnis, HTTP nur, wenn LCM mit --dev
-// läuft. Der Schlüssel wird jedes Mal neu gelesen, damit ein nachträglich
-// hinterlegter ohne Neustart greift.
+// fetch fragt GET /api/v1/system/db ab. Der Schlüssel wird jedes Mal neu
+// gelesen, damit ein nachträglich hinterlegter ohne Neustart greift.
 //
 // Der Schlüssel liest als Administrator alles. Er geht deshalb nur an eine
-// Gegenstelle, die das Zertifikat aus dem Datenverzeichnis vorzeigt, oder an
-// den eigenen Rechner (Loopback); Klartext nur an den eigenen Rechner.
+// Gegenstelle, die das Zertifikat aus dem Datenverzeichnis vorzeigt. Klartext
+// gibt es nur, wenn --url ausdrücklich http:// auf den eigenen Rechner nennt
+// (LCM mit --dev): Einen Rückfall nach dem Verhalten der Gegenstelle darf es
+// nicht geben, denn den Port belegt, solange LCM steht, jedes lokale Konto.
 func (c *lcmClient) fetch(ctx context.Context) ([]byte, error) {
 	raw, err := os.ReadFile(c.keyFile)
 	key := strings.TrimSpace(string(raw))
 	if err != nil || key == "" {
 		return nil, errNoKey
 	}
-	loopback := isLoopback(c.base)
-	if !loopback && !c.hasCert() {
-		return nil, fmt.Errorf("%s ist nicht der eigene Rechner und %s fehlt: schlüssel wird nicht gesendet", c.base, tlsx.CertFileName)
+	tlsCfg, err := c.tlsFor()
+	if err != nil {
+		return nil, fmt.Errorf("schlüssel wird nicht gesendet: %w", err)
 	}
-	body, err := c.get(ctx, c.base, key)
-	if err != nil && loopback && tlsx.IsNotTLS(err) && strings.HasPrefix(c.base, "https://") {
-		return c.get(ctx, "http://"+strings.TrimPrefix(c.base, "https://"), key)
-	}
-	return body, err
+	return c.get(ctx, tlsCfg, key)
 }
 
-func (c *lcmClient) hasCert() bool {
-	_, err := os.Stat(filepath.Join(c.dataDir, tlsx.CertFileName))
-	return err == nil
+// tlsFor prüft die Adresse, bevor der Schlüssel sie erreicht, und liefert die
+// TLS-Konfiguration dazu (nil: ausdrücklich gewünschter Klartext).
+func (c *lcmClient) tlsFor() (*tls.Config, error) {
+	u, err := url.Parse(c.base)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case u.Scheme == "https":
+		return tlsx.PinnedStrict(c.dataDir)
+	case u.Scheme == "http" && isLoopback(c.base):
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("%s ist weder https noch http auf dem eigenen Rechner", c.base)
+	}
 }
 
 // isLoopback sagt, ob die Adresse auf den eigenen Rechner zeigt.
@@ -139,15 +147,19 @@ func isLoopback(base string) bool {
 // get holt die Antwort über eine Verbindung, die danach geschlossen wird: Ein
 // Abruf je Minute braucht kein Keep-Alive, und das Zertifikat wird so jedes
 // Mal frisch gelesen.
-func (c *lcmClient) get(ctx context.Context, base, key string) ([]byte, error) {
+func (c *lcmClient) get(ctx context.Context, tlsCfg *tls.Config, key string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/system/db", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/v1/system/db", nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("X-API-Key", key)
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsx.PinnedTo(c.dataDir), DisableKeepAlives: true}}
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsCfg, DisableKeepAlives: true},
+		// Umleitungen nähmen den Kopf X-API-Key mit.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"LCM/internal/core/domain"
-	"LCM/internal/storage/repositories"
 )
 
 // apt-Kanal-Umstellung des LCM-Hosts zwischen den drei Paketkanälen:
@@ -16,12 +15,10 @@ import (
 // normaler Job über den SSH-Weg auf dem selbst-registrierten LCM-Host - mit
 // Protokoll, Job-Verknüpfung und Sperre wie jede andere Server-Aktion.
 //
-// Das Vorgehen entspricht packaging/repo-server/setup-enterprise.sh
-// (Zugangsdaten in apt auth.conf.d, eigene Quelle, Prüfung NUR gegen die neue
-// Quelle, Rückbau bei Fehlschlag; die Community-Quelle bleibt, LCM-Pakete
-// daraus sperrt eine Vorrang-Regel nach Suite)
-// - nur dass die Zugangsdaten hier der instanzgebundene Zugangsschlüssel
-// sind, nicht der Subscription-Key.
+// Das Vorgehen: Zugangsdaten in apt auth.conf.d, eigene Quelle, Prüfung NUR
+// gegen die neue Quelle, Rückbau bei Fehlschlag; die Community-Quelle bleibt,
+// LCM-Pakete daraus sperrt eine Vorrang-Regel nach Suite. Die Zugangsdaten
+// sind hier der instanzgebundene Zugangsschlüssel, nicht der Subscription-Key.
 //
 // Der Beta-Kanal ist der einfache Fall: offen, kein Zugang nötig, und er
 // liegt als eigene Suite an derselben Wurzel wie der Community-Kanal. Er
@@ -219,19 +216,31 @@ const betaProofSnippet = candidateSnippet +
 // und setzt sie aus seinen geprüften Parametern (host-apt-channel,
 // lcm-helper.sh). So können beide Wege nicht auseinanderlaufen.
 
-// enterpriseChannelScript baut das Umstell-Skript. login/secret sind
-// Instanz-ID (UUID) und Zugangsschlüssel (hex), repoURL kommt vom Dienst
-// (https://repo.techeve.de/enterprise/lcm, Suite enterprise). Alle drei werden quotiert.
-func enterpriseChannelScript(repoURL, login, secret string) string {
-	return enterpriseChannelScriptIn(defaultAptChannelPaths(), repoURL, login, secret)
+// enterpriseChannelScript baut das Umstell-Skript. login ist die Instanz-ID
+// (UUID), repoURL kommt vom Dienst (https://repo.techeve.de/enterprise/lcm,
+// Suite enterprise). Beide werden quotiert. Den Zugangsschlüssel liest das
+// Skript von stdin (rootSecretCmd).
+func enterpriseChannelScript(repoURL, login string) string {
+	return enterpriseChannelScriptIn(defaultAptChannelPaths(), repoURL, login)
 }
 
-func enterpriseChannelScriptIn(p aptChannelPaths, repoURL, login, secret string) string {
-	return "REPO=" + shellQuote(repoURL) + "\nLOGIN=" + shellQuote(login) + "\nSECRET=" + shellQuote(secret) + "\n" +
+func enterpriseChannelScriptIn(p aptChannelPaths, repoURL, login string) string {
+	return "REPO=" + shellQuote(repoURL) + "\nLOGIN=" + shellQuote(login) + "\n" +
 		p.vars() + enterpriseChannelBody(p)
 }
 
-// enterpriseChannelBody erwartet $REPO, $LOGIN und $SECRET.
+// enterpriseChannelStep ist die Umstellung für den Modus des Hosts. Ein
+// veralteter Helper erwartet den Schlüssel als Argument, deshalb wird im
+// eingeschränkten Modus zuerst sein Stand geprüft.
+func enterpriseChannelStep(host *domain.Server, repoURL, login string) string {
+	if !host.RestrictedSudo {
+		return enterpriseChannelScript(repoURL, login)
+	}
+	return helperCurrentStep(true) + "\n" + pipeSecret(helperCmd("host-apt-channel", "enterprise", repoURL, login))
+}
+
+// enterpriseChannelBody erwartet $REPO, $LOGIN und in $LCM_LINE den
+// Zugangsschlüssel.
 func enterpriseChannelBody(p aptChannelPaths) string {
 	return "set -e\n" +
 		// Signatur-Keyring aus der Community-Quelle übernehmen - alle Kanäle
@@ -239,7 +248,7 @@ func enterpriseChannelBody(p aptChannelPaths) string {
 		keyringSnippet(p.KeyringGlobs) +
 		"umask 077\n" +
 		"mkdir -p \"$(dirname \"$AUTH\")\"\n" +
-		"printf 'machine %s\\nlogin %s\\npassword %s\\n' \"$REPO\" \"$LOGIN\" \"$SECRET\" > \"$AUTH\"\n" +
+		"printf 'machine %s\\nlogin %s\\npassword %s\\n' \"$REPO\" \"$LOGIN\" \"$LCM_LINE\" > \"$AUTH\"\n" +
 		"chmod 0600 \"$AUTH\"\n" +
 		"printf 'deb [signed-by=%s] %s " + subAptSuiteEnterprise + " main\\n' \"$KEYRING\" \"$REPO\" > \"$ENT\"\n" +
 		// Prüfung NUR gegen die neue Quelle - ein falscher Schlüssel muss
@@ -337,16 +346,11 @@ func communityRevertBody() string {
 // lcmHostAptServer sucht den selbst-registrierten LCM-Host mit apt -
 // das Ziel der Kanal-Umstellung. nil = nicht vorhanden/kein apt.
 func (s *SubscriptionService) lcmHostAptServer() *domain.Server {
-	servers, err := s.servers.FindAll(repositories.ScopeAll())
-	if err != nil {
+	host := LcmHostServer(s.servers)
+	if host == nil || host.PackageManager != "apt" {
 		return nil
 	}
-	for i := range servers {
-		if servers[i].IsLcmHost() && servers[i].PackageManager == "apt" {
-			return &servers[i]
-		}
-	}
-	return nil
+	return host
 }
 
 // ErrAptSwitchUnavailable: keine apt-Umstellung möglich (kein LCM-Host mit
@@ -377,7 +381,7 @@ func (s *SubscriptionService) SetAptChannel(channel, actor string) (*domain.Job,
 		return nil, err
 	}
 
-	var name, script string
+	var name, script, secret string
 	switch channel {
 	case domain.AptChannelEnterprise:
 		if !settings.SubscriptionConfigured() {
@@ -394,10 +398,8 @@ func (s *SubscriptionService) SetAptChannel(channel, actor string) (*domain.Job,
 		if repoURL == "" {
 			return nil, errors.New("keine Repository-Adresse gespeichert - Subscription neu aktivieren")
 		}
-		// Im eingeschränkten Modus geht der Zugangsschlüssel base64-kodiert an
-		// den Helper, wie jeder Freitext-Parameter.
-		name, script = subAptJobEnable, hostScript(host, enterpriseChannelScript(repoURL, settings.InstanceID, accessKey),
-			"host-apt-channel", "enterprise", repoURL, settings.InstanceID, helperB64(accessKey))
+		// Der Zugangsschlüssel geht über stdin, nie als Argument.
+		name, script, secret = subAptJobEnable, enterpriseChannelStep(host, repoURL, settings.InstanceID), accessKey
 	case domain.AptChannelBeta:
 		base := s.serviceURL()
 		name, script = subAptJobBeta, hostScript(host, betaChannelScript(base), "host-apt-channel", "beta", base)
@@ -405,7 +407,13 @@ func (s *SubscriptionService) SetAptChannel(channel, actor string) (*domain.Job,
 		name, script = subAptJobRevert, hostScript(host, communityRevertScript(), "host-apt-channel", "community")
 	}
 
-	job, err := s.runLcmHostScript(name, script, actor, func(ok bool) {
+	return s.runChannelJob(name, script, secret, channel, actor)
+}
+
+// runChannelJob startet das Umstell-Skript auf dem LCM-Host. Gespeichert wird
+// der Kanal erst nach erfolgreichem Job.
+func (s *SubscriptionService) runChannelJob(name, script, secret, channel, actor string) (*domain.Job, error) {
+	job, err := s.runLcmHostScript(name, script, secret, actor, func(ok bool) {
 		if !ok {
 			return // Fehlschlag ändert den Kanal nicht - der Stand bleibt ehrlich
 		}
@@ -418,4 +426,24 @@ func (s *SubscriptionService) SetAptChannel(channel, actor string) (*domain.Job,
 	}
 	s.audit.Log(actor, "subscription.apt-channel", "settings", 1, "channel="+channel)
 	return job, nil
+}
+
+// leaveEnterpriseChannel stellt den LCM-Host zurück auf den Community-Kanal,
+// wenn er am Enterprise-Kanal hängt und der Zugang endet: Die Vorrang-Regel
+// sperrte sonst jedes LCM-Update aus. Scheitert der Start, bleibt der Kanal
+// von Hand umstellbar.
+func (s *SubscriptionService) leaveEnterpriseChannel(actor string) {
+	settings, err := s.settings.Get()
+	if err != nil || settings.SubscriptionAptChannel != domain.AptChannelEnterprise {
+		return
+	}
+	host := s.lcmHostAptServer()
+	if s.runLcmHostScript == nil || host == nil {
+		slog.Warn("package channel of the LCM host could not be reset to community - switch it by hand")
+		return
+	}
+	script := hostScript(host, communityRevertScript(), "host-apt-channel", "community")
+	if _, err := s.runChannelJob(subAptJobRevert, script, "", domain.AptChannelCommunity, actor); err != nil {
+		slog.Warn("package channel of the LCM host could not be reset to community", "error", err)
+	}
 }

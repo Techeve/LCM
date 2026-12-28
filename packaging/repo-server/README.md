@@ -32,7 +32,6 @@ Die Kanal-Zuordnung trifft die CI (`.gitlab-ci.yml`, Job `deploy:apt` →
 | `lcm-channel` | `/usr/local/sbin/lcm-channel` | **veraltet** - Snapshot-Modell; nur noch bis zur Migration (s. u.) |
 | `lcm-channel-verify` | `/usr/local/sbin/lcm-channel-verify` | prüft je Kanal, ob der veröffentlichte Index zum Repository passt |
 | `set-channel-metadata.sh` | (einmalig ausführen) | gibt jedem Kanal ein eigenes `Origin`/`Label` - Voraussetzung für die Kanaltrennung per apt-Vorrang-Regel |
-| `setup-enterprise.sh` | `<aptly-public>/setup-enterprise.sh` | läuft beim **Kunden**: Key eintragen und auf den Enterprise-Kanal wechseln |
 
 ## Einrichtung der neuen Kanäle (einmalig)
 

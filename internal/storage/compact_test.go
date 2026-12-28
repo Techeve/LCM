@@ -78,9 +78,8 @@ func TestPackField(t *testing.T) {
 			if isPacked(packed) != tt.wantPacked {
 				t.Fatalf("gepackt = %v, erwartet %v", isPacked(packed), tt.wantPacked)
 			}
-			got, err := unpackField(packed)
-			if err != nil || got != tt.in {
-				t.Fatalf("roundtrip: %v, gleich = %v", err, got == tt.in)
+			if unpackField(packed) != tt.in {
+				t.Fatal("roundtrip: Wert verändert")
 			}
 		})
 	}

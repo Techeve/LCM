@@ -15,6 +15,9 @@ import (
 // ausgeschaltete nicht. Speichern lädt den Zeitplaner neu.
 func TestSchedulerStartetDasFensterEinerEingeschaltetenRegel(t *testing.T) {
 	env := newTestEnv(t)
+	gap := services.MinScheduleGap
+	services.MinScheduleGap = time.Second
+	t.Cleanup(func() { services.MinScheduleGap = gap })
 	policies := repositories.NewAgentUpdateRepository(env.DB())
 	var runs atomic.Int32
 	var group atomic.Uint32

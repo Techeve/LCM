@@ -22,6 +22,12 @@ Der Linux-Benutzer-Katalog ist eine globale, gruppenübergreifende Ressource und
 daher **Admin-only**. Manager provisionieren OS-Benutzer weiterhin auf ihre
 eigenen (scope-geprüften) Server, können aber den globalen Katalog nicht
 verwalten.
+
+Zuweisen können sie dabei nur Benutzer, die ein Admin **einer ihrer
+Servergruppen zugeordnet** hat - denn mit der Zuweisung kommen Schlüssel und
+Passwort auf den Server. Eine direkte Zuordnung zu einem Server gibt einen
+Benutzer nicht frei. Für alle anderen antwortet LCM wie bei einer unbekannten
+ID (HTTP&nbsp;404).
 :::
 
 ## Berechtigungsprofile
@@ -46,8 +52,9 @@ Mitgeliefert sind zwei nicht änderbare Profile: **Voll-Administrator** (uneinge
 sudo vergleicht die **komplette** Kommandozeile. `/usr/bin/systemctl restart
 nginx` erlaubt genau das - `/usr/bin/systemctl` dagegen jede Unteraktion auf
 jeder Unit, einschließlich `systemctl edit`, das einen Editor als root öffnet.
-LCM weist deshalb nackte Kommandos ohne Argumente ab und erlaubt keine
-Platzhalter: `apt-get install *` sieht eng aus, erlaubt aber die Installation
+LCM weist deshalb nackte Kommandos ohne Argumente ab (bei Programmen wie
+`systemctl`, `apt-get`, `docker`, `find`, `tar`, `rsync`, `git` oder `dpkg`)
+und erlaubt keine Platzhalter: `apt-get install *` sieht eng aus, erlaubt aber die Installation
 eines beliebigen Pakets - und Paketskripte laufen als root.
 :::
 
@@ -63,8 +70,10 @@ Zwei weitere Vorkehrungen stecken in der Eingabeprüfung:
   danach als root zurückschreibt.
 
 Programme wie Shells, Interpreter, Editoren und Pager gewähren unabhängig von
-ihren Argumenten volle Rechte. LCM verbietet sie nicht, verlangt aber eine
-ausdrückliche Bestätigung je Regel - damit niemand versehentlich vergibt, was
+ihren Argumenten volle Rechte, ebenso Startprogramme wie `timeout`,
+`systemd-run` oder der dynamische Linker und Aufrufe wie `systemctl edit` oder
+`docker run`. LCM verbietet sie nicht, verlangt aber eine ausdrückliche
+Bestätigung je Regel - damit niemand versehentlich vergibt, was
 er nicht vergeben wollte.
 
 ### Regelbausteine
@@ -90,8 +99,8 @@ Ein Baustein bringt drei Dinge mit:
   Anwendung einen neuen zu erzwingen.
 - **Verzeichnisrechte.** Je Zeile ein `modus pfad` (`read`, `readwrite` oder
   `deny`). Erst damit wird aus „den Dienst bedienen" ein „die Anwendung
-  verwalten": Der Unterschied zwischen `nginx neu starten dürfen` und `nginx
-  betreuen` ist der Zugriff auf `/etc/nginx` und `/var/www`. Umgesetzt werden
+  verwalten": Der Unterschied zwischen `Caddy neu starten dürfen` und `Caddy
+  betreuen` ist der Zugriff auf `/etc/caddy`. Umgesetzt werden
   sie über POSIX-ACLs - fehlt auf dem Ziel das Paket `acl`, bleiben sie
   wirkungslos und der Abgleich meldet es.
 
@@ -102,8 +111,8 @@ tatsächlich laufen. Je Dienst gibt es, wo beides Sinn ergibt, **zwei Rollen**:
 
 | Rolle | Was sie kann | Für wen |
 |---|---|---|
-| **… betreiben** | Dienst starten/stoppen/neu laden, Zustand, Journal, Protokollverzeichnis lesen, die Hauptkonfiguration bearbeiten | Bereitschaft, erste Ebene |
-| **… verwalten** | zusätzlich die eigenen Werkzeuge der Anwendung (Konfigurationsprüfung, Neuladen) und Schreibrecht auf Konfigurations- und Datenverzeichnis | Betreuer des Dienstes |
+| **… betreiben** | Dienst starten/stoppen/neu laden, Zustand, Journal, Protokollverzeichnis lesen, wo gefahrlos die Hauptkonfiguration bearbeiten | Bereitschaft, erste Ebene |
+| **… verwalten** | zusätzlich die eigenen Werkzeuge der Anwendung (Konfigurationsprüfung, Neuladen) und Schreibrecht auf Daten- und, wo gefahrlos, Konfigurationsverzeichnis | Betreuer des Dienstes |
 
 Neben den verbreiteten Diensten stehen die **eigenen Techeve-Anwendungen**
 im Katalog: **LCM** selbst, **Form-Gateway** und der **DNS-Editor** samt
@@ -130,8 +139,8 @@ warnt selbst davor. Der Nextcloud-Baustein läuft deshalb als Web-Benutzer,
 und weil der je Distribution anders heißt (`www-data`, `apache`, `wwwrun`),
 steht er an der Variante.
 
-Drei Stellen, an denen der Katalog bewusst weniger gibt, als man erwarten
-könnte - jeweils aus demselben Grund, dass die Regel sonst root wäre:
+An diesen Stellen gibt der Katalog bewusst weniger, als man erwarten könnte,
+weil die Regel sonst root wäre:
 
 - **WireGuard** bekommt keinen Konfigurationszugriff. In einer
   WireGuard-Konfiguration steht `PostUp`; wer sie schreiben darf, führt
@@ -139,9 +148,76 @@ könnte - jeweils aus demselben Grund, dass die Regel sonst root wäre:
 - **Docker** deckt genau EINEN benannten Container ab. Wer `docker`
   allgemein darf, ist faktisch root - ein Container mit eingehängtem
   Wurzelverzeichnis genügt.
-- **HAProxy** hat keine Konfigurationsprüfung: Sie heißt `haproxy -c`, und
-  `-c` ist das Flag, mit dem Shells beliebigen Code ausführen. LCM weist es
-  grundsätzlich ab; der Neustart meldet einen Fehler ohnehin.
+- **nginx** und **Apache**: keine Konfiguration. `load_module`,
+  `LoadModule` oder ein `CustomLog` mit Pipe führen daraus Code als root
+  aus. Die Web-Verzeichnisse bleiben beschreibbar.
+- **HAProxy**: keine Konfiguration (`lua-load`, `user root`) und keine
+  Konfigurationsprüfung - sie heißt `haproxy -c`, und `-c` ist das Flag, mit
+  dem Shells beliebigen Code ausführen. LCM weist es grundsätzlich ab; der
+  Neustart meldet einen Fehler ohnehin.
+- **Postfix** und **Dovecot**: keine Konfiguration. Über `master.cf` bzw.
+  einen `service`-Block starten beide beliebige Programme als root.
+- **Samba** und **Fail2ban**: keine Konfiguration. `root preexec` und
+  `actionban` sind Kommandos, die als root laufen.
+- **MariaDB/MySQL**: keine Konfiguration. Auf Debian/Ubuntu liegt dort das
+  Startskript `debian-start`, das als root läuft, und auch Programme, die
+  root startet, lesen diese Dateien.
+- **BIND**: kein `named-checkconf` und kein `named-checkzone` als root (das
+  eine lädt Module, das andere schreibt beliebige Dateien) und außerhalb von
+  Debian/Ubuntu keine `named.conf`, weil der Dienststart sie als root prüft.
+- **Caddy**: kein `caddy validate` und `caddy reload` als root, weil dabei
+  die im Caddyfile genannten Protokolldateien als root entstehen. Neu geladen
+  wird mit `systemctl reload caddy`.
+- **AdGuard Home**: weder `AdGuardHome.yaml` noch das Datenverzeichnis. Der
+  Dienst läuft als root, und beides lenkt, wohin er schreibt. Verwaltet wird
+  er über seine Weboberfläche.
+- **LCM**: keine `config.json`. Wer sie schreiben darf, hat die Kontrolle über
+  LCM und alle verwalteten Server.
+- **Aptly**: keine `aptly.conf`, weil `aptly` als root läuft und von dort sein
+  Verzeichnis nimmt.
+
+Ebenso fehlt, was Zugangsdaten oder fremde Daten preisgäbe:
+
+- **Docker** und **Podman**: kein `inspect` (Umgebungsvariablen samt
+  Passwörtern).
+- **Nextcloud**: weder Datenverzeichnis (Dateien aller Benutzer) noch
+  Schreibrecht auf `config/` (PHP-Code, der als Web-Benutzer läuft).
+- **mailcow**: kein Lesezugriff auf `data/conf` (Zugangsdaten).
+- **Aptly**: lesbar ist nur der veröffentlichte Baum unter `/var/lib/aptly`,
+  nicht der Rest (Signierschlüssel). Das setzt voraus, dass das Konto durch
+  `/var/lib/aptly` hindurch darf.
+- **Kubernetes-Knoten**: keine Pod-Protokolle unter `/var/log/pods`.
+- **ACL ansehen**: nur `getfacl`, kein Lesezugriff auf die Dateien.
+
+Einige Rollen reichen weiter als der Dienst selbst, und ihre Beschreibung sagt
+das: **Seafile**, **Gitea/Forgejo** und **Odoo verwalten** handeln als deren
+Dienstkonto samt Daten, **PostgreSQL verwalten** kann sich zum
+Datenbank-Superuser machen. **nginx verwalten** und **Apache verwalten**
+schreiben ins Web-Verzeichnis und erreichen damit auch dort liegende
+Anwendungen als Web-Benutzer. **Pakete aktualisieren** erlaubt unter apt genau
+diesen Aufruf (`sudo -l` zeigt ihn):
+
+```bash
+sudo apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+```
+
+Geänderte Konfigurationsdateien bleiben dabei erhalten. Einzelne Debian-Pakete
+stellen trotzdem eigene Rückfragen (debconf, ucf), die eine Shell anbieten:
+Die Rolle gehört nur an Personen, denen Root auf dem Server anvertraut ist.
+
+Wer das Recht trotzdem vergeben will, legt im Profil eine **eigene
+Pfadregel** an, etwa `readwrite /etc/nginx`. Das kommt **root gleich**: Wer so
+ein Profil hat, kann jeden Befehl als root ausführen.
+
+Auf bestehenden Installationen nimmt LCM die früheren Rechte beim nächsten
+Abgleich eines Servers zurück - mit dem System-Sync oder sofort über
+„Benutzer abgleichen". Dabei bleibt zweierlei liegen und ist selbst zu prüfen:
+**Geklonte Bausteine** behalten ihre Rechte, und Dateien, die jemand in einem
+solchen Verzeichnis selbst angelegt hat, gehören ihm weiter
+(`find /etc/nginx ! -user root`). Eingeschränkte Server mit einem Helper aus
+einer früheren Fassung bekommen Kommandos mit Doppelpunkt (das apt-Upgrade,
+die `occ`-Aufrufe) erst nach **Neu verbinden**; bis dahin meldet der Abgleich
+das.
 
 Mitgelieferte Bausteine sind **schreibgeschützt, werden aber gepflegt**: Eine
 neue LCM-Fassung bringt korrigierte Regeln und neue Pfade auch auf
@@ -198,6 +274,11 @@ ersetzt - ein Syntaxfehler dort legt sonst sudo auf dem ganzen System lahm.
 Profile, die auf einem Server nicht mehr gebraucht werden, räumt LCM bei jedem
 Abgleich ab; eine Gruppe mit fremden Mitgliedern bleibt dabei unangetastet.
 
+Lässt sich die neue Datei nicht einrichten, entfernt LCM auch die bisherige:
+Bis zum nächsten gelungenen Abgleich gibt das Profil keine sudo-Rechte, und der
+Abgleich meldet den Fehler. Änderungen an einem Profil oder Baustein bringt LCM
+sofort auf die betroffenen Server.
+
 ### Verzeichnisrechte
 
 Pfadregeln werden über **POSIX-ACLs** gesetzt, ausgestellt auf die Profilgruppe:
@@ -231,7 +312,15 @@ eines Profils mit Pfadregeln steht außerdem an der Servergruppe, wie viele
 ihrer Server ACLs können.
 :::
 
+LCM setzt die Regeln eines Profils von oben nach unten im Baum: Eine
+Verweigerung auf einem Unterordner gilt auch dann, wenn eine Freigabe darüber
+liegt. Führt ein Pfad über einen Symlink, wird er nicht vergeben. Kann der
+Server es (Linux ab 5.10), folgt setfacl auch während des Durchlaufs keinem
+Link.
+
 Aus einem Profil entfernte Pfade werden beim nächsten Abgleich zurückgenommen.
+Gelingt das nicht, meldet der Abgleich einen Fehler, behält Eintrag und Gruppe
+und versucht es erneut.
 Anders als bei den sudoers-Dateien lässt sich das nicht am Server ablesen -
 ACL-Einträge tragen weder Kommentar noch Namenskonvention. LCM merkt sich
 deshalb, welche Pfade es je Server gesetzt hat.
@@ -263,6 +352,10 @@ niemand anzuwenden.
 Gehärtet wird **nicht rekursiv**: Fehlt am Kopf eines Baums das
 Durchgangsrecht, ist alles darunter unerreichbar. Ein `chmod -R` fasste
 stattdessen jede Datei an und wäre kaum zurückzunehmen.
+
+Ein Pfad, der selbst oder weiter oben ein Symlink ist, wird abgelehnt. Die
+Änderungen treffen genau das geprüfte Verzeichnis, auch wenn jemand den Namen
+währenddessen austauscht.
 
 **Nicht jedes Verzeichnis von Hand:** Über *Vorschläge suchen* durchsucht LCM
 die Datenbereiche (`/srv`, `/opt`, `/var/www`, `/data`) und eine kuratierte
@@ -320,6 +413,12 @@ werden. Ohne Chroot begrenzt das Dateisystem - derselbe Maßstab wie bei allen
 anderen Profilrechten.
 :::
 
+Weiterleitungen (TCP, Unix-Sockets, Agent, Tunnel, X11) und ein Terminal sind
+abgeschaltet. LCM ergänzt bei Bedarf die Include-Zeile in `sshd_config`
+(openSUSE liefert keine mit) und lässt sich die Beschränkung von `sshd -T` für
+jedes Konto bestätigen. Gelingt das nicht, lässt LCM das Konto ablaufen und
+meldet den Fehler.
+
 Das Drop-in schließt mit `Match all` ab. Das ist keine Formsache: Die
 Include-Zeile steht in `sshd_config` ganz oben, und ein `Match`-Block gilt bis
 zum nächsten `Match` - ohne den Abschluss rutschte die gesamte restliche
@@ -352,6 +451,55 @@ Statt Keys vorab zu kennen, kann LCM einem Benutzer per E-Mail einen
 auch ohne Login erreichbar) setzt der Benutzer selbst sein Passwort und/oder
 hinterlegt seinen Public-Key. Erst danach wird er auf die Server verteilt.
 
+### So kommt das Passwort auf den Server
+
+LCM speichert das Passwort verschlüsselt und setzt es bei jedem Abgleich auf den
+zugeordneten Servern. Es geht über die Standardeingabe an den Server, nie über
+die Befehlszeile. Lehnt der Server das Passwort ab, scheitert der Abgleich mit
+einer Meldung.
+
+:::caution[Passwörter aus LCM 2.5.2 und älter ändern]
+Bis LCM 2.5.2 stand das Passwort auf Servern mit vollem Zugriff in der
+Befehlszeile. `sudo` schreibt sie in das Anmeldeprotokoll des Servers, bei jedem
+Abgleich erneut. Das Passwort kann dort im Klartext stehen:
+
+- in `/var/log/auth.log` (Debian, Ubuntu) oder `/var/log/secure` (RHEL und
+  verwandte), auch in älteren, rotierten Dateien,
+- im systemd-Journal,
+- auf einem zentralen Protokollserver, wenn der Server seine Protokolle dorthin
+  schickt, und in Sicherungen dieser Dateien.
+
+Ändere deshalb die Passwörter dieser Benutzer: Schick ihnen einen neuen
+Aktivierungslink. Alte Protokolle räumt LCM nicht auf.
+
+**Verbindet sich LCM als `root` oder über den Agent**, läuft kein `sudo`. Das
+Passwort war dort nur während des Abgleichs in der Prozessliste zu sehen.
+
+**Nicht betroffen** sind Benutzer ohne in LCM hinterlegtes Passwort und Server,
+auf denen LCM keine Benutzer abgleicht. Im eingeschränkten Modus geht das
+Passwort schon seit LCM 2.5.0 über die Standardeingabe.
+Die SSH-Historie in LCM zeigt das Passwort nicht, sie schwärzt es.
+:::
+
+### So schreibt LCM die SSH-Schlüssel
+
+Alles in `~/.ssh` erledigt LCM mit den Rechten des Benutzers selbst, nicht als
+`root` (`runuser`, auf Alpine `su`). `.ssh` bekommt die Rechte 700,
+`authorized_keys` 600; Schlüssel außerhalb des LCM-Blocks bleiben stehen.
+
+Gehört `~/.ssh` nicht dem Benutzer, ist `authorized_keys` keine normale Datei
+oder fehlt das Home-Verzeichnis, scheitert der Abgleich für diesen Benutzer mit
+einer Meldung. Seine Rechte setzt LCM trotzdem, und die übrigen Benutzer werden
+normal abgeglichen. Lässt sich beim Sperren der Schlüsselblock nicht entfernen,
+sperrt LCM das Konto trotzdem und schreibt eine Warnung ins Protokoll.
+
+:::caution[Eingeschränkter Modus: Server neu verbinden]
+Dort erledigt das der LCM-Helper auf dem Server. Ein Update von LCM erneuert ihn
+nur auf dem LCM-Host selbst. Alle anderen Server zeigt LCM als „Helper
+veraltet“; verbinde sie neu, bis dahin schreibt der alte Helper die Schlüssel als
+`root`.
+:::
+
 ## Deprovisionieren vor dem Löschen
 
 Ein Benutzer lässt sich erst löschen, wenn er auf **keinem** Server mehr
@@ -363,6 +511,20 @@ unbedachtes Löschen keinen verwaisten OS-Account hinterlassen - und ein
 Server, der beim Deprovisionieren offline ist, fällt auf, statt still
 übersprungen zu werden. Mit dem Benutzer verschwinden auch seine
 hinterlegten Schlüssel und offene Aktivierungslinks.
+
+### Was beim Sperren und Entfernen passiert
+
+LCM entzieht zuerst, was der Benutzer nicht beeinflussen kann: sudo-Regeln,
+Profilgruppen, Passwort und Ablaufdatum. Dann **beendet es alle Sitzungen und
+Prozesse** des Kontos, auch Benutzerdienste und von ihm gestartete
+Hintergrundläufe, und schaltet Linger ab. Nicht gespeicherte Arbeit geht dabei
+verloren. Erst danach folgen der Schlüsselblock und beim Entfernen `userdel -r`.
+
+Bleibt etwas übrig, gilt der Auftrag nicht als erledigt: LCM meldet den Fehler
+und versucht es erneut. Systemkonten (UID unter `UID_MIN`) werden weder
+gelöscht noch abgelaufen gesetzt. Wird ein Server mit Bereinigung entfernt und
+ein verteiltes Konto lässt sich nicht entfernen, bleibt der Server samt
+LCM-Zugang bestehen.
 
 ## Typischer Ablauf
 
@@ -393,7 +555,12 @@ Jede Änderung, die die Berechtigung eines Benutzers betrifft, wirkt sofort:
   **entfernt** (`userdel -r`) - außer der Benutzer ist dort über eine andere
   Gruppe oder direkt weiterhin berechtigt,
 - Server tritt einer Gruppe bei oder verlässt sie → er erbt deren Benutzer
-  bzw. verliert die Konten, zu denen ihn nur diese Gruppe berechtigt hat.
+  bzw. verliert die Konten, zu denen ihn nur diese Gruppe berechtigt hat,
+- eine Gruppe wird aufgelöst → ihre Server verlieren diese Konten ebenso.
+
+Ist der Benutzer-Sync eines Servers abgeschaltet, fasst LCM ihn nicht an, merkt
+sich entzogene Zugänge aber vor und entfernt die Konten, sobald der Sync wieder
+läuft.
 
 ### Rückstand bei nicht erreichbaren Servern
 
@@ -431,10 +598,14 @@ Direkt aus der Übersicht heraus lassen sich Konten verwalten:
 
 - **Sperren** sperrt das Passwort **und** lässt das Konto ablaufen -
   erst das Ablaufdatum blockiert auch SSH-Key-Logins (`usermod -L` allein
-  tut das nicht). Umkehrbar über **Entsperren**.
+  tut das nicht). Offene Sitzungen und Prozesse des Kontos enden dabei.
+  Umkehrbar über **Entsperren**.
 - **Entfernen** löscht das Konto endgültig, samt Home-Verzeichnis.
 - **LCM-Benutzer zuordnen**: einen Katalog-Benutzer direkt auf diesen
   Server zuordnen und sofort einrichten.
+
+Die Aktionen gelten nur für Konten, die in dieser Übersicht stehen; System- und
+Dienstkonten lassen sich darüber nicht ändern.
 
 Geschützt sind `root`, der LCM-Service-User und **LCM-verwaltete Konten** -
 Letztere werden über diese Seite hier (Linux-Benutzer) gepflegt, sonst

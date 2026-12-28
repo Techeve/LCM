@@ -145,6 +145,10 @@ func startListeners(s listenerSetup) (*runtimeListeners, error) {
 		agentGate:  s.agentGate,
 		sharedHost: listenHostOf(s.cfg.SharedTLSListen),
 	}
+	if !listenAddressReadable(s.cfg.SharedTLSListen) {
+		slog.Error("shared_tls_listen is not readable - the shared port listens on 127.0.0.1 only",
+			"value", s.cfg.SharedTLSListen)
+	}
 	r.setAgentAccess(addr.AgentEnabled)
 	r.ui.onOpen = func(addr string) { noteUIPort(s.dataDir, addr) }
 	if s.agentApp != nil {

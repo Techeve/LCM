@@ -37,14 +37,7 @@ func AccountRemediation(settings *services.SettingsService) fiber.Handler {
 			return c.Next()
 		}
 
-		needPassword := user.MustChangePassword
-		need2FA := false
-		if !user.TOTPEnabled {
-			// settings.Get() nur nötig, wenn 2FA überhaupt fehlen könnte.
-			if s, err := settings.Get(); err == nil && s.Requires2FA(user.RoleNames()) {
-				need2FA = true
-			}
-		}
+		needPassword, need2FA := services.PendingRemediation(settings, user)
 		if !needPassword && !need2FA {
 			return c.Next()
 		}

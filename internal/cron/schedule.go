@@ -159,3 +159,22 @@ func newEvery(d time.Duration) every {
 func (e every) Next(t time.Time) time.Time {
 	return t.Add(e.delay - time.Duration(t.Nanosecond()))
 }
+
+// Delay liefert den Abstand eines „@every"-Zeitplans; false bei allen anderen.
+func Delay(s Schedule) (time.Duration, bool) {
+	e, ok := s.(every)
+	return e.delay, ok
+}
+
+// OnClock ist ein fester Abstand, der an der Uhr hängt statt am Zeitpunkt der
+// Anlage: „alle 15 Minuten" läuft zur vollen Viertelstunde. Ein Neuaufbau der
+// Einträge oder ein Neustart verschiebt den nächsten Termin damit nicht.
+func OnClock(delay time.Duration) Schedule {
+	return clockAligned{delay: delay}
+}
+
+type clockAligned struct{ delay time.Duration }
+
+func (c clockAligned) Next(t time.Time) time.Time {
+	return t.Truncate(c.delay).Add(c.delay)
+}

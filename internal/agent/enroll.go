@@ -97,7 +97,7 @@ depend() {
 
 start_pre() {
 	if [ ! -e %s ]; then
-		eerror "lcm-agent ist noch nicht eingerichtet (lcm-agent enroll <url> <token>)."
+		eerror "lcm-agent ist noch nicht eingerichtet (lcm-agent enroll <url> -)."
 		return 1
 	fi
 }
@@ -105,7 +105,9 @@ start_pre() {
 
 // Enroll richtet den Agent ein: Token prüfen, Verbindungstest, Konfiguration
 // schreiben, ggf. Binary+Unit installieren, Dienst aktivieren und starten.
-func Enroll(serverURL, token, version string, log *slog.Logger) error {
+// allowHTTP erlaubt ausdrücklich eine Adresse ohne TLS auf einem anderen
+// Rechner.
+func Enroll(serverURL, token, version string, allowHTTP bool, log *slog.Logger) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("enroll benötigt root (sudo lcm-agent enroll …)")
 	}
@@ -115,6 +117,9 @@ func Enroll(serverURL, token, version string, log *slog.Logger) error {
 	}
 	normalized, err := NormalizeServerURL(serverURL)
 	if err != nil {
+		return err
+	}
+	if err := checkTransport(normalized, allowHTTP); err != nil {
 		return err
 	}
 	cfg := configFromToken(normalized, tok)

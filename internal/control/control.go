@@ -3,13 +3,18 @@
 // ansprechen, ohne dass er neu startet.
 //
 // Das Protokoll ist bewusst klein: eine Zeile JSON als Anfrage
-// (`{"cmd":"tls.reload"}`, bei Bedarf mit `"arg"`), eine Zeile JSON als
-// Antwort, dann schließt der Server. Wer die Buchse öffnen darf, regelt die Dateirechte (0600, Dienst-
-// nutzer und root); eine eigene Anmeldung gibt es nicht.
+// (`{"cmd":"tls.reload","token":"…"}`, bei Bedarf mit `"arg"`), eine Zeile JSON
+// als Antwort, dann schließt der Server. Wer die Buchse öffnen darf, regeln die
+// Dateirechte (0600, Dienstnutzer und root). Zusätzlich verlangt der Server das
+// Token aus TokenName: Kindprozesse des Dienstes laufen als derselbe Benutzer,
+// und Landlock sperrt ihnen die Datei, aber nicht den Verbindungsaufbau.
 package control
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +32,8 @@ import (
 const (
 	// SocketName ist der Dateiname der Buchse im Datenverzeichnis.
 	SocketName = "control.sock"
+	// TokenName ist die Datei neben der Buchse mit dem Token dieses Laufs.
+	TokenName = "control.token"
 
 	// maxRequestBytes begrenzt eine Anfrage; ein Befehl ist eine kurze Zeile.
 	maxRequestBytes = 4096
@@ -51,8 +58,9 @@ var ErrUnreachable = errors.New("steuerbuchse nicht erreichbar")
 // einem Argument (`network.reset` nennt den Endpunkt). Ältere Clients ohne
 // Arg bleiben gültig.
 type Request struct {
-	Cmd string `json:"cmd"`
-	Arg string `json:"arg,omitempty"`
+	Cmd   string `json:"cmd"`
+	Arg   string `json:"arg,omitempty"`
+	Token string `json:"token,omitempty"`
 }
 
 // Response ist die Antwort. Bei OK steht das Ergebnis des Befehls in Result,
@@ -72,6 +80,7 @@ type Handler func(arg string) (any, error)
 type Server struct {
 	listener net.Listener
 	path     string
+	token    string
 	handlers map[string]Handler
 	done     sync.WaitGroup
 }
@@ -92,10 +101,43 @@ func Listen(path string, handlers map[string]Handler) (*Server, error) {
 		_ = listener.Close()
 		return nil, fmt.Errorf("rechte der steuerbuchse setzen: %w", err)
 	}
-	s := &Server{listener: listener, path: path, handlers: handlers}
+	token, err := writeToken(path)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	s := &Server{listener: listener, path: path, token: token, handlers: handlers}
 	s.done.Add(1)
 	safego.Go("control-socket", s.serve)
 	return s, nil
+}
+
+// tokenPath ist die Token-Datei zur Buchse unter socket.
+func tokenPath(socket string) string {
+	return filepath.Join(filepath.Dir(socket), TokenName)
+}
+
+// writeToken legt das Token dieses Laufs an. Die Datei entsteht neu (0600): Was
+// unter dem Namen lag, auch ein Link, wird vorher entfernt.
+func writeToken(socket string) (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("token der steuerbuchse erzeugen: %w", err)
+	}
+	token := hex.EncodeToString(raw)
+	path := tokenPath(socket)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("altes token der steuerbuchse entfernen: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("token der steuerbuchse anlegen: %w", err)
+	}
+	_, err = file.WriteString(token)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return "", fmt.Errorf("token der steuerbuchse schreiben: %w", err)
+	}
+	return token, nil
 }
 
 // removeStaleSocket räumt eine Buchse weg, auf der niemand mehr lauscht. Eine
@@ -125,6 +167,7 @@ func (s *Server) Close() {
 	_ = s.listener.Close()
 	s.done.Wait()
 	_ = os.Remove(s.path)
+	_ = os.Remove(tokenPath(s.path))
 }
 
 func (s *Server) serve() {
@@ -159,6 +202,9 @@ func (s *Server) answer(conn net.Conn) Response {
 	req, err := readRequest(conn)
 	if err != nil {
 		return Response{Error: err.Error()}
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(s.token)) != 1 {
+		return Response{Error: "das token der steuerbuchse fehlt oder passt nicht (" + TokenName + " im datenverzeichnis)"}
 	}
 	handler, ok := s.handlers[req.Cmd]
 	if !ok {
@@ -217,7 +263,9 @@ func CallWithArg(path, cmd, arg string, result any) error {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(callTimeout))
 
-	if err := json.NewEncoder(conn).Encode(Request{Cmd: cmd, Arg: arg}); err != nil {
+	// Fehlt die Datei, läuft noch ein älterer Dienst, der keines verlangt.
+	token, _ := os.ReadFile(tokenPath(path))
+	if err := json.NewEncoder(conn).Encode(Request{Cmd: cmd, Arg: arg, Token: string(token)}); err != nil {
 		return fmt.Errorf("anfrage senden: %w", err)
 	}
 	var resp Response

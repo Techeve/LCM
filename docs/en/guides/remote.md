@@ -82,6 +82,19 @@ mode the listener runs without TLS (HTTP) and without a pin - for local testing
 only.
 :::
 
+### Token and encryption when enrolling
+
+`lcm-agent enroll <agent-url> -` asks for the token, your input stays hidden;
+for scripts there is `--token-file <file>` (create it readable for root only).
+Passing the token itself as an argument still works, but it then shows up in the
+process list, the sudo log and the shell history. Agents up to 2.5.2 know only
+this form.
+
+`enroll` accepts an `http://` address only for the machine itself, because
+without TLS the token and the commands that run as root can be read on the way.
+If you want that anyway, add `--allow-http`. Agents that are already set up keep
+running and warn in the journal when they start.
+
 ## Without a reverse proxy: agent over port 443
 
 The agent needs no proxy in front. In address mode C (or with
@@ -92,7 +105,7 @@ and MCP on one port and tells them apart by name
 the agent like this:
 
 ```sh
-sudo lcm-agent enroll https://agent.example.com <token>
+sudo lcm-agent enroll https://agent.example.com -
 ```
 
 What the agent trusts:
@@ -143,7 +156,7 @@ match, the chain does. The only requirement is that `enroll` is given the
 **public address** the certificate is issued for:
 
 ```sh
-sudo lcm-agent enroll https://lcm.example.com:9320 <token>
+sudo lcm-agent enroll https://lcm.example.com:9320 -
 ```
 
 A self-signed certificate on the proxy fails both paths. Two clean options
@@ -374,6 +387,12 @@ next reconnect (now: `systemctl restart lcm-agent`).
   including the shell; if the agent connection drops, it ends as well). The console
   then has to be reopened. Opening and closing are in the audit log, the
   session itself in the SSH log.
+- **Revocation**: an open console ends as soon as its owner would no longer be
+  allowed to open it - account locked or deleted, signed out or browser session
+  expired, password changed, API key revoked, console permission or server group
+  removed, console disabled, server in maintenance. Changes made in the interface
+  or via the REST API take effect at once, everything else within 10 seconds; the
+  console states the reason.
 
 ## Enrollment token
 
@@ -410,11 +429,11 @@ commands:
    The agent is a static Go binary with no dependencies; the package only
    places it and its systemd unit (an OpenRC script on Alpine). If you want no package at all, fetch the
    bare binary from LCM itself (`GET /api/v1/agent/download/<arch>`).
-3. **Set up the service** (`sudo lcm-agent enroll <agent-url> <token>`) - the
+3. **Set up the service** (`sudo lcm-agent enroll <agent-url> -`) - the
    `<agent-url>` points at the **agent port**, e.g.:
 
    ```sh
-   sudo lcm-agent enroll https://lcm.example.com:9320 eyJhZ2VudF…<token>
+   sudo lcm-agent enroll https://lcm.example.com:9320 -   # asks for the token
    ```
 
 Without a repository: the binary is fetched via `curl` directly from the LCM

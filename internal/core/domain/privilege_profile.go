@@ -203,7 +203,16 @@ var rootEquivalentBinaries = map[string]string{
 	"unshare": "startet Programme in neuen Namespaces", "chroot": "startet Programme in fremder Wurzel",
 	"script": "startet eine Shell", "socat": "startet Programme",
 	"nc": "startet Programme", "ncat": "startet Programme", "netcat": "startet Programme",
-	"xargs": "startet beliebige Programme",
+	"xargs":   "startet beliebige Programme",
+	"timeout": "startet beliebige Programme", "time": "startet beliebige Programme",
+	"nice": "startet beliebige Programme", "ionice": "startet beliebige Programme",
+	"nohup": "startet beliebige Programme", "setsid": "startet beliebige Programme",
+	"stdbuf": "startet beliebige Programme", "flock": "startet beliebige Programme",
+	"chrt": "startet beliebige Programme", "taskset": "startet beliebige Programme",
+	"watch": "startet beliebige Programme", "parallel": "startet beliebige Programme",
+	"unbuffer": "startet beliebige Programme", "run-parts": "startet beliebige Programme",
+	"start-stop-daemon": "startet beliebige Programme", "systemd-run": "startet beliebige Programme",
+	"runuser": "Benutzerwechsel", "sg": "Gruppenwechsel mit Shell",
 
 	"dd": "schreibt beliebige Dateien und Geräte", "tee": "schreibt beliebige Dateien",
 	"cp": "überschreibt beliebige Dateien", "mv": "überschreibt beliebige Dateien",
@@ -229,18 +238,68 @@ var escapeArguments = map[string]string{
 	"--privileged": "hebt die Container-Isolierung auf", "-c": "führt übergebenen Code aus",
 }
 
+// rootSubcommands sind Unteraktionen, die auch ein sonst harmloses Programm
+// zu Root machen: ein Editor als root, eigene Units oder ein Container mit
+// Zugriff auf den Wirt.
+var rootSubcommands = map[string]map[string]string{
+	"systemctl": {"edit": "öffnet einen Editor als root", "link": "bindet eine fremde Unit ein"},
+	"docker":    containerRootSubcommands,
+	"podman":    containerRootSubcommands,
+}
+
+var containerRootSubcommands = map[string]string{
+	"run":    "startet Container mit Zugriff auf den Wirt",
+	"create": "legt Container mit Zugriff auf den Wirt an",
+	"cp":     "kopiert Dateien als root auf den Wirt",
+}
+
+// rootSubcommand sucht eine solche Unteraktion in den Argumenten. „enable"
+// ist nur mit einem Pfad gefährlich: Dann bindet es eine fremde Unit ein.
+func rootSubcommand(binary string, args []string) (string, string, bool) {
+	hasPath := slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "/") })
+	for _, arg := range args {
+		if reason, blocked := rootSubcommands[binary][arg]; blocked {
+			return binary + " " + arg, reason, true
+		}
+		if binary == "systemctl" && hasPath && (arg == "enable" || arg == "reenable") {
+			return binary + " " + arg, "bindet eine fremde Unit ein", true
+		}
+	}
+	return "", "", false
+}
+
 // rootEquivalentBinary sucht ein Programm in rootEquivalentBinaries, auch
 // unter seinen Nebennamen: mit Versionsnummer (python3.11, perl5.36.0,
-// lua5.4) und mit Variante hinter einem Punkt (vim.basic, vim.tiny). Der
-// Helper rechnet in profile_rule_ok genauso.
+// lua5.4), mit Variante hinter einem Punkt (vim.basic, vim.tiny) und mit
+// Architektur hinter der Version (perl5.36-x86_64-linux-gnu). Der Helper
+// rechnet in profile_rule_ok genauso.
 func rootEquivalentBinary(name string) (string, string, bool) {
-	unversioned := strings.TrimRight(name, "0123456789.")
-	for _, candidate := range []string{name, unversioned, beforeDot(name), beforeDot(unversioned)} {
+	if isDynamicLoader(name) {
+		return name, "dynamischer Linker, startet beliebige Programme", true
+	}
+	unversioned := unversionedName(name)
+	candidates := []string{name, unversioned, beforeDot(name), beforeDot(unversioned)}
+	if stem, _, found := strings.Cut(name, "-"); found && unversionedName(stem) != stem {
+		candidates = append(candidates, unversionedName(stem))
+	}
+	for _, candidate := range candidates {
 		if reason, blocked := rootEquivalentBinaries[candidate]; blocked {
 			return candidate, reason, true
 		}
 	}
 	return "", "", false
+}
+
+// unversionedName kappt eine angehängte Versionsnummer (python3.11: python).
+func unversionedName(name string) string { return strings.TrimRight(name, "0123456789.") }
+
+// isDynamicLoader erkennt den dynamischen Linker (ld.so, ld-linux-x86-64.so.2,
+// ld-musl-….so.1): Er startet das Programm, das man ihm nennt.
+func isDynamicLoader(name string) bool {
+	if strings.HasPrefix(name, "ld.so") || strings.HasPrefix(name, "ld64.so") {
+		return true
+	}
+	return strings.HasPrefix(name, "ld-") && strings.Contains(name, ".so")
 }
 
 // beforeDot liefert den Namen bis zum ersten Punkt (vim.basic: vim).
@@ -259,7 +318,11 @@ func RootEquivalentBinaries() []string { return sortedKeys(rootEquivalentBinarie
 // Helper wie RootEquivalentBinaries).
 func EscapeArguments() []string { return sortedKeys(escapeArguments) }
 
-func sortedKeys(m map[string]string) []string {
+// NeedsArgumentsBinaries liefert die Programme aus needsArguments sortiert
+// (für den Helper wie RootEquivalentBinaries).
+func NeedsArgumentsBinaries() []string { return sortedKeys(needsArguments) }
+
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -285,6 +348,17 @@ var needsArguments = map[string]bool{
 	"zypper": true, "pacman": true, "apk": true,
 	"docker": true, "podman": true, "ufw": true, "firewall-cmd": true,
 	"nft": true, "iptables": true, "ip": true,
+	// Mit frei wählbaren Argumenten starten diese Programme Befehle, laden
+	// Pakete oder schreiben beliebige Dateien.
+	"find": true, "tar": true, "rsync": true, "cpio": true, "zip": true,
+	"git": true, "make": true, "ssh": true, "scp": true, "curl": true, "wget": true,
+	"dpkg": true, "rpm": true, "microdnf": true,
+}
+
+// requiresArguments meldet, ob das Programm - auch mit Versionsnummer wie
+// dnf5 - nur mit festen Argumenten erlaubt ist.
+func requiresArguments(binary string) bool {
+	return needsArguments[binary] || needsArguments[unversionedName(binary)]
 }
 
 // ValidProfileSlug prüft den technischen Namen eines Profils.
@@ -390,7 +464,7 @@ func ValidateSudoCommand(cmd string, allowRootEquivalent bool) error {
 	// ergänzt (NormalizeSudoCommand) und machte die Prüfung sonst wirkungslos -
 	// `/usr/bin/systemctl --no-pager` erlaubt weiterhin jede Unteraktion auf
 	// jeder Unit und ist damit vollwertiger Root-Zugriff.
-	if needsArguments[binary] && !hasRealArguments(fields[1:]) {
+	if requiresArguments(binary) && !hasRealArguments(fields[1:]) {
 		return ErrSudoCommandNoArgs
 	}
 	if allowRootEquivalent {
@@ -404,8 +478,15 @@ func ValidateSudoCommand(cmd string, allowRootEquivalent bool) error {
 			return &ErrRootEquivalent{Binary: arg, Reason: reason}
 		}
 	}
+	if call, reason, blocked := rootSubcommand(binary, fields[1:]); blocked {
+		return &ErrRootEquivalent{Binary: call, Reason: reason}
+	}
 	return nil
 }
+
+// SudoersCommand schreibt ein geprüftes Kommando so, wie sudoers es liest:
+// Einen unmaskierten Doppelpunkt in den Argumenten weist visudo ab.
+func SudoersCommand(cmd string) string { return strings.ReplaceAll(cmd, ":", `\:`) }
 
 // protectedPaths sind Pfade, auf die weder eine Pfadregel noch eine
 // sudoedit-Regel zeigen darf: An ihnen hängt der Betrieb des Systems oder der
@@ -414,7 +495,8 @@ func ValidateSudoCommand(cmd string, allowRootEquivalent bool) error {
 var protectedPaths = []string{
 	"/", "/bin", "/boot", "/dev", "/lib", "/lib64", "/proc", "/sbin", "/sys",
 	"/usr", "/etc/sudoers", "/etc/sudoers.d", "/etc/shadow", "/etc/passwd",
-	"/etc/group", "/etc/ssh", "/root", "/var/lib/lcm",
+	"/etc/group", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/passwd-",
+	"/etc/group-", "/etc/ssh", "/root", "/etc/lcm", "/etc/lcm-agent", "/var/lib/lcm", "/var/lib/lcm-agent",
 }
 
 // isProtectedPath meldet, ob der Pfad selbst geschützt ist oder unter einem
@@ -471,6 +553,12 @@ var rootEquivalentPaths = []string{
 	"/etc/sysctl*", "/etc/rc*", "/etc/network", "/etc/NetworkManager", "/etc/dhcp",
 	"/etc/security", "/etc/xinetd*", "/etc/polkit-1", "/etc/dbus-1", "/etc/nsswitch.conf",
 	"/etc/docker", "/var/lib/dpkg", "/var/lib/docker",
+	// Quellen und Konfiguration der übrigen Paketverwaltungen.
+	"/etc/yum*", "/etc/dnf", "/etc/zypp", "/etc/pacman*", "/etc/apk", "/etc/rpm", "/var/lib/rpm",
+	// Kernel-Hooks, Bootloader und OpenRC führen auch das als root aus.
+	"/etc/kernel", "/etc/grub.d", "/etc/default/grub", "/etc/local.d", "/etc/conf.d",
+	// Netzwerk-Skripte von RHEL und SUSE.
+	"/etc/sysconfig/network*",
 	"/home/" + DefaultServiceUser,
 }
 

@@ -1,8 +1,11 @@
 package router_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -127,18 +130,72 @@ func TestRumpfBudgetVorDemLesen(t *testing.T) {
 		t.Errorf("chunked auf /auth/login: erwartet 411, bekam %d", resp.StatusCode)
 	}
 
-	// Der Upload-Pfad ist ausgenommen: derselbe große Rumpf scheitert dort
-	// nicht am Budget (sondern erst im Handler an der fehlenden Datei).
+	// Das große Limit gilt dem Formular des Backup-Uploads: Ein großes
+	// Formular scheitert dort nicht am Budget (sondern erst im Handler),
+	// derselbe Rumpf als JSON schon.
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
+	const upload = "/api/v1/system/backups/restore-upload"
+	contentType, form := archiveForm(t, 2<<20)
+	resp = doRequestWithHeaders(t, app, "POST", upload, admin, form, map[string]string{"Content-Type": contentType})
+	if resp.StatusCode == 413 || resp.StatusCode == 411 {
+		t.Errorf("Formular des Backup-Uploads darf nicht am Budget scheitern, bekam %d", resp.StatusCode)
+	}
 	big.Seek(0, 0)
-	req = httptest.NewRequest("POST", "/api/v1/system/backups/restore-upload", big)
+	req = httptest.NewRequest("POST", upload, big)
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-LCM-Session", admin)
 	resp, err = app.Test(req, testRequestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode == 413 || resp.StatusCode == 411 {
-		t.Errorf("Backup-Upload darf nicht am Budget scheitern, bekam %d", resp.StatusCode)
+	if resp.StatusCode != 413 {
+		t.Errorf("JSON über 1 MiB am Backup-Upload: erwartet 413, bekam %d", resp.StatusCode)
+	}
+}
+
+// archiveForm baut ein Formular mit einer Datei der angegebenen Größe.
+func archiveForm(t *testing.T, size int) (contentType, body string) {
+	t.Helper()
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	file, err := form.CreateFormFile("archive", "sicherung.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("A"), size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return form.FormDataContentType(), buf.String()
+}
+
+// TestKomprimierterRumpfWirdAbgewiesen: Die Budgets zählen übertragene Bytes,
+// Fiber entpackt danach bis zum BodyLimit. Ein gepackter Rumpf wird deshalb
+// gar nicht angenommen.
+func TestKomprimierterRumpfWirdAbgewiesen(t *testing.T) {
+	app := newTestApp(t)
+	var packed bytes.Buffer
+	zw := gzip.NewWriter(&packed)
+	zw.Write([]byte(`{"username":"admin","password":"` + strings.Repeat("x", 32<<20) + `"}`))
+	zw.Close()
+
+	cases := []struct {
+		encoding, body string
+		status         int
+	}{
+		{"gzip", packed.String(), 415},
+		{"identity, GZip", packed.String(), 415},
+		{"br", "x", 415},
+		{"identity", `{"username":"admin","password":"falsch"}`, 401},
+	}
+	for _, tc := range cases {
+		headers := map[string]string{"Content-Type": "application/json", "Content-Encoding": tc.encoding}
+		resp := doRequestWithHeaders(t, app, "POST", "/api/v1/auth/login", "", tc.body, headers)
+		if resp.StatusCode != tc.status {
+			t.Errorf("Content-Encoding %q: erwartet %d, bekam %d", tc.encoding, tc.status, resp.StatusCode)
+		}
 	}
 }
 
@@ -184,19 +241,10 @@ func TestZweitfaktorChallengeGiltEinmal(t *testing.T) {
 	app := newTestApp(t)
 	token := loginToken(t, app, "admin", "test-admin-passwort")
 
-	r := doRequest(t, app, "POST", "/api/v1/auth/2fa/setup", token, "")
-	if r.StatusCode != 200 {
-		t.Fatalf("2fa setup: %d", r.StatusCode)
-	}
-	var setup struct {
-		Secret string `json:"secret"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&setup); err != nil {
-		t.Fatal(err)
-	}
+	secret := startTOTP(t, app, token)
 	now := time.Now()
 	codeAt := func(d time.Duration) string {
-		code, err := totp.Code(setup.Secret, now.Add(d))
+		code, err := totp.Code(secret, now.Add(d))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,15 +254,15 @@ func TestZweitfaktorChallengeGiltEinmal(t *testing.T) {
 		t.Fatalf("2fa enable: %d", r.StatusCode)
 	}
 
-	r = doRequest(t, app, "POST", "/api/v1/auth/login", "", `{"username":"admin","password":"test-admin-passwort"}`)
+	r := doRequest(t, app, "POST", "/api/v1/auth/login", "", `{"username":"admin","password":"test-admin-passwort"}`)
 	var step struct {
 		Challenge string `json:"challenge"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&step); err != nil || step.Challenge == "" {
 		t.Fatalf("login liefert keine challenge (status %d): %v", r.StatusCode, err)
 	}
-	// Der Code der Aktivierung ist verbraucht; die Nachbarperioden liegen im
-	// Prüffenster und sind noch unbenutzt.
+	// Der Code der Aktivierung ist verbraucht; der der nächsten Periode liegt
+	// im Prüffenster und ist neuer.
 	if r := doRequest(t, app, "POST", "/api/v1/auth/login/2fa", "", `{"challenge":"`+step.Challenge+`","code":"`+codeAt(30*time.Second)+`"}`); r.StatusCode != 200 {
 		t.Fatalf("2. Schritt mit gültigem Code: erwartet 200, bekam %d", r.StatusCode)
 	}

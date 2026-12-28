@@ -177,10 +177,15 @@ export class SrvToolInstall extends LitElement {
     const lapis = this.#lapis.data ?? [];
     const consoleReady = this.#console.data === true;
     const missing = t('serverSecurity.install.lapi.missing');
+    // Ohne das Recht an den Einstellungen liefert der Server nur die eine
+    // zentrale LAPI und nie den Console-Key.
+    const admin = auth.can('settings:manage');
+    const remoteMissing = admin ? missing : t('serverSecurity.install.lapi.remoteAdmin');
+    const consoleMissing = admin ? missing : t('serverSecurity.install.lapi.consoleAdmin');
     return [
       { id: 'local', label: t('serverSecurity.install.lapi.local'), description: t('serverSecurity.install.lapi.localText') },
-      { id: 'remote', label: t('serverSecurity.install.lapi.remote'), description: lapis.length > 0 ? t('serverSecurity.install.lapi.remoteText') : missing, disabled: lapis.length === 0 },
-      { id: 'console', label: t('serverSecurity.install.lapi.console'), description: consoleReady ? t('serverSecurity.install.lapi.consoleText') : missing, disabled: !consoleReady },
+      { id: 'remote', label: t('serverSecurity.install.lapi.remote'), description: lapis.length > 0 ? t('serverSecurity.install.lapi.remoteText') : remoteMissing, disabled: lapis.length === 0 },
+      { id: 'console', label: t('serverSecurity.install.lapi.console'), description: consoleReady ? t('serverSecurity.install.lapi.consoleText') : consoleMissing, disabled: !consoleReady },
     ];
   }
 

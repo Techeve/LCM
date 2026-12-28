@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -38,6 +39,30 @@ func (s *SettingsService) ListAptCaches() ([]domain.AptCache, error) {
 	return s.aptCaches.List()
 }
 
+// SelectableAptCaches sind die Caches zur Auswahl. Ohne das Recht an den
+// Einstellungen fehlen in den Adressen die Zugangsdaten - ausgewählt wird über
+// die ID.
+func (s *SettingsService) SelectableAptCaches(settingsAccess bool) ([]domain.AptCache, error) {
+	caches, err := s.aptCaches.List()
+	if err != nil || settingsAccess {
+		return caches, err
+	}
+	for i := range caches {
+		caches[i].URL = withoutUserinfo(caches[i].URL)
+	}
+	return caches, nil
+}
+
+// withoutUserinfo nimmt Benutzer und Passwort aus einer Adresse.
+func withoutUserinfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
 // SaveAptCache legt einen Cache an (ID 0) oder aktualisiert ihn.
 func (s *SettingsService) SaveAptCache(in AptCacheInput, actor string) (*domain.AptCache, error) {
 	cache := &domain.AptCache{}
@@ -66,7 +91,7 @@ func (s *SettingsService) SaveAptCache(in AptCacheInput, actor string) (*domain.
 	if err := s.aptCaches.Save(cache); err != nil {
 		return nil, err
 	}
-	s.audit.Log(actor, "apt-cache.save", "apt_cache", cache.ID, cache.Name+" ("+cache.URL+")")
+	s.audit.Log(actor, "apt-cache.save", "apt_cache", cache.ID, cache.Name+" ("+withoutUserinfo(cache.URL)+")")
 	return cache, nil
 }
 

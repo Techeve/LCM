@@ -65,9 +65,10 @@ func WriteHTML(w io.Writer, r *Report, d *Data) error {
 		return err
 	}
 	return reportTmpl.Execute(w, htmlPage{
-		Title:      "lcm-probe " + hostName(d),
+		// text/template maskiert nichts, und der Hostname kommt aus dem Journal.
+		Title:      "lcm-probe " + html.EscapeString(hostName(d)),
 		Range:      clock(r.From) + " bis " + clock(r.To) + " (" + duration(r.To.Sub(r.From)) + ")",
-		Host:       hostName(d),
+		Host:       html.EscapeString(hostName(d)),
 		Stats:      headlineStats(r),
 		UplotCSS:   uplotCSS,
 		UplotJS:    uplotJS,

@@ -7,7 +7,7 @@ Description=LCM Remote Agent (connects this server outbound to the LCM server)
 Documentation=https://gitlab.techeve.de/techeve/lcm
 After=network-online.target
 Wants=network-online.target
-# Without enrollment (lcm-agent enroll <url> <token>) the service does not
+# Without enrollment (lcm-agent enroll <url> -) the service does not
 # start - so the package can safely be pre-installed.
 ConditionPathExists=/etc/lcm-agent/agent.json
 # Never give up: after any number of crashes systemd keeps restarting the

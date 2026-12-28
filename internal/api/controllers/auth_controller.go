@@ -175,7 +175,7 @@ func toProfile(u *domain.User) *userProfile {
 // Schritt (/auth/login/2fa) verifiziert den TOTP-Code.
 func (ctrl *AuthController) Login(c fiber.Ctx) error {
 	var req loginRequest
-	if err := bindBody(c, &req); err != nil {
+	if err := bindLoginBody(c, &req); err != nil {
 		return err
 	}
 	if req.Username == "" || req.Password == "" {
@@ -209,7 +209,16 @@ func (ctrl *AuthController) Login(c fiber.Ctx) error {
 		return ctrl.loginLocked(c, retry, req.Username)
 	}
 
-	user, err := ctrl.auth.VerifyPassword(req.Username, req.Password)
+	var user *domain.User
+	var err error
+	if services.WithPasswordSlot(c.Context(), func() {
+		user, err = ctrl.auth.VerifyPassword(req.Username, req.Password)
+	}) != nil {
+		// Abgewiesen, bevor etwas berechnet wurde: kein Fehlversuch.
+		ctrl.guard.uncount(ipKey, maxLoginFails)
+		ctrl.guard.uncount(userKey, maxAccountFails)
+		return middlewares.PasswordBusy(c)
+	}
 	if err != nil {
 		// Der Versuch ist durch beginAttempt bereits verbucht.
 		if errors.Is(err, services.ErrInvalidCredentials) || errors.Is(err, services.ErrUserInactive) {
@@ -307,6 +316,16 @@ func (ctrl *AuthController) revokePreviousSession(c fiber.Ctx) {
 	}
 }
 
+// bindLoginBody nimmt für die Anmeldung nur JSON an: Diesen Typ kann ein
+// Formular auf einer fremden Seite nicht senden, ohne dass der Browser vorher
+// nachfragt - sonst meldete sie den Besucher in einem fremden Konto an.
+func bindLoginBody(c fiber.Ctx, out any) error {
+	if !c.Is("json") {
+		return apierr.InvalidBody
+	}
+	return bindBody(c, out)
+}
+
 // loginLocked beantwortet einen Anmeldeversuch in laufender Sperre.
 func (ctrl *AuthController) loginLocked(c fiber.Ctx, retry time.Duration, username string) error {
 	c.Set("Retry-After", retryAfterSeconds(retry))
@@ -324,7 +343,7 @@ type verify2FARequest struct {
 // eröffnet die Sitzung.
 func (ctrl *AuthController) LoginTOTP(c fiber.Ctx) error {
 	var req verify2FARequest
-	if err := bindBody(c, &req); err != nil {
+	if err := bindLoginBody(c, &req); err != nil {
 		return err
 	}
 	if err := checkLines(lineField{"challenge", req.Challenge, maxPathLen}, lineField{"code", req.Code, maxNameLen}); err != nil {
@@ -354,9 +373,30 @@ func (ctrl *AuthController) LoginTOTP(c fiber.Ctx) error {
 	return ctrl.finishLogin(c, user, "second_factor", "totp")
 }
 
+type setupTOTPRequest struct {
+	// CurrentPassword: Eine Sitzung allein darf keinen zweiten Faktor setzen,
+	// sonst sperrte sie den Kontoinhaber aus.
+	CurrentPassword string `json:"current_password"`
+}
+
 // SetupTOTP - POST /api/v1/auth/2fa/setup (RequireAuth)
 func (ctrl *AuthController) SetupTOTP(c fiber.Ctx) error {
 	user := middlewares.CurrentUser(c)
+	var req setupTOTPRequest
+	if err := bindBody(c, &req); err != nil {
+		return err
+	}
+	if err := checkLine("current_password", req.CurrentPassword, maxPasswordLen); err != nil {
+		return err
+	}
+	matches := func() bool {
+		_, err := ctrl.auth.VerifyPassword(user.Username, req.CurrentPassword)
+		return err == nil
+	}
+	if err := guardPassword(c, ctrl.guard, user.ID, matches, errPasswordIncorrect); err != nil {
+		middlewares.SecurityEvent(c, "2fa.setup.denied", "user", user.Username)
+		return err
+	}
 	res, err := ctrl.totp.Setup(user.ID)
 	if err != nil {
 		if errors.Is(err, services.ErrTOTPAlreadyOn) {
@@ -384,6 +424,10 @@ func (ctrl *AuthController) EnableTOTP(c fiber.Ctx) error {
 	if err := ctrl.totp.Enable(user.ID, req.Code); err != nil {
 		return map2FAError(err)
 	}
+	// Die übrigen Sitzungen entstanden ohne den zweiten Faktor.
+	current := middlewares.CurrentSessionID(c)
+	ctrl.auth.RevokeOtherSessions(user.ID, current)
+	ctrl.events.CloseOtherSessions(user.ID, current)
 	middlewares.SecurityEvent(c, "2fa.enabled.ok", "user", user.Username)
 	return c.JSON(fiber.Map{"status": "enabled"})
 }

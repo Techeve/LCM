@@ -35,8 +35,8 @@ export function changeOwnPassword(userId: number, change: PasswordChange): Promi
   return api.post(`/api/v1/users/${userId}/reset-password`, change);
 }
 
-export function startTotpSetup(): Promise<TotpSetup> {
-  return api.post<TotpSetup>('/api/v1/auth/2fa/setup');
+export function startTotpSetup(currentPassword: string): Promise<TotpSetup> {
+  return api.post<TotpSetup>('/api/v1/auth/2fa/setup', { current_password: currentPassword });
 }
 
 export function enableTotp(code: string): Promise<void> {
