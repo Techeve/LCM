@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -28,6 +29,11 @@ const DefaultHandshakeTimeout = 10 * time.Second
 // Verbindungen beliebig viele Goroutinen binden; darüber wird neu Ankommendes
 // sofort geschlossen.
 const DefaultMaxPendingHandshakes = 256
+
+// DefaultMaxPendingPerSource begrenzt dasselbe je Quelle (IPv4-Adresse oder
+// IPv6-/64), damit eine allein nicht alle Plätze besetzt. Ein Handshake dauert
+// Millisekunden; auch viele Agenten hinter einer NAT-Adresse kommen so durch.
+const DefaultMaxPendingPerSource = 64
 
 // Refuse ist das Ergebnis von Config.Resolve für einen Namen, dessen Dienst
 // ausgeschaltet ist: Die Verbindung wird nach dem Handshake geschlossen und
@@ -66,6 +72,11 @@ type Config struct {
 	HandshakeTimeout time.Duration
 	// MaxPendingHandshakes: 0 oder kleiner = DefaultMaxPendingHandshakes.
 	MaxPendingHandshakes int
+	// MaxPendingPerSource: 0 oder kleiner = DefaultMaxPendingPerSource.
+	MaxPendingPerSource int
+	// Unlimited nimmt Quellen von der Grenze je Quelle aus, etwa den eigenen
+	// Reverse-Proxy; nil = keine.
+	Unlimited func(netip.Addr) bool
 	// Logger: nil = slog.Default().
 	Logger *slog.Logger
 }
@@ -77,12 +88,15 @@ type Router struct {
 	fallback   string
 	timeout    time.Duration
 	maxPending int
+	perSource  int
+	unlimited  func(netip.Addr) bool
 	logger     *slog.Logger
 
 	mu      sync.Mutex
 	targets map[string]*targetListener
 	raw     net.Listener
-	pending map[net.Conn]struct{} // Verbindungen vor der Übergabe
+	pending map[net.Conn]netip.Prefix // Verbindungen vor der Übergabe
+	sources map[netip.Prefix]int      // davon je begrenzter Quelle
 	closed  bool
 	wg      sync.WaitGroup
 }
@@ -95,6 +109,9 @@ func New(cfg Config) *Router {
 	if cfg.MaxPendingHandshakes <= 0 {
 		cfg.MaxPendingHandshakes = DefaultMaxPendingHandshakes
 	}
+	if cfg.MaxPendingPerSource <= 0 {
+		cfg.MaxPendingPerSource = DefaultMaxPendingPerSource
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -104,9 +121,12 @@ func New(cfg Config) *Router {
 		fallback:   cfg.Fallback,
 		timeout:    cfg.HandshakeTimeout,
 		maxPending: cfg.MaxPendingHandshakes,
+		perSource:  cfg.MaxPendingPerSource,
+		unlimited:  cfg.Unlimited,
 		logger:     cfg.Logger,
 		targets:    map[string]*targetListener{},
-		pending:    map[net.Conn]struct{}{},
+		pending:    map[net.Conn]netip.Prefix{},
+		sources:    map[netip.Prefix]int{},
 	}
 }
 
@@ -211,19 +231,23 @@ func (r *Router) isClosed() bool {
 // Router ist geschlossen, die Verbindung ist zu. Ist die Grenze für
 // Handshakes erreicht, wird nur diese Verbindung verworfen.
 func (r *Router) start(raw net.Conn) bool {
+	source := r.limitedSource(raw.RemoteAddr())
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		_ = raw.Close()
 		return false
 	}
-	if len(r.pending) >= r.maxPending {
+	if len(r.pending) >= r.maxPending || source.IsValid() && r.sources[source] >= r.perSource {
 		r.mu.Unlock()
 		r.logger.Debug("shared port: too many pending handshakes, connection dropped", "remote", raw.RemoteAddr().String())
 		_ = raw.Close()
 		return true
 	}
-	r.pending[raw] = struct{}{}
+	r.pending[raw] = source
+	if source.IsValid() {
+		r.sources[source]++
+	}
 	r.wg.Add(1)
 	r.mu.Unlock()
 	go r.handle(raw)
@@ -259,8 +283,32 @@ func (r *Router) handle(raw net.Conn) {
 
 func (r *Router) release(raw net.Conn) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if source := r.pending[raw]; source.IsValid() {
+		if r.sources[source]--; r.sources[source] <= 0 {
+			delete(r.sources, source)
+		}
+	}
 	delete(r.pending, raw)
-	r.mu.Unlock()
+}
+
+// limitedSource ist die Quelle, für die addr zählt: die IPv4-Adresse, bei IPv6
+// das /64. Der Nullwert heißt: keine Grenze je Quelle.
+func (r *Router) limitedSource(addr net.Addr) netip.Prefix {
+	peer, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return netip.Prefix{}
+	}
+	ip := peer.Addr().Unmap().WithZone("")
+	if r.unlimited != nil && r.unlimited(ip) {
+		return netip.Prefix{}
+	}
+	bits := 64
+	if ip.Is4() {
+		bits = 32
+	}
+	source, _ := ip.Prefix(bits)
+	return source
 }
 
 // targetFor wählt das angeschlossene Ziel für einen Namen, sonst den Fallback.

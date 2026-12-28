@@ -164,3 +164,47 @@ func TestUpgradeLimitErfolgreicheAnmeldungMarkiertIP(t *testing.T) {
 		t.Fatal("erfolgreiche Anmeldung muss die IP markieren")
 	}
 }
+
+// Viele verschiedene Quellen füllen die Tabelle nicht über ihre Grenze hinaus;
+// ein bekannter Agent behält auch dann sein eigenes Limit.
+func TestUpgradeLimitTabelleIstBegrenzt(t *testing.T) {
+	l, known, clock := newTestLimiter()
+	clock.advance(upgradeGracePeriod)
+	l.capacity = 3
+	for i := range 3 {
+		l.allow(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}).String())
+	}
+
+	allowed := 0
+	for i := range 100 {
+		if l.allow(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}).String()) {
+			allowed++
+		}
+	}
+	if allowed != upgradeLimitUnknown || len(l.buckets) != 4 {
+		t.Fatalf("voll: durchgelassen %d (erwartet %d), Einträge %d (erwartet 4)", allowed, upgradeLimitUnknown, len(l.buckets))
+	}
+
+	known.markRemote("192.0.2.7:1")
+	if got := countAllowed(l, "192.0.2.7", 1000); got != upgradeLimitKnown {
+		t.Errorf("bekannter Agent: %d, erwartet %d", got, upgradeLimitKnown)
+	}
+
+	clock.advance(upgradeWindow)
+	if !l.allow("203.0.113.200") || len(l.buckets) != 1 {
+		t.Errorf("nach dem Fenster muss Platz sein, Einträge %d", len(l.buckets))
+	}
+}
+
+// Unbekannte IPv6-Quellen zählen je /64.
+func TestUpgradeLimitIPv6JeNetz(t *testing.T) {
+	l, _, clock := newTestLimiter()
+	clock.advance(upgradeGracePeriod)
+	got := countAllowed(l, "2001:db8:1:2::1", 50) + countAllowed(l, "2001:db8:1:2:ffff::9", 50)
+	if got != upgradeLimitUnknown {
+		t.Errorf("ein /64: %d durchgelassen, erwartet %d", got, upgradeLimitUnknown)
+	}
+	if !l.allow("2001:db8:1:3::1") {
+		t.Error("ein anderes /64 hat sein eigenes Limit")
+	}
+}

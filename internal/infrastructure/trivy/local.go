@@ -1,6 +1,7 @@
 package trivy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +22,7 @@ type localRunner struct {
 	binary    string        // Pfad/Name des Trivy-Binaries (z.B. "trivy")
 	cacheDir  string        // Vuln-DB-Cache (z.B. <state>/trivy)
 	timeout   time.Duration // Zeitlimit je SBOM-Scan
+	maxOutput int           // größter Bericht, den ein Lauf liefern darf
 	refresher *DBRefresher
 }
 
@@ -39,7 +41,7 @@ func newLocal(binary, cacheDir string) *localRunner {
 	if binary == "" {
 		binary = "trivy"
 	}
-	l := &localRunner{binary: binary, cacheDir: cacheDir, timeout: sbomTimeout}
+	l := &localRunner{binary: binary, cacheDir: cacheDir, timeout: sbomTimeout, maxOutput: maxSidecarResponse}
 	l.refresher = NewDBRefresher(cacheDir, l.downloadDB)
 	return l
 }
@@ -164,14 +166,38 @@ func imageScanArgs(cacheDir, ref string) []string {
 // run führt den Aufruf aus und liefert stdout; stderr landet im Fehlertext.
 func (l *localRunner) run(ctx context.Context, allowNet bool, readFiles []string, args ...string) ([]byte, error) {
 	cmd := l.command(ctx, allowNet, readFiles, args...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr := &cappedBuffer{limit: l.maxOutput}, &cappedBuffer{limit: maxStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return []byte(stdout.String()), nil
+	if stdout.truncated {
+		return nil, fmt.Errorf("der bericht von trivy ist größer als %d MiB", l.maxOutput>>20)
+	}
+	return stdout.data.Bytes(), nil
 }
+
+// maxStderr begrenzt, was von den Meldungen eines Laufs behalten wird.
+const maxStderr = 1 << 20 // 1 MiB
+
+// cappedBuffer behält höchstens limit Byte und verwirft den Rest, damit das
+// Programm trotzdem zu Ende läuft. bytes.Buffer ist nicht eingebettet: Dessen
+// ReadFrom nähme io.Copy sonst an der Grenze vorbei.
+type cappedBuffer struct {
+	data      bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	keep := min(len(p), b.limit-b.data.Len())
+	b.truncated = b.truncated || keep < len(p)
+	b.data.Write(p[:keep])
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string { return b.data.String() }
 
 // sbomScanArgs baut die Aufrufzeile des SBOM-Scans.
 //
@@ -262,9 +288,9 @@ func (l *localRunner) updateDB(ctx context.Context) (DBUpdate, error) {
 // also frei.
 func (l *localRunner) downloadDB(ctx context.Context, cacheDir string) (string, error) {
 	cmd := l.command(ctx, true, nil, "image", "--download-db-only", "--cache-dir", cacheDir)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr := &cappedBuffer{limit: maxStderr}, &cappedBuffer{limit: maxStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
 
 	// Trivy schreibt seinen Fortschritt auf stderr - der gehört ins

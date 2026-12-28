@@ -120,6 +120,9 @@ type Hub struct {
 	onOnline func(server *domain.Server)
 	// tracker ordnet Kommandos ihren Jobs zu (WithJobTracker). Optional.
 	tracker JobTracker
+	// networkAllowed sagt, ob sich ein Agent von dieser Adresse anmelden darf
+	// (WithNetworkCheck). Optional.
+	networkAllowed func(netip.Addr) bool
 
 	mu sync.Mutex
 	// online hält je AgentID den aktuell verbundenen Broker-Client. Der
@@ -131,6 +134,8 @@ type Hub struct {
 	// connectedAt ist der Zeitpunkt, zu dem der Agent seine jüngste Verbindung
 	// aufgebaut hat.
 	connectedAt map[string]time.Time
+	// inventories zählt die Inventare der aktuellen Verbindung je AgentID.
+	inventories map[string]inventoryCount
 	pending     map[string]*pendingReq // Request-ID → Warteplatz
 	// conns hält je AgentID die offenen agentConns. Trennt sich ein Agent ohne
 	// wire.CapabilityJobs, werden ALLE seine Conns geschlossen - sonst würde ein
@@ -205,6 +210,7 @@ func New(servers *repositories.ServerRepository, log *slog.Logger) *Hub {
 		knownIPs:    newKnownAgentIPs(),
 		online:      map[string]*mqtt.Client{},
 		connectedAt: map[string]time.Time{},
+		inventories: map[string]inventoryCount{},
 		pending:     map[string]*pendingReq{},
 		conns:       map[string]map[*agentConn]struct{}{},
 		sockets:     map[net.Conn]struct{}{},
@@ -277,6 +283,24 @@ func (h *Hub) WithJobTracker(t JobTracker) *Hub {
 	return h
 }
 
+// WithNetworkCheck prüft die Netzliste auch bei der Anmeldung: Der HTTP-Upgrade
+// kann noch vor ihrer letzten Änderung liegen. Setzen, bevor Agenten sich
+// verbinden können.
+func (h *Hub) WithNetworkCheck(allowed func(netip.Addr) bool) *Hub {
+	h.networkAllowed = allowed
+	return h
+}
+
+// fromAllowedNetwork bewertet die Gegenadresse ("ip:port"). Eine unlesbare
+// Adresse gilt als unbekannt und damit nur bei leerer Liste als erlaubt.
+func (h *Hub) fromAllowedNetwork(remote string) bool {
+	if h.networkAllowed == nil {
+		return true
+	}
+	ap, _ := netip.ParseAddrPort(remote)
+	return h.networkAllowed(ap.Addr().Unmap())
+}
+
 // Start erstellt und startet den eingebetteten Broker (ohne Listener) und
 // richtet die Inline-Subscriptions für Ergebnisse und Inventar ein.
 func (h *Hub) Start() error {
@@ -293,12 +317,10 @@ func (h *Hub) Start() error {
 	if err := h.broker.Serve(); err != nil {
 		return fmt.Errorf("mqtt-broker starten: %w", err)
 	}
-	// Ergebnisse und Inventar aller Agents zentral einsammeln (Inline-
-	// Client, umgeht die ACL-Prüfung der echten Clients).
+	// Ergebnisse aller Agents zentral einsammeln (Inline-Client, umgeht die
+	// ACL-Prüfung der echten Clients). Das Inventar nimmt agentHook.OnPublished
+	// entgegen: Ein Abonnement erfährt nicht, von welcher Verbindung es stammt.
 	if err := h.broker.Subscribe("lcm/a/+"+wire.TopicResSuf, 1, h.handleResult); err != nil {
-		return err
-	}
-	if err := h.broker.Subscribe("lcm/a/+"+wire.TopicInvSuf, 2, h.handleInventory); err != nil {
 		return err
 	}
 	if err := h.broker.Subscribe("lcm/a/+"+wire.TopicTTOSuf, 3, h.handleTTY); err != nil {
@@ -622,8 +644,36 @@ func (h *Hub) lateResult(agentID string, res wire.Result) {
 		"recorded_on_job", recorded)
 }
 
-// handleInventory übernimmt Version/Hostinfo eines frisch verbundenen Agents.
-func (h *Hub) handleInventory(cl *mqtt.Client, sub packets.Subscription, pk packets.Packet) {
+// maxInventoriesPerConn: Der Agent meldet sein Inventar einmal je Verbindung.
+// Mehr als diese verarbeitet LCM nicht - jedes schreibt in die Datenbank.
+const maxInventoriesPerConn = 5
+
+type inventoryCount struct {
+	cl *mqtt.Client
+	n  int
+}
+
+// countInventory zählt ein Inventar auf der aktuellen Verbindung des Agents.
+// first: das erste dieser Verbindung; ok: noch im Rahmen.
+func (h *Hub) countInventory(agentID string) (first, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current := h.online[agentID]
+	if current == nil {
+		return true, true
+	}
+	count := h.inventories[agentID]
+	if count.cl != current {
+		count = inventoryCount{cl: current}
+	}
+	count.n++
+	h.inventories[agentID] = count
+	return count.n == 1, count.n <= maxInventoriesPerConn
+}
+
+// handleInventory übernimmt Version/Hostinfo eines frisch verbundenen Agents. cl
+// ist die Verbindung, über die das Inventar kam.
+func (h *Hub) handleInventory(cl *mqtt.Client, pk packets.Packet) {
 	defer safego.Recover("mqtt:handle-inventory", nil)
 	var inv wire.Inventory
 	if err := json.Unmarshal(pk.Payload, &inv); err != nil {
@@ -631,6 +681,10 @@ func (h *Hub) handleInventory(cl *mqtt.Client, sub packets.Subscription, pk pack
 	}
 	inv = boundedInventory(inv)
 	agentID := wire.AgentIDFromTopic(pk.TopicName)
+	first, ok := h.countInventory(agentID)
+	if !ok {
+		return
+	}
 	agent := agentcaps.FromInventory(inv)
 	// Hub-Zustand (Fähigkeiten, offene Aufrufe, Anpingen) braucht die Serverzeile
 	// nicht und läuft daher auch ohne sie.
@@ -648,7 +702,7 @@ func (h *Hub) handleInventory(cl *mqtt.Client, sub packets.Subscription, pk pack
 	// Inventar sendet der Agent NACH dem Abonnieren des Kommando-Topics,
 	// die cmd-Subscription ist also garantiert aktiv (sonst ginge das erste
 	// Scan-Kommando bei CleanSession verloren).
-	if h.onOnline != nil && server != nil {
+	if first && h.onOnline != nil && server != nil {
 		// Startet den vollständigen Scan-Pfad (RefreshAll) - der wertet
 		// Ausgaben des fremden Servers aus und gehört daher abgesichert.
 		safego.Go("agent-online:"+server.Name, func() { h.onOnline(server) })
@@ -848,7 +902,7 @@ func (h *Hub) rememberCapabilities(agentID string, agent agentcaps.Agent) {
 // zählt nicht.
 func (h *Hub) failUnreachable(cl *mqtt.Client, agentID string, agent agentcaps.Agent, known []string) {
 	h.mu.Lock()
-	if cl != nil && h.online[agentID] != cl {
+	if h.online[agentID] != cl {
 		h.mu.Unlock()
 		return
 	}
@@ -1225,7 +1279,7 @@ func (a *agentHook) ID() string { return "lcm-agents" }
 func (a *agentHook) Provides(b byte) bool {
 	switch b {
 	case mqtt.OnConnectAuthenticate, mqtt.OnACLCheck,
-		mqtt.OnSessionEstablished, mqtt.OnDisconnect:
+		mqtt.OnSessionEstablished, mqtt.OnPublished, mqtt.OnDisconnect:
 		return true
 	}
 	return false
@@ -1260,12 +1314,41 @@ func (a *agentHook) OnConnectAuthenticate(cl *mqtt.Client, pk packets.Packet) (o
 	if subtle.ConstantTimeCompare([]byte(presented), []byte(server.AgentTokenHash)) != 1 {
 		return false
 	}
+	// Erst nach dem Token-Vergleich, damit ohne gültiges Token nichts verraten
+	// wird.
+	if !ownWill(agentID, pk) {
+		a.hub.log.Warn("security", "event", "agent.will.rejected", "server", server.Name,
+			"ip", cl.Net.Remote, "will_topic", clippedTopic(pk.Connect.WillTopic))
+		return false
+	}
+	if !a.hub.fromAllowedNetwork(cl.Net.Remote) {
+		a.hub.log.Warn("security", "event", "agent.network.rejected", "server", server.Name,
+			"ip", cl.Net.Remote)
+		return false
+	}
 	// Nur eine erfolgreiche Anmeldung macht die IP zur bekannten Agent-IP.
 	a.hub.knownIPs.markRemote(cl.Net.Remote)
 	if guarded, ok := cl.Net.Conn.(*preAuthConn); ok {
 		guarded.authenticated()
 	}
 	return true
+}
+
+// ownWill meldet, ob das Testament (Last Will) höchstens auf das eigene
+// Status-Topic zeigt. Der Broker veröffentlicht es beim Verbindungsabriss
+// selbst und fragt dabei die ACL NICHT: Ein Testament auf das cmd- oder
+// tty-Topic eines anderen Agents käme dort als Kommando an.
+func ownWill(agentID string, pk packets.Packet) bool {
+	return !pk.Connect.WillFlag || pk.Connect.WillTopic == wire.TopicStatus(agentID)
+}
+
+// clippedTopic kürzt ein fremdbestimmtes Topic fürs Protokoll.
+func clippedTopic(topic string) string {
+	const maxLen = 80
+	if len(topic) <= maxLen {
+		return topic
+	}
+	return strings.ToValidUTF8(topic[:maxLen], "")
 }
 
 // OnACLCheck sperrt Agents auf ihr eigenes Subtree: subscribe nur die
@@ -1290,6 +1373,15 @@ func (a *agentHook) OnSessionEstablished(cl *mqtt.Client, pk packets.Packet) {
 		return
 	}
 	a.hub.agentConnected(cl)
+}
+
+// OnPublished läuft für jede angenommene Nachricht, nach der ACL-Prüfung: Ein
+// Agent erreicht hier nur sein eigenes Inventar.
+func (a *agentHook) OnPublished(cl *mqtt.Client, pk packets.Packet) {
+	defer safego.Recover("mqtt-hook:published", nil)
+	if !cl.Net.Inline && pk.TopicName == wire.TopicInv(cl.ID) {
+		a.hub.handleInventory(cl, pk)
+	}
 }
 
 func (a *agentHook) OnDisconnect(cl *mqtt.Client, err error, expire bool) {

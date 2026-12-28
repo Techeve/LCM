@@ -106,12 +106,16 @@ function asText(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** 401-Antworten, die nur die Eingabe ablehnen: Die Sitzung besteht weiter. */
+const REJECTED_INPUT = new Set(['auth.password_incorrect', 'auth.password_required_for_email', 'auth.totp_invalid', 'auth.totp_reused']);
+
 async function toApiError(response: Response, options: RequestOptions): Promise<ApiError> {
   const body = await response.json().catch(() => null);
   const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
   const params = record.params && typeof record.params === 'object' ? (record.params as ErrorParams) : {};
   const message = asText(record.error) || response.statusText || `HTTP ${response.status}`;
-  if (response.status === 401 && !options.anonymous) unauthorizedListeners.forEach((listener) => listener());
+  const expired = response.status === 401 && !REJECTED_INPUT.has(asText(record.code));
+  if (expired && !options.anonymous) unauthorizedListeners.forEach((listener) => listener());
   return new ApiError(response.status, asText(record.code), params, message);
 }
 

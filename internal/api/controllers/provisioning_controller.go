@@ -98,7 +98,8 @@ func (ctrl *ProvisioningController) ConsumeActivationLink(c fiber.Ctx) error {
 // ---- Server ↔ User -----------------------------------------------------------
 
 // AssignUser - POST /api/v1/servers/:id/assign-user (servers:write)
-// Ordnet einen Linux-Benutzer direkt einem Server zu.
+// Ordnet einen Linux-Benutzer direkt einem Server zu; Gruppenverwalter nur
+// solche, die ihren Gruppen zugeordnet sind.
 func (ctrl *ProvisioningController) AssignUser(c fiber.Ctx) error {
 	return ctrl.serverUserAction(c, true)
 }
@@ -124,7 +125,7 @@ func (ctrl *ProvisioningController) serverUserAction(c fiber.Ctx, assign bool) e
 		return mapServerError(err)
 	}
 	if assign {
-		err = ctrl.prov.AssignLinuxUserToServer(server, req.LinuxUserID, actor(c))
+		err = ctrl.prov.AssignLinuxUserToServer(scopeFor(c), server, req.LinuxUserID, actor(c))
 	} else {
 		err = ctrl.prov.RemoveLinuxUserFromServer(server, req.LinuxUserID, actor(c))
 	}

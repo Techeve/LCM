@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,17 @@ func (w *fakeWS) WriteMessage(kind int, _ []byte) error {
 	}
 	return nil
 }
+
+func (w *fakeWS) WriteControl(kind int, data []byte, _ time.Time) error {
+	return w.WriteMessage(kind, data)
+}
+
+func (w *fakeWS) NetConn() net.Conn { return deadlineConn{} }
+
+// deadlineConn nimmt nur die Schreibfrist entgegen.
+type deadlineConn struct{ net.Conn }
+
+func (deadlineConn) SetWriteDeadline(time.Time) error { return nil }
 
 func (w *fakeWS) SetReadDeadline(t time.Time) error {
 	if !t.After(time.Now()) {

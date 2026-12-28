@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -83,6 +84,23 @@ func TestOnConnectAuthenticate(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Eine Verbindung, die vor einer engeren Liste offen war, darf sich danach
+// nicht mehr anmelden.
+func TestAnmeldungNurAusErlaubtenNetzen(t *testing.T) {
+	allowed := netip.MustParseAddr("192.0.2.10")
+	hub, server, secret := newTestHubWith(t, func(h *Hub) {
+		h.WithNetworkCheck(func(a netip.Addr) bool { return a == allowed })
+	})
+	hook := &agentHook{hub: hub}
+	for remote, want := range map[string]bool{"192.0.2.10:4000": true, "198.51.100.7:4000": false, "unlesbar": false} {
+		cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
+		cl.Net.Remote = remote
+		if got := hook.OnConnectAuthenticate(cl, connectPacket(server.AgentID, secret)); got != want {
+			t.Errorf("%s: got %v, want %v", remote, got, want)
+		}
 	}
 }
 

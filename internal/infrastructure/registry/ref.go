@@ -2,6 +2,8 @@ package registry
 
 import (
 	"errors"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -41,7 +43,7 @@ func ParseImageRef(ref string) (host, repo, tag string, err error) {
 	if i := strings.LastIndex(rest, ":"); i > strings.LastIndex(rest, "/") {
 		rest, tag = rest[:i], rest[i+1:]
 	}
-	if rest == "" || tag == "" {
+	if !validRef(host, rest, tag) {
 		return "", "", "", errors.New("ungültige image-referenz: " + ref)
 	}
 
@@ -49,6 +51,29 @@ func ParseImageRef(ref string) (host, repo, tag string, err error) {
 		rest = "library/" + rest // offizielle Images liegen unter library/
 	}
 	return host, rest, tag, nil
+}
+
+// Die Teile wandern in eine URL, und die Referenz stammt vom verwalteten
+// Server: Erlaubt sind nur die Zeichen, die Docker selbst zulässt.
+var (
+	hostPattern = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?$`)
+	repoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+	tagPattern  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+)
+
+func validRef(host, repo, tag string) bool {
+	segments := strings.Split(repo, "/")
+	return hostPattern.MatchString(host) && repoPattern.MatchString(repo) && tagPattern.MatchString(tag) &&
+		!slices.Contains(segments, ".") && !slices.Contains(segments, "..")
+}
+
+// TargetHost ist der Host, zu dem ein Zugriff auf ref verbindet, ohne Port.
+func TargetHost(ref string) (string, error) {
+	host, _, _, err := ParseImageRef(ref)
+	if err != nil {
+		return "", err
+	}
+	return hostname(apiHost(host)), nil
 }
 
 // apiHost liefert den API-Endpunkt einer Registry - Docker Hub nutzt

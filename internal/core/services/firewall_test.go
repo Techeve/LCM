@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/core/services"
 	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/storage/repositories"
 )
@@ -492,5 +493,77 @@ func TestEnforceRuleAppliedOnHealthPing(t *testing.T) {
 	}
 	if !strings.Contains(job2.Output, "firewall ok") {
 		t.Errorf("health-job sollte 'firewall ok' melden:\n%s", job2.Output)
+	}
+}
+
+// lcmHostTest macht den Testserver zum LCM-Host, mit Oberfläche und Agent.
+func lcmHostTest(t *testing.T, env *testEnv) uint {
+	t.Helper()
+	id := joinTestServer(t, env, "lcm-host")
+	if err := env.DB().Model(&domain.Server{}).Where("id = ?", id).Updates(map[string]any{"host": "127.0.0.1", "ssh_port": 22}).Error; err != nil {
+		t.Fatal(err)
+	}
+	env.Servers.WithLcmListeners(func() ([]domain.ListeningPort, error) {
+		return []domain.ListeningPort{
+			{Port: 9310, Proto: "tcp", LcmRoles: []string{domain.LcmRoleUI}},
+			{Port: 9320, Proto: "tcp", LcmRoles: []string{domain.LcmRoleAgent}},
+		}, nil
+	})
+	return id
+}
+
+// TestFirewallAmLcmHostBehaeltEigenePorts: „Anwenden“ ohne eigene Regel sperrte
+// bisher die Oberfläche aus. Der abgeschaltete MCP bleibt zu.
+func TestFirewallAmLcmHostBehaeltEigenePorts(t *testing.T) {
+	env := newTestEnv(t)
+	id := lcmHostTest(t, env)
+	env.Dialer.Responses["then echo ufw"] = sshx.FakeResponse{Output: "ufw\n"}
+	env.Dialer.Responses["ufw status verbose"] = sshx.FakeResponse{Output: "Status: active\n"}
+	env.Dialer.Commands = nil
+
+	job, err := env.Servers.ConfigureFirewall(repositories.ScopeAll(), id, true, "[]", domain.FirewallSSHSources{}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitForJob(t, env, job.ID); done.Status != domain.JobStatusSuccess {
+		t.Fatalf("job: %s", done.Output)
+	}
+	all := strings.Join(env.Dialer.Commands, "\n")
+	for _, want := range []string{"port 9310", "port 9320"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("%q fehlt:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "port 9330") {
+		t.Errorf("abgeschalteter MCP freigegeben:\n%s", all)
+	}
+	server, _ := env.Servers.Get(repositories.ScopeAll(), id)
+	if server.FirewallRules != "[]" {
+		t.Errorf("eigene Ports als Regel gespeichert: %q", server.FirewallRules)
+	}
+	if server.FirewallAllowedPorts != "9310,9320" || !strings.Contains(server.FirewallFound, "LCM selbst: GUI") {
+		t.Errorf("anzeige: ports %q, stand %q", server.FirewallAllowedPorts, server.FirewallFound)
+	}
+}
+
+// TestRefreshLiestNftables: wie bei ufw stehen die vorhandenen Freigaben danach
+// am Server, auch ohne eigene LCM-Tabelle.
+func TestRefreshLiestNftables(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	env.Dialer.Responses["then echo ufw"] = sshx.FakeResponse{Output: "nftables\n"}
+	env.Dialer.Responses["nft list ruleset"] = sshx.FakeResponse{Output: "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tudp dport 51820 accept\n\t\ttcp dport 443 accept\n\t}\n}\n"}
+
+	if _, err := env.Servers.RefreshAll(repositories.ScopeAll(), id, "admin"); err != nil {
+		t.Fatalf("refresh-all: %v", err)
+	}
+	waitServerJob(t, env, id, services.JobTypeFullRefresh)
+
+	server, _ := env.Servers.Get(repositories.ScopeAll(), id)
+	if server.FirewallActive {
+		t.Error("ohne LCM-Tabelle gilt die LCM-Firewall nicht als aktiv")
+	}
+	if server.FirewallAllowedPorts != "443,51820" || !strings.Contains(server.FirewallFound, `"proto":"udp"`) {
+		t.Errorf("ports %q, stand %q", server.FirewallAllowedPorts, server.FirewallFound)
 	}
 }

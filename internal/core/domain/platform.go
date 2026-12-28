@@ -38,6 +38,12 @@ type osRelease struct {
 // Ubuntu = 5 Jahre Standard-Support für LTS, 9 Monate für Interim-Releases;
 // Debian = ~3 Jahre + LTS-Phase (~5 Jahre insgesamt).
 var ubuntuReleases = map[string]osRelease{
+	// Ältere Releases: distro-info-data (ubuntu.csv), abgerufen am 28.12.2026.
+	"12.04": {eol: "2017-04", lts: true},
+	"14.04": {eol: "2019-04", lts: true},
+	"22.10": {eol: "2023-07"},
+	"23.04": {eol: "2024-01"},
+	"23.10": {eol: "2024-07"},
 	"16.04": {eol: "2021-04", lts: true},
 	"18.04": {eol: "2023-05", lts: true},
 	"20.04": {eol: "2025-05", lts: true},
@@ -50,6 +56,8 @@ var ubuntuReleases = map[string]osRelease{
 }
 
 var debianReleases = map[string]osRelease{
+	"7":  {eol: "2018-05"}, // Ende des LTS: wiki.debian.org/LTS
+	"8":  {eol: "2020-06"},
 	"9":  {eol: "2022-06"},
 	"10": {eol: "2024-06"},
 	"11": {eol: "2026-08"},
@@ -65,10 +73,19 @@ var debianReleases = map[string]osRelease{
 // CentOS Stream läuft davor: Es ist der Vorlauf zur nächsten Minor-Version und
 // endet mit dem Full Support der zugehörigen RHEL-Fassung.
 var rhelReleases = map[string]osRelease{
+	"5":  {eol: "2017-03"}, // access.redhat.com/articles/4038291
+	"6":  {eol: "2020-11"},
 	"7":  {eol: "2024-06"},
 	"8":  {eol: "2029-05"},
 	"9":  {eol: "2032-05"},
 	"10": {eol: "2035-05"},
+}
+
+// CentOS Linux (nicht Stream): www.centos.org/centos-linux-eol und
+// www.redhat.com/en/topics/linux/centos-linux-eol.
+var centosLinuxReleases = map[string]osRelease{
+	"7": {eol: "2024-06"},
+	"8": {eol: "2021-12"},
 }
 
 var centosStreamReleases = map[string]osRelease{
@@ -135,6 +152,9 @@ func OSSupportStatus(osID, versionID, osName string, now time.Time) OSSupportInf
 	case "centos":
 		rel = majorVersion(rel)
 		table, recommended, distroName = centosStreamReleases, centosRecommended, "CentOS Stream"
+		if isCentOSLinux(rel, osName) {
+			table, distroName = centosLinuxReleases, "CentOS Linux"
+		}
 	default:
 		return OSSupportInfo{} // unbekannte Distribution - keine Aussage
 	}
@@ -160,7 +180,7 @@ func OSSupportStatus(osID, versionID, osName string, now time.Time) OSSupportInf
 	info.SummaryParams = map[string]string{
 		"os":          distroName + " " + rel + ltsTag,
 		"eol":         entry.eol,
-		"recommended": distroName + " " + recommended,
+		"recommended": recommendedName(distroName, recommended),
 	}
 	switch {
 	case !supported:
@@ -169,7 +189,7 @@ func OSSupportStatus(osID, versionID, osName string, now time.Time) OSSupportInf
 		info.SummaryKey = "osEol"
 		info.Summary = distroName + " " + rel + ltsTag +
 			" wird seit " + entry.eol + " nicht mehr mit Sicherheitsupdates versorgt (End-of-Life). Upgrade auf " +
-			distroName + " " + recommended + " dringend empfohlen."
+			info.SummaryParams["recommended"] + " dringend empfohlen."
 	case eolSoon(entry.eol, now):
 		// Support endet in weniger als einem Monat - ebenfalls kritisch, damit
 		// der Betreiber das Upgrade rechtzeitig VOR dem EOL einplant.
@@ -178,7 +198,7 @@ func OSSupportStatus(osID, versionID, osName string, now time.Time) OSSupportInf
 		info.SummaryKey = "osEolSoon"
 		info.Summary = distroName + " " + rel + ltsTag +
 			" erreicht in weniger als einem Monat das Support-Ende (" + entry.eol + "). Upgrade auf " +
-			distroName + " " + recommended + " dringend empfohlen."
+			info.SummaryParams["recommended"] + " dringend empfohlen."
 	case info.UpToDate:
 		info.SummaryKey = "osCurrent"
 		info.Summary = distroName + " " + rel + ltsTag +
@@ -186,9 +206,24 @@ func OSSupportStatus(osID, versionID, osName string, now time.Time) OSSupportInf
 	default:
 		info.SummaryKey = "osNewerAvailable"
 		info.Summary = distroName + " " + rel + ltsTag +
-			" - unterstützt bis " + entry.eol + ". Neuere Version " + distroName + " " + recommended + " verfügbar."
+			" - unterstützt bis " + entry.eol + ". Neuere Version " + info.SummaryParams["recommended"] + " verfügbar."
 	}
 	return info
+}
+
+// isCentOSLinux trennt CentOS Linux von CentOS Stream: Beide melden
+// ID="centos", bei Version 8 entscheidet nur der Name.
+func isCentOSLinux(majorRelease, osName string) bool {
+	return majorRelease == "7" || majorRelease == "8" && strings.Contains(strings.ToLower(osName), "centos linux")
+}
+
+// recommendedName benennt das Ziel eines Upgrades; CentOS Linux hat keinen
+// Nachfolger unter eigenem Namen.
+func recommendedName(distroName, version string) string {
+	if distroName == "CentOS Linux" {
+		distroName = "CentOS Stream"
+	}
+	return distroName + " " + version
 }
 
 // eolInFuture meldet, ob das EOL-Datum ("YYYY-MM") noch in der Zukunft liegt

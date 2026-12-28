@@ -25,6 +25,10 @@ var (
 	// (fehlender Host, ungültige Webhook-URL, …) - der Controller übersetzt
 	// sie in ein 422 statt eines generischen Serverfehlers.
 	ErrChannelConfigInvalid = errors.New("ungültige kanal-konfiguration")
+	// ErrChannelSecretRenew: Das gespeicherte Geheimnis (SMTP-Passwort,
+	// Ziel-URL) gehört zu dem Ziel, für das es eingegeben wurde. Nach einem
+	// Wechsel darf es nicht an das neue gehen.
+	ErrChannelSecretRenew = fmt.Errorf("%w: beim wechsel von typ oder mailserver passwort bzw. url neu eingeben", ErrChannelConfigInvalid)
 )
 
 // NotificationService verwaltet die Benachrichtigungskanäle (Provider-
@@ -137,10 +141,14 @@ func (s *NotificationService) Update(id uint, in ChannelInput, actor string) (*d
 	} else if taken {
 		return nil, ErrChannelNameTaken
 	}
+	old := *channel
 	channel.Name = name
 	channel.Type = in.Type
 	channel.Enabled = in.Enabled
 	channel.Config = in.Config
+	if in.Secret == "" && old.SecretEnc != "" && changesSecretOwner(old, *channel) {
+		return nil, ErrChannelSecretRenew
+	}
 	if err := s.validateConfig(*channel, s.effectiveSecret(channel, in.Secret)); err != nil {
 		return nil, err
 	}
@@ -156,6 +164,16 @@ func (s *NotificationService) Update(id uint, in ChannelInput, actor string) (*d
 	}
 	s.audit.Log(actor, "notification-channel.update", "notification-channel", id, name)
 	return channel, nil
+}
+
+// changesSecretOwner meldet, dass das gespeicherte Geheimnis nach der Änderung
+// an ein anderes Ziel ginge: Der Typ wechselt, oder ein E-Mail-Kanal bekommt
+// einen anderen Server, Zugang oder eine andere Verschlüsselung.
+func changesSecretOwner(old, updated domain.NotificationChannel) bool {
+	if old.Type != updated.Type {
+		return true
+	}
+	return old.Type == domain.ChannelTypeEmail && !notify.SameSMTPAccess(old.Config, updated.Config)
 }
 
 // Delete entfernt einen Kanal, sofern ihn keine Alarmregel referenziert.

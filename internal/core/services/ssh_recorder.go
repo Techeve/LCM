@@ -179,6 +179,27 @@ func (c *recordingConn) KeyExchange() string { return c.inner.KeyExchange() }
 // stdin-Inhalt (z.B. ein sudo-Passwort) wird BEWUSST nicht mitgeschrieben -
 // nur das Kommando (redigiert) landet im Protokoll.
 func (c *recordingConn) RunStdin(cmd, stdin string) (string, int, error) {
+	return c.record(cmd, stdin, false)
+}
+
+// runWithheld führt ein Kommando aus, dessen Ausgabe Geheimnisse enthält: Ins
+// Protokoll kommt das Kommando, statt der Ausgabe nur ein Vermerk.
+func runWithheld(conn sshx.Conn, cmd string) (string, int, error) {
+	if rc, ok := conn.(*recordingConn); ok {
+		return rc.record(cmd, "", true)
+	}
+	return conn.Run(cmd)
+}
+
+// storedOutput ist die Fassung der Ausgabe, die ins Protokoll geht.
+func storedOutput(out string, withhold bool) string {
+	if withhold {
+		return domain.SSHOutputWithheld
+	}
+	return truncateOutput(redactSecrets(out))
+}
+
+func (c *recordingConn) record(cmd, stdin string, withhold bool) (string, int, error) {
 	if trivialCommands[strings.TrimSpace(cmd)] {
 		out, code, err := c.inner.RunStdin(cmd, stdin)
 		// Nicht mitschreiben - aber Fehler zählen weiter: Scheitert
@@ -198,12 +219,15 @@ func (c *recordingConn) RunStdin(cmd, stdin string) (string, int, error) {
 		Running:      true,
 	}
 	stored := c.logs.StartCommand(entry) == nil
-	stop := c.watchOutput(entry, stored)
+	stop := func() {}
+	if !withhold {
+		stop = c.watchOutput(entry, stored)
+	}
 	out, code, err := c.inner.RunStdin(cmd, stdin)
 	stop()
 
 	entry.DurationMs = time.Since(entry.StartedAt).Milliseconds()
-	entry.Output = truncateOutput(redactSecrets(out))
+	entry.Output = storedOutput(out, withhold)
 	entry.ExitCode = code
 	entry.Running = false
 	if err != nil {

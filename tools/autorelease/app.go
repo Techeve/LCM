@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -63,18 +64,22 @@ func (a *app) remoteBranchExists(branch string) bool {
 }
 
 // openMergeRequestFrom sucht einen offenen MR in target, dessen Quell-Branch
-// mit prefix beginnt (oder genau so heißt).
-func (a *app) openMergeRequestFrom(target, prefix string) (MergeRequest, bool, error) {
+// passt. MRs aus Forks zählen nicht: Ihren Branch-Namen wählt ein Fremder.
+func (a *app) openMergeRequestFrom(target string, matches func(source string) bool) (MergeRequest, bool, error) {
 	mrs, err := a.api.OpenMergeRequests(target)
 	if err != nil {
 		return MergeRequest{}, false, err
 	}
 	for _, mr := range mrs {
-		if strings.HasPrefix(mr.SourceBranch, prefix) {
+		if mr.SourceProjectID == mr.TargetProjectID && matches(mr.SourceBranch) {
 			return mr, true, nil
 		}
 	}
 	return MergeRequest{}, false, nil
+}
+
+func withPrefix(prefix string) func(string) bool {
+	return func(source string) bool { return strings.HasPrefix(source, prefix) }
 }
 
 // autoMergeRetries: Der MR bekommt seine Pipeline erst einen Moment nach dem
@@ -110,8 +115,12 @@ func retryable(status int) bool {
 
 // healAutoMerge schaltet Automerge an einem schon offenen MR noch einmal ein,
 // ohne zu warten: Ist ein früherer Lauf davor gescheitert, bliebe der MR sonst
-// ewig offen. Ein Fehler ist hier nur eine Meldung wert.
+// ewig offen. Ein Fehler ist hier nur eine Meldung wert. Von Hand angelegte MRs
+// (ohne das Label der Automatik) bleiben, wie sie sind.
 func (a *app) healAutoMerge(mr MergeRequest) {
+	if !slices.Contains(mr.Labels, labelRelease) {
+		return
+	}
 	if err := a.api.EnableAutoMerge(mr); err != nil {
 		a.logf("Automerge an %s nicht (erneut) einschaltbar: %v", mr.WebURL, err)
 	}

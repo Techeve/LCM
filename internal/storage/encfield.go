@@ -52,11 +52,7 @@ func (aesgcmSerializer) Scan(ctx context.Context, field *schema.Field, dst refle
 	}
 	if s != "" && fieldCipher != nil {
 		if plain, err := fieldCipher.DecryptString(s); err == nil {
-			unpacked, err := unpackField(plain)
-			if err != nil {
-				return fmt.Errorf("%s: %w", field.DBName, err)
-			}
-			s = unpacked
+			s = unpackField(plain)
 		}
 		// Fehler: s bleibt der Rohwert (Legacy-Klartext) - bewusst tolerant.
 	}

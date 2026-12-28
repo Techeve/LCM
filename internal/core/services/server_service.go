@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,9 +94,10 @@ type ServerService struct {
 	cipher   *crypto.Cipher
 	dialer   sshx.Dialer
 	recorder *SSHRecorder
-	linux    *repositories.LinuxUserRepository // read-only, für die Bereinigung beim Entfernen
-	groups   *repositories.GroupRepository     // für die Auto-Zuordnung neuer Server zur System-Gruppe
-	scanner  VulnScanner                       // CVE-Scanner (Trivy), optional
+	linux    *repositories.LinuxUserRepository       // read-only, für die Bereinigung beim Entfernen
+	pending  *repositories.PendingUserSyncRepository // vorgemerkte Entzüge, ebenfalls zu bereinigen
+	groups   *repositories.GroupRepository           // für die Auto-Zuordnung neuer Server zur System-Gruppe
+	scanner  VulnScanner                             // CVE-Scanner (Trivy), optional
 	// onboardingKey liefert den entschlüsselten Onboarding-Private-Key (PEM)
 	// für den Key-Login-Zweig beim Join/Reconnect. Optional.
 	onboardingKey func() (string, error)
@@ -152,7 +154,7 @@ type ServerService struct {
 	// crowdsecConfig liefert den entschlüsselten CrowdSec-Zugang - die
 	// gewählte LAPI und den Console-Key - für die Aktion „Sicherheit-Tools".
 	// Optional.
-	crowdsecConfig func(lapiID uint) (CrowdSecConfig, error)
+	crowdsecConfig func(lapiID uint, settingsAccess bool) (CrowdSecConfig, error)
 	// userPlans baut die Skripte der Konten-Aktionen (ProvisioningService);
 	// nur die Befehlsvorschau braucht sie hier.
 	userPlans *ProvisioningService
@@ -272,6 +274,13 @@ func (s *ServerService) WithGroups(groups *repositories.GroupRepository) *Server
 // beim Entfernen). Optional, damit schlanke Tests ohne sie auskommen.
 func (s *ServerService) WithLinux(linux *repositories.LinuxUserRepository) *ServerService {
 	s.linux = linux
+	return s
+}
+
+// WithPendingUserSyncs verdrahtet den Rückstand, damit die Ziel-Bereinigung
+// auch Konten entfernt, deren Entzug noch aussteht.
+func (s *ServerService) WithPendingUserSyncs(pending *repositories.PendingUserSyncRepository) *ServerService {
+	s.pending = pending
 	return s
 }
 
@@ -430,7 +439,7 @@ func (s *ServerService) WithServerUserPlans(p *ProvisioningService) *ServerServi
 }
 
 // WithCrowdSecConfig verdrahtet den entschlüsselten CrowdSec-Zugang (LAPI/Console).
-func (s *ServerService) WithCrowdSecConfig(fn func(lapiID uint) (CrowdSecConfig, error)) *ServerService {
+func (s *ServerService) WithCrowdSecConfig(fn func(lapiID uint, settingsAccess bool) (CrowdSecConfig, error)) *ServerService {
 	s.crowdsecConfig = fn
 	return s
 }
@@ -485,7 +494,10 @@ type ProbeResult struct {
 // Credentials zu senden. Der Admin bestätigt diesen Fingerprint in der UI,
 // bevor im zweiten Schritt (Join) Zugangsdaten übertragen werden - so wird
 // ein Man-in-the-Middle beim Trust-On-First-Use verhindert.
-func (s *ServerService) Probe(host string, port int) (*ProbeResult, error) {
+func (s *ServerService) Probe(scope repositories.AccessScope, host string, port int) (*ProbeResult, error) {
+	if err := ensureAddressAllowed(scope, host); err != nil {
+		return nil, err
+	}
 	fp, keyType, err := s.dialer.Probe(host, port)
 	if err != nil {
 		return nil, err
@@ -503,6 +515,14 @@ const (
 // verdrahtet/vorhanden.
 var ErrNoOnboardingKey = errors.New("kein System-Onboarding-SSH-Key verfügbar")
 
+// ErrOnboardingKeyAdminOnly: Key-Login angefordert von jemandem, der nicht
+// alle Server verwaltet.
+var ErrOnboardingKeyAdminOnly = errors.New("die Anmeldung mit dem System-SSH-Schlüssel ist Administratoren vorbehalten")
+
+// ErrLoopbackAdminOnly: Adresse des eigenen Rechners von jemandem, der nicht
+// alle Server verwaltet.
+var ErrLoopbackAdminOnly = errors.New("Adressen, die auf den LCM-Rechner selbst zeigen, darf nur ein Administrator eintragen")
+
 // JoinRequest bündelt die Eingaben des Onboarding-Formulars.
 type JoinRequest struct {
 	Name                 string
@@ -513,15 +533,33 @@ type JoinRequest struct {
 	AuthMethod           string // "password" (Default) oder "key"
 	ConfirmedFingerprint string // vom Admin in der UI bestätigt
 	Actor                string // Username für Audit/Job
+	// Scope ist der Sichtbereich des Aufrufers. Der Nullwert erlaubt nichts,
+	// was Administratoren vorbehalten ist.
+	Scope repositories.AccessScope
 	// RestrictedAccess legt den Management-Benutzer mit eingeschränkten
 	// sudo-Rechten an (nur Paketverwaltung, Docker, ufw - kein Root-Shell-/
 	// Dateisystemzugriff). false = Voll-Root (Default).
 	RestrictedAccess bool
 }
 
+// ensureLoginMethodAllowed hält den System-Onboarding-Key bei den
+// Administratoren: Er öffnet jede Maschine, die für LCM vorbereitet ist, und
+// die Zieladresse ist frei wählbar - wer ihn benutzen darf, erreicht also auch
+// Server außerhalb der eigenen Gruppen.
+func ensureLoginMethodAllowed(scope repositories.AccessScope, authMethod string) error {
+	if authMethod == AuthMethodKey && !scope.All {
+		return ErrOnboardingKeyAdminOnly
+	}
+	return nil
+}
+
 // dialLogin öffnet die initiale Login-Verbindung - per Passwort oder per
-// System-Onboarding-Key, je nach authMethod.
-func (s *ServerService) dialLogin(authMethod, host string, port int, user, password, fp string) (sshx.Conn, error) {
+// System-Onboarding-Key, je nach authMethod. Die Berechtigung prüft es selbst,
+// damit kein Aufrufer ohne sie an den Schlüssel kommt.
+func (s *ServerService) dialLogin(scope repositories.AccessScope, authMethod, host string, port int, user, password, fp string) (sshx.Conn, error) {
+	if err := ensureLoginMethodAllowed(scope, authMethod); err != nil {
+		return nil, err
+	}
 	if authMethod == AuthMethodKey {
 		if s.onboardingKey == nil {
 			return nil, ErrNoOnboardingKey
@@ -544,6 +582,13 @@ func (s *ServerService) dialLogin(authMethod, host string, port int, user, passw
 //  6. Private Key AES-GCM-verschlüsselt speichern
 //  7. Initialen System-Scan durchführen und persistieren
 func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
+	// Vor jeder Netzverbindung ablehnen, nicht erst beim Login.
+	if err := ensureLoginMethodAllowed(req.Scope, req.AuthMethod); err != nil {
+		return nil, err
+	}
+	if err := ensureAddressAllowed(req.Scope, req.Host); err != nil {
+		return nil, err
+	}
 	if req.Port <= 0 {
 		req.Port = 22
 	}
@@ -553,7 +598,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	// (IsLcmHost) mit Karten und Aktionen, die dort nichts ausrichten können.
 	// Deshalb gar nicht erst anlegen: Der Docker-Host wird wie jeder andere
 	// Server über seine erreichbare Adresse aufgenommen.
-	if s.inContainer() && domain.IsLoopbackHost(req.Host) {
+	if s.inContainer() && domain.PointsToOwnMachine(req.Host) {
 		return nil, ErrLoopbackInContainer
 	}
 	if _, err := s.servers.FindByName(req.Name); err == nil {
@@ -564,10 +609,9 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	// Gleiche Host/IP-Port-Kombination wie ein bereits angelegter Server →
 	// sofort ablehnen, damit dieselbe Maschine nicht doppelt verwaltet wird
 	// (unterschiedliche Ports hinter derselben IP sind erlaubt - NAT/Forwarding).
-	if taken, err := s.servers.HostExists(req.Host, req.Port, 0); err != nil {
+	foreign, err := s.checkAddress(req.Scope, req.Host, req.Port, 0)
+	if err != nil {
 		return nil, err
-	} else if taken {
-		return nil, ErrServerHostTaken
 	}
 
 	// 1. Fingerprint gegen den bestätigten Wert absichern (MitM-Schutz).
@@ -575,14 +619,21 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("host-key auslesen: %w", err)
 	}
-	if req.ConfirmedFingerprint != "" && fp != req.ConfirmedFingerprint {
-		return nil, ErrFingerprintMismatch
+	if err := confirmFingerprint(req.ConfirmedFingerprint, fp); err != nil {
+		return nil, err
+	}
+	note, err := s.admitMachine(req.Scope, fp, 0)
+	if err != nil {
+		return nil, err
+	}
+	if foreign {
+		return nil, ErrJoinRejected
 	}
 
 	// 2. Mit Login-Credentials verbinden (Passwort oder System-Key).
-	rawConn, err := s.dialLogin(req.AuthMethod, req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
+	rawConn, err := s.dialLogin(req.Scope, req.AuthMethod, req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
 	if err != nil {
-		return nil, fmt.Errorf("login fehlgeschlagen: %w", err)
+		return nil, loginError(req.Scope, err)
 	}
 	// Protokollieren (Server-ID/Job folgen unten per Link, sobald bekannt).
 	conn := s.recorder.Record(rawConn, SessionContext{
@@ -639,7 +690,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 		ServerID: &server.ID, Type: domain.JobTypeJoin, Name: "Server-Onboarding: " + req.Name,
 		Status: domain.JobStatusSuccess, TriggeredBy: req.Actor,
 		StartedAt: &now, FinishedAt: &now,
-		Output: acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
+		Output: note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
 	}
 	_ = s.jobs.jobs.Create(job)
 	// Die Onboarding-Sessions nachträglich Server und Job zuordnen, damit
@@ -648,6 +699,23 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	s.recorder.Link(acc.KeyConn, server.ID, &job.ID)
 	s.audit.Log(req.Actor, "server.join", "server", server.ID, "Host "+req.Host+", Fingerprint "+fp)
 	return server, nil
+}
+
+// ensureNewAddressAllowed prüft eine geänderte Verbindungsadresse eines
+// bestehenden Servers; bleiben Host und Port gleich, gibt es nichts zu prüfen.
+// Auch ein reiner Portwechsel zählt: 127.0.0.1:2222 auf Port 22 macht aus
+// einer Portweiterleitung den LCM-Host. foreign wie bei checkHolders.
+func (s *ServerService) ensureNewAddressAllowed(scope repositories.AccessScope, server *domain.Server, host string, port int) (foreign bool, err error) {
+	if host == server.Host && port == server.SSHPort {
+		return false, nil
+	}
+	if err := ensureAddressAllowed(scope, host); err != nil {
+		return false, err
+	}
+	if s.inContainer() && domain.PointsToOwnMachine(host) {
+		return false, ErrLoopbackInContainer
+	}
+	return s.checkAddress(scope, host, port, server.ID)
 }
 
 // assignToSystemGroup ordnet einen frisch gejointen Server der geschützten
@@ -665,6 +733,19 @@ func (s *ServerService) assignToSystemGroup(server *domain.Server) {
 	if err := s.groups.AddServer(group, server); err != nil {
 		slog.Warn("auto-assignment: server not assigned to system group", "server", server.Name, "error", err)
 	}
+}
+
+// confirmReconnect: Der gespeicherte Schlüssel bestätigt sich selbst. Ein
+// anderer gehört zu einer neuen Maschine, die bestätigt und wie beim Join
+// geprüft wird.
+func (s *ServerService) confirmReconnect(scope repositories.AccessScope, server *domain.Server, confirmed, found string) (note string, err error) {
+	if found == server.HostKeyFingerprint && (confirmed == "" || confirmed == found) {
+		return "", nil
+	}
+	if err := confirmFingerprint(confirmed, found); err != nil {
+		return "", err
+	}
+	return s.admitMachine(scope, found, server.ID)
 }
 
 // ReconnectRequest bündelt die Eingaben des Reconnect-Prozesses. Host, Port
@@ -697,6 +778,9 @@ type ReconnectRequest struct {
 // Servers ÜBERSCHRIEBEN. Gruppen-, Benutzer-Zuordnungen, Protokolle und
 // Job-Historie bleiben erhalten.
 func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectRequest) (*domain.Server, error) {
+	if err := ensureLoginMethodAllowed(scope, req.AuthMethod); err != nil {
+		return nil, err
+	}
 	server, err := s.servers.FindByID(scope, req.ID)
 	if err != nil {
 		return nil, err
@@ -735,22 +819,34 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	if loginUser == "" {
 		loginUser = "root"
 	}
+	moved := host != server.Host || port != server.SSHPort
+	foreign, err := s.ensureNewAddressAllowed(scope, server, host, port)
+	if err != nil {
+		return nil, err
+	}
 
-	// 1. Fingerprint erneut auslesen und (falls bestätigt) abgleichen. Beim
-	// Austausch des Servers ändert sich der Host-Key - der Admin bestätigt
-	// den neuen Fingerprint im Wizard.
+	// 1. Fingerprint erneut auslesen und abgleichen. Beim Austausch des
+	// Servers ändert sich der Host-Key - der Admin bestätigt den neuen
+	// Fingerprint im Wizard.
 	fp, _, err := s.dialer.Probe(host, port)
 	if err != nil {
 		return nil, fmt.Errorf("host-key auslesen: %w", err)
 	}
-	if req.ConfirmedFingerprint != "" && fp != req.ConfirmedFingerprint {
-		return nil, ErrFingerprintMismatch
+	note, err := s.confirmReconnect(scope, server, req.ConfirmedFingerprint, fp)
+	if err != nil {
+		return nil, err
+	}
+	if foreign {
+		return nil, ErrJoinRejected
 	}
 
 	// 2. Mit den (neuen) Login-Credentials verbinden (Passwort oder System-Key).
-	rawConn, err := s.dialLogin(req.AuthMethod, host, port, loginUser, req.LoginPassword, fp)
+	rawConn, err := s.dialLogin(scope, req.AuthMethod, host, port, loginUser, req.LoginPassword, fp)
 	if err != nil {
-		return nil, fmt.Errorf("login fehlgeschlagen: %w", err)
+		if !moved {
+			return nil, fmt.Errorf("login fehlgeschlagen: %w", err)
+		}
+		return nil, loginError(scope, err)
 	}
 	conn := s.recorder.Record(rawConn, SessionContext{
 		ServerID: server.ID, Actor: req.Actor, Purpose: "reconnect:" + server.Name, Host: host, User: loginUser,
@@ -793,7 +889,7 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 		ServerID: &server.ID, Type: domain.JobTypeReconnect, Name: "Reconnect: " + server.Name,
 		Status: domain.JobStatusSuccess, TriggeredBy: req.Actor,
 		StartedAt: &now, FinishedAt: &now,
-		Output: acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
+		Output: note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
 	}
 	_ = s.jobs.jobs.Create(job)
 	s.recorder.Link(conn, server.ID, &job.ID)
@@ -942,11 +1038,8 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	steps := []string{
 		createUserScript(svcUser),
 		unlockAccountScript(svcUser),
-		fmt.Sprintf("install -d -m 700 -o %s -g %s /home/%s/.ssh", svcUser, svcUser, svcUser),
-		fmt.Sprintf("printf '%%s\\n' %s > /home/%s/.ssh/authorized_keys", shellQuote(pubLine), svcUser),
-		fmt.Sprintf("chown %s:%s /home/%s/.ssh/authorized_keys", svcUser, svcUser, svcUser),
-		fmt.Sprintf("chmod 600 /home/%s/.ssh/authorized_keys", svcUser),
 	}
+	steps = append(steps, serviceKeySteps(svcUser, pubLine)...)
 	if restricted {
 		// Eingeschränkter Modus: sudoers-Whitelist + Shim-Wrapper (nur
 		// Paketverwaltung, Docker, ufw - kein Root-Shell-/Dateisystemzugriff).
@@ -1541,6 +1634,8 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 		// dem Host per `lcm-agent uninstall` entfernt.
 		return "", fmt.Errorf("%w - Ziel-Bereinigung entfällt; den Agent auf dem Server mit `lcm-agent uninstall` entfernen und den Server ohne Bereinigung löschen", ErrAgentTransport)
 	}
+	// Wartende Zeitplan-Läufe dürfen während des Abbaus nicht mehr beginnen.
+	s.dropQueuedRuns(id)
 	if opts.PurgeTarget && !server.IsDemo {
 		out, err := s.purgeTarget(server, actor)
 		if err != nil {
@@ -1551,6 +1646,9 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 		output = out
 	}
 
+	// Vor dem Löschen bestimmen: danach fehlt der Eintrag im Vergleich.
+	wasLcmHost := s.isTheLcmHost(server)
+	s.dropQueuedRuns(id) // während der Bereinigung Eingereihtes
 	if err := s.servers.Delete(id); err != nil {
 		return "", err
 	}
@@ -1566,7 +1664,7 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 	// sie muss die automatische Selbstaufnahme dauerhaft abschalten. Sonst
 	// legt das Installationsskript beim nächsten Paket-Update erneut die
 	// Übergabedatei an und der Eintrag wäre wieder da.
-	if server.IsLcmHost() {
+	if wasLcmHost {
 		if err := s.disableSelfRegistration(); err != nil {
 			slog.Warn("self-registration could not be disabled - this host may reappear after a package update",
 				"error", err)
@@ -1585,6 +1683,13 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 	return output, nil
 }
 
+// dropQueuedRuns verwirft die wartenden Läufe eines Servers, der abgebaut wird.
+func (s *ServerService) dropQueuedRuns(id uint) {
+	if s.jobs != nil {
+		s.jobs.DropQueued(id, "Übersprungen: der Server wird aus LCM entfernt.")
+	}
+}
+
 // purgeTarget entfernt auf dem Zielserver alle von LCM angelegten Spuren:
 // die provisionierten Linux-Benutzer (Account + sudoers) sowie die Zugänge
 // des Service-Users (authorized_keys zuerst - damit die Credentials selbst
@@ -1598,36 +1703,63 @@ func (s *ServerService) purgeTarget(server *domain.Server, actor string) (string
 	}
 	defer conn.Close()
 
-	var users []domain.LinuxUser
-	if s.linux != nil {
-		users, _ = s.linux.AssignedForServer(server.ID)
+	users, err := s.accountsToPurge(server.ID)
+	if err != nil {
+		return "", err
 	}
-	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, users), "; ")))
+	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, users), "\n")))
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("unvollständig (exit %d): %s", code, summarize(out))
 	}
 	return out, runErr
 }
 
+// accountsToPurge sind die verteilten Konten eines Servers: die zugeordneten
+// und die, deren Entfernen noch im Rückstand liegt.
+func (s *ServerService) accountsToPurge(serverID uint) ([]string, error) {
+	var names []string
+	if s.linux != nil {
+		users, err := s.linux.AssignedForServer(serverID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range users {
+			names = append(names, users[i].Username)
+		}
+	}
+	if s.pending != nil {
+		entries, err := s.pending.ForServer(serverID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			if entries[i].Removal() && !slices.Contains(names, entries[i].Username) {
+				names = append(names, entries[i].Username)
+			}
+		}
+	}
+	return names, nil
+}
+
 // purgeSteps baut die Schritte der Ziel-Bereinigung. Der eingeschränkte
 // Service-User darf weder userdel noch /etc/sudoers.d anfassen, dort geht alles
-// über den Helper. Von LCM provisionierte Benutzer bleiben best effort, ein
-// zurückbleibendes Konto wird im Protokoll benannt statt still verschwiegen
-// (R2-040).
-func purgeSteps(server *domain.Server, users []domain.LinuxUser) []string {
-	var steps []string
-	for _, u := range users {
-		warn := fmt.Sprintf("echo 'WARNUNG: konto %s konnte nicht entfernt werden'", u.Username)
-		if server.RestrictedSudo {
-			steps = append(steps, helperCmd("user-remove", u.Username)+" >/dev/null 2>&1 || "+warn)
-			continue
-		}
-		steps = append(steps,
-			fmt.Sprintf("{ userdel -r %s || deluser --remove-home %s; } >/dev/null 2>&1 || true", u.Username, u.Username),
-			fmt.Sprintf("if id -u %s >/dev/null 2>&1; then %s; fi", u.Username, warn),
-			fmt.Sprintf("rm -f /etc/sudoers.d/lcm-%s", u.Username))
-	}
+// über den Helper. Bleibt ein verteiltes Konto zurück, endet der Lauf vor dem
+// Entfernen des LCM-Zugangs: Server und Zugang bleiben, und die Bereinigung
+// lässt sich wiederholen.
+func purgeSteps(server *domain.Server, users []string) []string {
 	svc := server.ServiceUser
+	steps := []string{"LCM_RC=0"}
+	if !server.RestrictedSudo {
+		steps = []string{authorizedKeysFunctions(), accountFunctions(), "LCM_RC=0"}
+	}
+	for _, name := range users {
+		remove := helperCmd("user-remove", name)
+		if !server.RestrictedSudo {
+			remove = fmt.Sprintf("lcm_remove_account %s %s", name, shellQuote(svc))
+		}
+		steps = append(steps, fmt.Sprintf("%s || { echo 'FEHLER: konto %s konnte nicht entfernt werden'; LCM_RC=1; }", remove, name))
+	}
+	steps = append(steps, `[ "$LCM_RC" = 0 ] || exit 1`)
 	switch {
 	case svc == "":
 		return steps
@@ -1680,38 +1812,54 @@ func (s *ServerService) RotateKey(scope repositories.AccessScope, id uint, actor
 		// nackte %w ergab sonst „%!w(<nil>)" (R2-024).
 		return rotateFail(fmt.Errorf("neuen key hinterlegen fehlgeschlagen: %s", rotateErrDetail(code, out, err)))
 	}
+	// removeNewKey macht den ersten Schritt rückgängig: Sonst sammeln sich bei
+	// jedem Fehlversuch verwaiste Schlüssel an (R2-025). Über die noch offene
+	// alte Verbindung; best effort.
+	removeNewKey := func() {
+		_, _, _ = conn.Run(fmt.Sprintf("grep -vF %s %s > %s.lcmtmp 2>/dev/null && mv %s.lcmtmp %s",
+			shellQuote(newPub), authFile, authFile, authFile, authFile))
+	}
 	// Neuen Key testen.
 	rawTest, err := s.dialer.DialKey(server.Host, server.SSHPort, server.ServiceUser, newPriv, server.HostKeyFingerprint)
 	if err != nil {
-		// Schritt 1 rückgängig machen: den frisch angehängten (aber nie
-		// übernommenen) Key wieder aus authorized_keys entfernen - sonst
-		// sammeln sich bei jedem Fehlversuch verwaiste Schlüssel an (R2-025).
-		// Über die noch offene ALTE Verbindung; best effort.
-		_, _, _ = conn.Run(fmt.Sprintf("grep -vF %s %s > %s.lcmtmp 2>/dev/null && mv %s.lcmtmp %s",
-			shellQuote(newPub), authFile, authFile, authFile, authFile))
+		removeNewKey()
 		return rotateFail(fmt.Errorf("neuer key funktioniert nicht - rotation abgebrochen: %w", err))
 	}
 	testConn := s.recorder.Record(rawTest, SessionContext{
 		ServerID: server.ID, Actor: actor, Purpose: "rotate-key (verify)",
 		Host: server.Host, User: server.ServiceUser,
 	})
-	// Alten Key entziehen: authorized_keys auf genau den neuen Key setzen.
-	if out, code, err := testConn.Run(fmt.Sprintf("printf '%%s\\n' %s > %s", shellQuote(newPub), authFile)); err != nil || code != 0 {
-		testConn.Close()
-		return rotateFail(fmt.Errorf("alten key entziehen fehlgeschlagen: %s", rotateErrDetail(code, out, err)))
+	defer testConn.Close()
+	// Erst speichern, dann entziehen: Bricht hier etwas ab, hat immer der
+	// gespeicherte Schlüssel Zugang.
+	if err := s.storeServiceKey(id, newPriv, newPub); err != nil {
+		removeNewKey()
+		return rotateFail(fmt.Errorf("neuen key speichern: %w", err))
 	}
-	testConn.Close()
-
-	enc, err := s.cipher.EncryptString(newPriv)
-	if err != nil {
-		return err
-	}
-	if err := s.servers.UpdateFields(id, map[string]any{"private_key_enc": enc, "public_key": newPub}); err != nil {
-		return err
+	if out, code, err := testConn.Run(onlyAuthorizedKey(authFile, newPub)); err != nil || code != 0 {
+		return rotateFail(fmt.Errorf("neuer key ist aktiv, der alte ließ sich nicht entziehen: %s",
+			rotateErrDetail(code, out, err)))
 	}
 	s.audit.Log(actor, "server.rotate-key", "server", id, server.Name)
 	slog.Info("service key rotated", "server", server.Name, "actor", actor)
 	return nil
+}
+
+// storeServiceKey speichert den Dienstschlüssel eines Servers verschlüsselt.
+func (s *ServerService) storeServiceKey(id uint, privateKey, publicKey string) error {
+	enc, err := s.cipher.EncryptString(privateKey)
+	if err != nil {
+		return err
+	}
+	return s.servers.UpdateFields(id, map[string]any{"private_key_enc": enc, "public_key": publicKey})
+}
+
+// onlyAuthorizedKey ersetzt authorized_keys durch genau diesen Schlüssel, in
+// einem Schritt: Ein direktes Überschreiben ließe bei voller Platte eine leere
+// Datei zurück.
+func onlyAuthorizedKey(file, publicKey string) string {
+	return fmt.Sprintf("printf '%%s\\n' %s > %s.lcmtmp && chmod 600 %s.lcmtmp && mv %s.lcmtmp %s",
+		shellQuote(publicKey), file, file, file, file)
 }
 
 // rotateErrDetail baut eine aussagekräftige Fehlerursache aus Exit-Code,
@@ -2079,7 +2227,7 @@ func (s *ServerService) startPackageJob(scope repositories.AccessScope, id uint,
 
 // runPackageJob führt das Paket-Skript auf dem Server aus (protokolliert,
 // mit dem Job verknüpft) und liest danach den Paketbestand neu ein.
-func (s *ServerService) runPackageJob(job *domain.Job, server *domain.Server, script, actor string) {
+func (s *ServerService) runPackageJob(job *domain.Job, server *domain.Server, plan packagePlan, actor string) {
 	if server.IsDemo {
 		s.jobs.CompleteSkipped(job, demoPackageJobOutput(s.servers, server, job.Type))
 		return
@@ -2096,7 +2244,7 @@ func (s *ServerService) runPackageJob(job *domain.Job, server *domain.Server, sc
 	})
 	defer conn.Close()
 
-	output, code, runErr := conn.Run(privRun(server, script))
+	output, code, runErr := conn.RunStdin(rootSecretCmd(server, plan.script, plan.secret))
 	code, runErr = packageRunResult(job.Type, server.PackageManager, output, code, runErr)
 	// Auch nach einem gescheiterten Lauf: „Alle Snaps aktualisieren" kann
 	// einen Teil eingespielt haben, bevor ein Snap hängen blieb.
@@ -2386,12 +2534,12 @@ func (s *ServerService) UpdateSettings(scope repositories.AccessScope, id uint, 
 	if in.Port > 0 {
 		newPort = in.Port
 	}
-	if newHost != server.Host || newPort != server.SSHPort {
-		if taken, err := s.servers.HostExists(newHost, newPort, id); err != nil {
-			return nil, err
-		} else if taken {
-			return nil, ErrServerHostTaken
-		}
+	foreign, err := s.ensureNewAddressAllowed(scope, server, newHost, newPort)
+	if err != nil {
+		return nil, err
+	}
+	if foreign {
+		return nil, ErrServerHostTaken
 	}
 	server.Host = newHost
 	server.SSHPort = newPort

@@ -19,6 +19,12 @@ An `.lcmbak` is an encrypted ZIP. It bundles:
 - the **configuration** (`config.json`),
 - the **TLS certificate**.
 
+The passphrase stored in "Passphrase for scheduled backups" is part of the
+archived database only if the archive is encrypted with exactly that passphrase.
+With recipient keys, your own passphrase from the dialog, or a passphrase from
+the environment or a credential it is left out - whoever opens the archive does
+not learn it.
+
 It is encrypted in one of two ways - the *Encrypted with* column of the backup
 list shows which:
 
@@ -86,8 +92,8 @@ shown directly on the *Settings → Backups* page:
    systemd credential `backup_passphrase`, or as the environment variable
    `LCM_BACKUP_PASSPHRASE`. An unattended backup cannot prompt for anything;
    without a key the schedule cannot be enabled at all, and an enabled
-   schedule found without a key at startup is switched off (warning in the
-   log).
+   schedule found without a key at startup is switched off if nothing has ever
+   been backed up (warning in the log).
 
 What is configured is shown on the Backups page as a badge (**"Recipient keys
 set"** / **"Passphrase set"** / **"Key missing"**); if both are missing while
@@ -177,6 +183,13 @@ encrypted with - LCM recognises a key by its `AGE-SECRET-KEY-1` prefix. A
 passphrase given for a recipient-encrypted archive is rejected with a clear
 message.
 
+:::caution[Check the passphrase after a restore]
+If the archive was not encrypted with the stored passphrase, that field is empty
+after the restore. The Backups page then shows **"Key missing"** and, with
+automatic backups enabled, a warning; scheduled runs fail visibly (job history,
+"System backup overdue" alert). Enter the passphrase again under *Settings → Backups*.
+:::
+
 The restore runs via **staging + apply-on-startup**: LCM stages the
 files to be restored and applies them on the next start.
 Whether LCM restarts itself for this is controlled by `RestoreAutoRestart` or the
@@ -194,6 +207,16 @@ policy kicks in:
 Environment=LCM_RESTORE_AUTO_RESTART=1
 Restart=on-failure
 ```
+
+A prepared restore is valid for **24 hours**. Until then the page shows it and
+offers **Discard**; a later restart discards it and starts with the current
+data.
+
+LCM does not take from the backup's `config.json` what only applies to a
+particular host: `trivy_path`, `trivy_url`, `trivy_token`, `acme_dns_exec`,
+`log_file`, `backup_dir`, `tls_ca_cert`, `tls_ca_key` and `tls_certificates`
+stay as they are on the instance you restore into. When moving to a new host,
+enter your own values there again.
 
 :::tip
 After triggering a restore, the UI logs you out automatically -

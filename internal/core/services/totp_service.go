@@ -3,7 +3,6 @@ package services
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -35,18 +34,18 @@ type TOTPService struct {
 	users  *repositories.UserRepository
 	cipher *crypto.Cipher
 	audit  *AuditService
-	// used merkt sich je Benutzer den zuletzt angenommenen Code samt Ablauf.
-	// Ein TOTP-Code ist im Fenster von ±30 s mehrfach „richtig" - wer ihn
-	// mitliest (Schulterblick, Phishing-Proxy), könnte ihn in derselben
-	// Minute noch einmal verwenden. RFC 6238 verlangt deshalb, einen
-	// angenommenen Code nicht ein zweites Mal anzunehmen. In-Memory reicht:
+	// used merkt sich je Benutzer das Zeitfenster des zuletzt angenommenen
+	// Codes samt Ablauf. Ein TOTP-Code ist im Fenster von ±30 s mehrfach
+	// „richtig" - wer ihn mitliest (Schulterblick, Phishing-Proxy), könnte ihn
+	// in derselben Minute noch einmal verwenden. RFC 6238 verlangt deshalb, nach
+	// einem angenommenen Code nur neuere anzunehmen. In-Memory reicht:
 	// LCM läuft als eine Instanz, und ein Neustart dauert länger als das Fenster.
 	usedMu sync.Mutex
-	used   map[uint]usedCode
+	used   map[uint]usedStep
 }
 
-type usedCode struct {
-	code  string
+type usedStep struct {
+	step  int64
 	until time.Time
 }
 
@@ -54,12 +53,12 @@ type usedCode struct {
 const usedCodeTTL = 2 * time.Minute
 
 func NewTOTPService(users *repositories.UserRepository, cipher *crypto.Cipher, audit *AuditService) *TOTPService {
-	return &TOTPService{users: users, cipher: cipher, audit: audit, used: map[uint]usedCode{}}
+	return &TOTPService{users: users, cipher: cipher, audit: audit, used: map[uint]usedStep{}}
 }
 
-// consume nimmt einen bereits als gültig erkannten Code für den Benutzer an -
-// oder lehnt ihn ab, wenn genau dieser Code gerade schon angenommen wurde.
-func (s *TOTPService) consume(userID uint, code string) bool {
+// consume nimmt das Zeitfenster eines gültigen Codes an - oder lehnt ab, wenn
+// gerade schon ein Code desselben oder eines neueren Fensters angenommen wurde.
+func (s *TOTPService) consume(userID uint, step int64) bool {
 	now := time.Now()
 	s.usedMu.Lock()
 	defer s.usedMu.Unlock()
@@ -68,11 +67,18 @@ func (s *TOTPService) consume(userID uint, code string) bool {
 			delete(s.used, id)
 		}
 	}
-	if u, ok := s.used[userID]; ok && u.code == code {
+	if u, ok := s.used[userID]; ok && step <= u.step {
 		return false
 	}
-	s.used[userID] = usedCode{code: code, until: now.Add(usedCodeTTL)}
+	s.used[userID] = usedStep{step: step, until: now.Add(usedCodeTTL)}
 	return true
+}
+
+// forget vergisst das letzte Fenster: Ein neues Geheimnis beginnt von vorn.
+func (s *TOTPService) forget(userID uint) {
+	s.usedMu.Lock()
+	defer s.usedMu.Unlock()
+	delete(s.used, userID)
 }
 
 // SetupResult liefert Secret, QR-Provisioning-URI und ein scanbares
@@ -105,6 +111,7 @@ func (s *TOTPService) Setup(userID uint) (*SetupResult, error) {
 	if err := s.users.UpdateFields(userID, map[string]any{"totp_secret_enc": enc}); err != nil {
 		return nil, err
 	}
+	s.forget(userID)
 	s.audit.Log(user.Username, "2fa.setup", "user", userID, "TOTP-Secret erzeugt (noch nicht aktiviert)")
 	uri := totp.ProvisioningURI(secret, user.Username, totpIssuer)
 	qr, err := totp.QRCodeDataURI(uri)
@@ -132,7 +139,7 @@ func (s *TOTPService) Enable(userID uint, code string) error {
 	if err != nil || secret == "" {
 		return ErrTOTPNotSetup
 	}
-	if !totp.Validate(secret, code) || !s.consume(userID, strings.TrimSpace(code)) {
+	if step, ok := totp.Validate(secret, code); !ok || !s.consume(userID, step) {
 		return ErrTOTPInvalid
 	}
 	if err := s.users.UpdateFields(userID, map[string]any{"totp_enabled": true}); err != nil {
@@ -180,10 +187,11 @@ func (s *TOTPService) verify(user *domain.User, code string) error {
 	if err != nil || secret == "" {
 		return ErrTOTPNotSetup
 	}
-	if !totp.Validate(secret, code) {
+	step, ok := totp.Validate(secret, code)
+	if !ok {
 		return ErrTOTPInvalid
 	}
-	if !s.consume(user.ID, strings.TrimSpace(code)) {
+	if !s.consume(user.ID, step) {
 		return ErrTOTPReused
 	}
 	return nil

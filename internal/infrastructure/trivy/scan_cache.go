@@ -127,18 +127,20 @@ func (c *scanCache) put(stamp time.Time, key string, vulns []domain.Vulnerabilit
 
 // scanCacheKey bildet den Paketbestand eines Ziels auf einen stabilen
 // Schlüssel ab: die sortierte, deduplizierte purl-Liste (inklusive Version
-// und Distro-Kennung) plus die Paketverwaltung - letztere, weil sie in die
+// und Distro-Kennung) samt Quellpaketen plus die Paketverwaltung - letztere, weil sie in die
 // Beschriftung der Funde einfließt (PkgManager) und sich z.B. dnf und yum
 // bei identischen purls unterscheiden könnten. Dieselbe purl-Logik wie im
-// SBOM-Bau (PurlFor), damit Schlüssel und Scan-Inhalt nie auseinanderlaufen.
+// SBOM-Bau (sbomPurl), damit Schlüssel und Scan-Inhalt nie auseinanderlaufen.
 func scanCacheKey(target Target) string {
 	purls := make([]string, 0, len(target.Packages))
 	seen := map[string]bool{}
+	source := sourceLookup(target)
 	for _, p := range target.Packages {
 		if p.Name == "" {
 			continue
 		}
-		purl := PurlFor(target, p.Name, p.Version)
+		name, version := source(p)
+		purl := sbomPurl(target, p) + " " + name + " " + version
 		if seen[purl] {
 			continue
 		}

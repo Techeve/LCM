@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +47,7 @@ type SubscriptionService struct {
 	// runLcmHostScript führt ein Skript als Job auf dem LCM-Host aus
 	// (apt-Umstellung); after wird nach Job-Ende mit dem Erfolg gerufen.
 	// Optional - ohne Verdrahtung ist die apt-Umstellung nicht verfügbar.
-	runLcmHostScript func(name, script, actor string, after func(ok bool)) (*domain.Job, error)
+	runLcmHostScript func(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error)
 }
 
 func NewSubscriptionService(settings *repositories.SettingsRepository, servers *repositories.ServerRepository, cipher *crypto.Cipher, audit *AuditService) *SubscriptionService {
@@ -66,7 +67,7 @@ func (s *SubscriptionService) serviceURL() string {
 
 // WithLcmHostRunner verdrahtet die Job-Ausführung auf dem LCM-Host
 // (ServerService) für die apt-Kanal-Umstellung.
-func (s *SubscriptionService) WithLcmHostRunner(run func(name, script, actor string, after func(ok bool)) (*domain.Job, error)) *SubscriptionService {
+func (s *SubscriptionService) WithLcmHostRunner(run func(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error)) *SubscriptionService {
 	s.runLcmHostScript = run
 	return s
 }
@@ -297,6 +298,9 @@ func (s *SubscriptionService) Verify(actor string) (*domain.GlobalSettings, erro
 	if actor != "" {
 		s.audit.Log(actor, "subscription.verify", "settings", 1, "")
 	}
+	if fields["subscription_status"] == "revoked" {
+		s.leaveEnterpriseChannel(cmp.Or(actor, "system"))
+	}
 	return s.settings.Get()
 }
 
@@ -345,6 +349,7 @@ func (s *SubscriptionService) Remove(actor string) error {
 		return err
 	}
 	s.audit.Log(actor, "subscription.remove", "settings", 1, "")
+	s.leaveEnterpriseChannel(actor)
 	return nil
 }
 

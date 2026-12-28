@@ -53,10 +53,9 @@ type GlobalSettings struct {
 	// Backups, AES-GCM-verschlüsselt. Ohne sie (und ohne
 	// LCM_BACKUP_PASSPHRASE) konnte das ab Werk aktive geplante Backup
 	// PRINZIPBEDINGT nie laufen - 13 stille Fehlversuche im Langzeittest
-	// (R2-027). Zirkularität ist unbedenklich: Die Passphrase liegt in der
-	// DB, die nur im passphrase-verschlüsselten Archiv steckt - wer das
-	// Archiv öffnen kann, kannte die Passphrase schon; wer den Host samt
-	// Master-Key kompromittiert, hat ohnehin alles.
+	// (R2-027). Ins Archiv kommt sie nur, wenn es mit genau ihr verschlüsselt
+	// ist: Sonst läse sie mit, wer das Archiv mit einem anderen Schlüssel
+	// öffnet (Empfänger, eigene Passphrase, Umgebung).
 	BackupPassphraseEnc string `json:"-"` // AES-GCM
 	// BackupRecipients sind öffentliche age-Schlüssel (X25519, `age1…`), einer
 	// je Zeile. Sind welche hinterlegt, verschlüsselt LCM Sicherungen AN sie

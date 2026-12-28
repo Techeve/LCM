@@ -40,7 +40,7 @@ func TestProxmoxGuards(t *testing.T) {
 	if _, err := env.Prov.SyncUsers(server, "admin"); !errors.Is(err, services.ErrProxmoxRestricted) {
 		t.Fatalf("SyncUsers: erwartet ErrProxmoxRestricted, bekam %v", err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, 1, "admin"); !errors.Is(err, services.ErrProxmoxRestricted) {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, 1, "admin"); !errors.Is(err, services.ErrProxmoxRestricted) {
 		t.Fatalf("AssignLinuxUserToServer: erwartet ErrProxmoxRestricted, bekam %v", err)
 	}
 }

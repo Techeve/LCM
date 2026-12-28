@@ -5,6 +5,8 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"LCM/internal/api/middlewares"
+	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/storage/repositories"
 )
@@ -31,6 +33,13 @@ func (ctrl *CustomActionController) List(c fiber.Ctx) error {
 	actions, err := ctrl.actions.List()
 	if err != nil {
 		return err
+	}
+	// Befehle können Zugangsdaten enthalten. Unverdeckt sieht sie nur, wer
+	// Aktionen bearbeiten darf.
+	if !middlewares.CurrentUser(c).HasPermission(domain.PermSettingsManage) {
+		for i := range actions {
+			actions[i].Commands = services.MaskSecrets(actions[i].Commands)
+		}
 	}
 	return c.JSON(actions)
 }

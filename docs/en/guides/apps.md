@@ -55,9 +55,17 @@ Techeve products); your own can be added. An entry consists of:
 Nextcloud as `php-fpm` - as the only identifier that would be worthless.
 
 **Version command** - `{path}` is replaced by the location found. A version
-file is covered too: `cat {path}/VERSION`. The command runs as root during the
+file is covered too: `cat {path}/VERSION`. The command runs during the
 scan on every server where a marker matches, capped at 15 seconds. Leave it
 empty and LCM only reports *that* the application is present.
+
+**Which account it runs as:** as root only if nobody but root can change the
+files involved (the location found including what lies directly in it, the
+directories above it and the programs called). If any of that belongs to
+another account - `/opt/odoo` to the user `odoo`, the Nextcloud in the web root
+to `www-data` - the command runs as that account. If something is writable for
+its group or for everyone, it runs as `nobody`. A command of your own therefore
+has to work with that account's rights.
 
 **Version pattern** - a regular expression; the first capture group is the
 version. `AdGuard Home, version v0.107.52` becomes `0.107.52` with
@@ -129,7 +137,11 @@ create your own entry.
 - **Without systemd** (Alpine with OpenRC) the generic sweep is skipped.
   Catalog detection via paths and programs keeps working.
 - **In restricted mode** detection runs without root. The system answers the
-  markers anyway; a version command that needs root stays unanswered. Routing
+  markers anyway; a version command that needs root stays unanswered. Since the
+  account cannot be switched there, only reading tools (`cat`, `sed`, `ls`,
+  `grep`, `head`, `tail`, `sort`, `cut`, `tr`) run over another account's
+  files - LCM then does not run the application's own program, and the version
+  stays empty. Routing
   it through the LCM helper would mean letting arbitrary commands past its
   whitelist - precisely what restricted mode prevents.
 - **Backup and update in restricted mode**: custom actions need a root shell,

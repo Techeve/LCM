@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -42,22 +43,26 @@ import (
 // Abgeschottet werden Verzeichnisse und einzelne Dateien, nie ein Symlink:
 // chmod folgt ihm, und eine Härtung von /srv/link träfe sein Ziel. Der
 // Symlink-Test steht deshalb VOR dem Typ-Test - `[ -d ]` und `[ -f ]` lösen
-// den Link auf.
-func hardenScript(path, group, unit string) string {
-	p := shellQuote(path)
+// den Link auf. Auch ein Link weiter oben im Pfad wird abgelehnt (lcm_bind),
+// und alle Änderungen treffen das dabei geöffnete Objekt: Wer im Elternordner
+// schreiben darf, könnte den Namen sonst zwischen Prüfung und chmod tauschen.
+func hardenScript(dir, group, unit string) string {
+	p := quotedCleanPath(dir)
 	steps := []string{
 		fmt.Sprintf("[ -L %[1]s ] && { echo 'pfad ist ein symlink:' %[1]s >&2; exit 1; }", p),
 		fmt.Sprintf("[ -d %[1]s ] || [ -f %[1]s ] || { echo 'weder verzeichnis noch datei:' %[1]s >&2; exit 1; }", p),
+		bindPathFunction,
+		bindPathStep(p),
 		// Vorzustand ausgeben - die Grundlage der Rücknahme. Modus und
 		// Gruppen-ID merkt sich das Skript zusätzlich für die eigene
 		// Rücknahme nach einer gescheiterten Dienstprobe.
-		fmt.Sprintf("echo \"LCM-VORHER: $(stat -c '%%a %%G' %s)\"", p),
-		fmt.Sprintf("LCM_PREV_MODE=$(stat -c '%%a' %[1]s); LCM_PREV_GID=$(stat -c '%%g' %[1]s)", p),
+		fmt.Sprintf("echo \"LCM-VORHER: $(stat -L -c '%%a %%G' %s)\"", boundPath),
+		fmt.Sprintf("LCM_PREV_MODE=$(stat -L -c '%%a' %[1]s); LCM_PREV_GID=$(stat -L -c '%%g' %[1]s)", boundPath),
 	}
 	if group != "" {
-		steps = append(steps, fmt.Sprintf("chgrp -h %s %s", group, p))
+		steps = append(steps, fmt.Sprintf("chgrp %s %s", group, boundPath))
 	}
-	steps = append(steps, fmt.Sprintf("chmod o-rwx %s", p))
+	steps = append(steps, fmt.Sprintf("chmod o-rwx %s", boundPath))
 	if unit != "" {
 		// Wirkungsprobe: Läuft der Dienst danach nicht mehr, war die Härtung
 		// zu eng - dann wird sie sofort zurückgenommen, statt ein kaputtes
@@ -72,13 +77,13 @@ func hardenScript(path, group, unit string) string {
 			// Gruppe UND Modus zurück, wie sie vorher waren - `chmod o+rX`
 			// allein ließ die neue Gruppe stehen und öffnete einen Pfad, der
 			// vorher nur 750 hatte, für alle zum Lesen.
-			fmt.Sprintf(`  chgrp -h "$LCM_PREV_GID" %[1]s; chmod "$LCM_PREV_MODE" %[1]s;`, p),
+			fmt.Sprintf(`  chgrp "$LCM_PREV_GID" %[1]s; chmod "$LCM_PREV_MODE" %[1]s;`, boundPath),
 			"  exit 2;",
 			fmt.Sprintf("elif ! command -v systemctl >/dev/null 2>&1; then echo 'kein systemd - dienstprobe für %s übersprungen';", unit),
 			"fi",
 		}, " "))
 	}
-	steps = append(steps, fmt.Sprintf("echo \"LCM-NACHHER: $(stat -c '%%a %%G' %s)\"", p))
+	steps = append(steps, fmt.Sprintf("echo \"LCM-NACHHER: $(stat -L -c '%%a %%G' %s)\"", boundPath))
 	return strings.Join(steps, "; ")
 }
 
@@ -86,20 +91,34 @@ func hardenScript(path, group, unit string) string {
 //
 // Steht an der Stelle inzwischen ein Symlink, bricht die Rücknahme ab: Der
 // Vorzustand war meist 755, und chmod folgt dem Link - ein untergeschobener
-// Verweis auf /etc/shadow würde sonst für alle lesbar.
+// Verweis auf /etc/shadow würde sonst für alle lesbar. Wie beim Härten trifft
+// die Änderung nur das geprüfte, geöffnete Objekt.
 func restoreScript(hardened *domain.HardenedPath) string {
-	p := shellQuote(hardened.Path)
+	p := quotedCleanPath(hardened.Path)
 	steps := []string{
 		fmt.Sprintf("[ -L %[1]s ] && { echo 'pfad ist ein symlink:' %[1]s >&2; exit 1; }", p),
 		fmt.Sprintf("[ -e %s ] || exit 0", p),
+		bindPathFunction,
+		bindPathStep(p),
 	}
 	if hardened.PrevGroup != "" {
-		steps = append(steps, fmt.Sprintf("chgrp -h %s %s", shellQuote(hardened.PrevGroup), p))
+		steps = append(steps, fmt.Sprintf("chgrp %s %s", shellQuote(hardened.PrevGroup), boundPath))
 	}
 	if mode, ok := parseMode(hardened.PrevMode); ok {
-		steps = append(steps, fmt.Sprintf("chmod %o %s", mode, p))
+		steps = append(steps, fmt.Sprintf("chmod %o %s", mode, boundPath))
 	}
 	return strings.Join(steps, "; ")
+}
+
+// quotedCleanPath bringt einen Pfad in die kurze Form: lcm_bind vergleicht
+// sie, und mit Schrägstrich am Ende sähe `[ -L ]` einen Link nicht.
+func quotedCleanPath(dir string) string {
+	return shellQuote(path.Clean(dir))
+}
+
+// bindPathStep bricht das Skript ab, wenn sich der Pfad nicht binden lässt.
+func bindPathStep(quoted string) string {
+	return fmt.Sprintf("lcm_bind %[1]s || { echo 'pfad fuehrt ueber einen symlink oder ist nicht zu oeffnen:' %[1]s >&2; exit 1; }", quoted)
 }
 
 // parseHardenState liest „LCM-VORHER: 755 root" aus der Skript-Ausgabe.

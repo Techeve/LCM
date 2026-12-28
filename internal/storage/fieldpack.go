@@ -2,7 +2,6 @@ package storage
 
 import (
 	"bytes"
-	"fmt"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -12,10 +11,11 @@ import (
 // größer in der Datenbank als ihr Klartext (Base64), und auch das Deflate im
 // Backup-Archiv lief ins Leere. Komprimiert wird darum VOR dem Verschlüsseln.
 //
-// Ein eigenes Format-Kennzeichen braucht es nicht: Ein zstd-Frame beginnt mit
-// der festen Magic 28 B5 2F FD. Als Text ist das kein gültiges UTF-8 (B5 ist
-// ein Folgebyte ohne Startbyte) - ein gespeicherter Klartext kann so nie
-// beginnen. Bestehende Werte bleiben damit ohne Umstellung lesbar.
+// Als Format-Kennzeichen dient die feste Magic eines zstd-Frames (28 B5 2F FD).
+// Ausgaben sind nicht zwingend Text und können auch so beginnen: Solche Werte
+// werden immer gepackt, und ein Wert mit Magic, der sich nicht entpacken lässt,
+// ist ein so gespeicherter Rohwert. Bestehende Werte bleiben ohne Umstellung
+// lesbar.
 //
 // Längenhinweis: Wer Komprimieren und Verschlüsseln kombiniert, verrät über
 // die Länge etwas über den Inhalt (CRIME/BREACH). Ausnutzbar ist das nur, wenn
@@ -40,13 +40,14 @@ var (
 )
 
 // packField komprimiert einen Feldwert, wenn er groß genug ist und dadurch
-// tatsächlich kleiner wird.
+// tatsächlich kleiner wird, und immer, wenn er wie ein gepackter Wert beginnt.
 func packField(s string) string {
-	if len(s) < packMinBytes {
+	ambiguous := isPacked(s)
+	if len(s) < packMinBytes && !ambiguous {
 		return s
 	}
 	packed := zstdEncoder.EncodeAll([]byte(s), nil)
-	if len(packed) >= len(s) {
+	if len(packed) >= len(s) && !ambiguous {
 		return s
 	}
 	return string(packed)
@@ -58,14 +59,15 @@ func isPacked(s string) bool {
 }
 
 // unpackField kehrt packField um; unkomprimierte Werte kommen unverändert
-// zurück.
-func unpackField(s string) (string, error) {
+// zurück, auch solche, die nur wie ein gepackter Wert beginnen: Ein Fehler
+// hier machte die ganze Liste unlesbar, zu der der Eintrag gehört.
+func unpackField(s string) string {
 	if !isPacked(s) {
-		return s, nil
+		return s
 	}
 	plain, err := zstdDecoder.DecodeAll([]byte(s), nil)
 	if err != nil {
-		return "", fmt.Errorf("feld entpacken: %w", err)
+		return s
 	}
-	return string(plain), nil
+	return string(plain)
 }

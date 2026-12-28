@@ -264,6 +264,8 @@
         "impactReplaced": "Wird ersetzt",
         "impactReplacedValue": "Datenbank, Master-Key und Konfiguration",
         "impactLost": "Geht verloren",
+        "impactPassphrase": "Backup-Passphrase",
+        "impactPassphraseValue": "Kommt nur mit, wenn das Backup mit ihr verschlüsselt ist. Sonst danach unter Backups neu eintragen.",
         "impactLostValue": "Alles, was seit {since} geändert wurde",
         "impactRestart": "Neustart",
         "impactSessions": "Sitzungen",
@@ -294,7 +296,9 @@
       "staged": {
         "title": "Wiederherstellung vorbereitet.",
         "auto": "LCM startet gleich neu und meldet dich ab. Melde dich in ein paar Sekunden neu an.",
-        "manual": "Starte LCM neu, damit sie gilt."
+        "manual": "Starte LCM neu, damit sie gilt. Sie verfällt am {until}.",
+        "discard": "Verwerfen",
+        "discarded": "Vorgemerkte Wiederherstellung verworfen."
       },
       "explainer": {
         "title": "Wie sichert LCM?",
@@ -674,7 +678,7 @@
         "noSystems": "Keine. Erst wenn ein Server seinen Paketbestand gemeldet hat, gibt es etwas zu spiegeln.",
         "never": "noch nie",
         "mirror": "Kopie jetzt aktualisieren",
-        "mirrorHelp": "Lädt die OSV-Daten der gespiegelten Systeme neu herunter. Das sind einige Megabyte und dauert ein paar Minuten.",
+        "mirrorHelp": "Lädt die OSV-Daten der gespiegelten Systeme neu herunter. Das sind je Distribution bis zu 100 MB, für Ubuntu rund 1 GB, und dauert ein paar Minuten.",
         "mirrorMeaning": "Neue Meldungen sind danach sofort in der Frühwarnung.",
         "mirrorStarted": "Kopie wird aktualisiert",
         "mirrorDone": "Kopie aktualisiert",
@@ -723,7 +727,7 @@
         "message": "Die Subscription wird aus dieser Installation gelöscht.",
         "confirm": "Entfernen",
         "impactAccess": "Repository-Zugang",
-        "impactAccessValue": "Der Zugang zum Enterprise-Paketkanal entfällt",
+        "impactAccessValue": "Der Zugang zum Enterprise-Paketkanal entfällt. Hängt der LCM-Host daran, wird er auf den Community-Kanal zurückgestellt.",
         "impactBinding": "Bindung beim Anbieter",
         "impactBindingValue": "Bleibt bestehen, bis der Anbieter sie freigibt",
         "impactServers": "Verwaltete Server",
@@ -1412,6 +1416,7 @@
       },
       "groupOf": "Gruppe {group}",
       "off": "aus",
+      "invalid": "Ausdruck fehlerhaft",
       "kind": {
         "backup": "System-Backup",
         "backupHelp": "Sichert Datenbank und Einstellungen von LCM. Auf den Servern passiert nichts.",
@@ -2202,7 +2207,8 @@
     },
     "apikey": {
       "invalid_expiry": "„expires_in_days“ muss positiv sein – für einen Schlüssel ohne Ablauf lass das Feld weg",
-      "invalid_scope": "Ungültiger Geltungsbereich – erlaubt sind read, readwrite und mcp"
+      "invalid_scope": "Ungültiger Geltungsbereich – erlaubt sind read, readwrite und mcp",
+      "needs_session": "Schlüssel anlegen und widerrufen geht nur mit Browser-Anmeldung"
     },
     "app": {
       "action_missing": "Die gewählte Aktion gibt es nicht",
@@ -2227,6 +2233,7 @@
       "not_selected": "Es ist kein APT-Cache gewählt oder hinterlegt – lege unter Einstellungen einen an"
     },
     "auth": {
+      "activation_account_blocked": "Gesperrte Konten und Systemkonten bekommen keinen Aktivierungslink",
       "activation_expired": "Der Aktivierungslink ist abgelaufen oder wurde schon verwendet",
       "activation_invalid": "Der Aktivierungslink ist ungültig",
       "challenge_invalid": "Die Anmeldung ist ungültig oder abgelaufen – bitte neu anmelden",
@@ -2239,6 +2246,8 @@
       "mcp_key_not_allowed": "Der MCP-Schlüssel gilt nur für die MCP-Schnittstelle, nicht für die REST-API",
       "password_change_required": "Du musst zuerst dein Passwort ändern – bis dahin ist das Konto gesperrt",
       "password_incorrect": "Das aktuelle Passwort ist nicht korrekt",
+      "password_locked": "Zu viele falsche Passworteingaben – bitte später erneut versuchen",
+      "password_busy": "Gerade prüft LCM sehr viele Passwörter gleichzeitig. Versuche es in einer Sekunde noch einmal, der Versuch zählt nicht als Fehlversuch",
       "password_required_for_email": "Zum Ändern der E-Mail-Adresse brauchst du dein aktuelles Passwort",
       "required": "Bitte melde dich an",
       "totp_already_enabled": "2FA ist bereits aktiviert",
@@ -2294,7 +2303,7 @@
     },
     "custom_action": {
       "empty": "Die Eigene Aktion enthält kein einziges Kommando",
-      "in_use": "Die Eigene Aktion wird von mindestens einer Regel verwendet und lässt sich nicht löschen",
+      "in_use": "Die Eigene Aktion wird von einer Regel oder Anwendung verwendet und lässt sich nicht löschen",
       "name_required": "Die Eigene Aktion braucht einen Namen",
       "not_found": "Eigene Aktion nicht gefunden",
       "name_taken": "Eine Eigene Aktion mit diesem Namen gibt es schon"
@@ -2352,6 +2361,7 @@
       "enforce_firewall_spec": "Eine Firewall-Grundsatz-Regel braucht einen ausdrücklichen Soll-Zustand",
       "enforce_rule_type": "Grundsatz-Regeln gibt es nur für die Typen firewall, apt-proxy, acl-setup und perm-sync",
       "invalid_apt_cache": "Ungültige APT-Cache-Auswahl",
+      "cron_too_frequent": "Ein Zeitplan darf höchstens einmal je Minute laufen",
       "invalid_cron": "Ungültiger Cron-Ausdruck",
       "invalid_dns_test_domain": "Ungültige Test-Domain",
       "invalid_docker_scope": "Ungültige Auswahl – erwartet wird ein Compose-Projekt- oder Containername oder leer",
@@ -2397,6 +2407,7 @@
     "notification": {
       "in_use": "Der Kanal wird von mindestens einer Alarmregel verwendet und lässt sich nicht löschen",
       "invalid_config": "Ungültige Kanal-Konfiguration",
+      "secret_renew": "Nach einem Wechsel von Typ oder Mailserver das Passwort bzw. die URL neu eingeben",
       "invalid_type": "Unbekannter Kanaltyp",
       "managed": "Der System-E-Mail-Kanal wird in den allgemeinen Einstellungen verwaltet",
       "name_required": "Der Kanal braucht einen Namen",
@@ -2441,6 +2452,7 @@
     },
     "request": {
       "body_too_large": "Die Anfrage ist zu groß",
+      "content_encoding": "Komprimierte Anfragen werden nicht angenommen",
       "invalid_body": "Ungültige Anfrage",
       "invalid_filter": "Ungültiger Filterwert für {filter}",
       "invalid_id": "Ungültige ID",
@@ -2455,11 +2467,13 @@
     },
     "security_tool": {
       "bans_timeout": "Der Server hat die Sperrliste nicht rechtzeitig geliefert",
+      "console_admin_only": "Server an die CrowdSec-Console anbinden kann nur ein Administrator",
       "console_key_missing": "Es ist kein CrowdSec-Console-Schlüssel hinterlegt",
       "crowdsec_unsupported": "CrowdSec wird auf dieser Paketverwaltung nicht unterstützt",
       "invalid_allowlist_ip": "Ungültige Allowlist-IP",
       "invalid_lapi_mode": "Ungültiger LAPI-Modus",
       "invalid_unban_ip": "Zum Entsperren brauchst du eine gültige IP-Adresse",
+      "lapi_admin_only": "Bei mehreren CrowdSec-LAPIs kann nur ein Administrator eine wählen",
       "lapi_missing": "Es ist keine CrowdSec-LAPI gewählt oder hinterlegt",
       "not_installed": "Das Sicherheits-Tool ist auf diesem Server nicht installiert",
       "unknown": "Unbekanntes Sicherheits-Tool",
@@ -2480,14 +2494,19 @@
       "connection_limit": "Der Server ist gerade mit einer anderen Verbindung beschäftigt – bitte kurz warten",
       "dsm_unsupported": "Für Synology DSM nicht verfügbar",
       "fingerprint_mismatch": "Der Host-Key-Fingerabdruck weicht vom bestätigten Wert ab",
+      "fingerprint_required": "Der Fingerabdruck wurde noch nicht bestätigt: {fingerprint}",
       "firewall_tool_missing": "Das vorgesehene Firewall-Werkzeug ist auf diesem System nicht installiert",
       "host_key_mismatch": "Der SSH-Host-Key passt nicht zum gespeicherten Fingerabdruck – mögliche Manipulation, die Verbindung wurde abgebrochen",
       "host_taken": "Dieser Server ist schon angelegt (Host oder IP vorhanden)",
       "https_check_timeout": "Der Server hat die HTTPS-Prüfung nicht rechtzeitig beendet",
+      "join_rejected": "Anmeldung nicht möglich: Benutzername oder Passwort stimmen nicht, die Passwort-Anmeldung ist nicht erlaubt oder dieser Rechner darf hier nicht aufgenommen werden. Ein Administrator kann das prüfen.",
       "kernel_cleanup_unsupported": "Alte Kernel entfernen geht derzeit nur auf apt-Systemen",
       "lcm_host_in_container": "LCM läuft in einem Container – diese Einrichtung ist hier nicht möglich",
       "lcm_host_not_apt": "Die automatische Einrichtung geht nur auf Debian und Ubuntu (apt)",
+      "lcm_host_ambiguous": "Mehrere Server zeigen auf den LCM-Server selbst – entferne alle bis auf einen",
+      "loopback_admin_only": "Adressen, die auf den LCM-Server selbst zeigen, darf nur ein Administrator eintragen",
       "loopback_in_container": "LCM läuft in einem Container, „localhost“ wäre der Container selbst – nimm den Docker-Host über seine Netzwerkadresse auf",
+      "onboarding_key_admin_only": "Mit dem System-SSH-Schlüssel dürfen sich nur Administratoren anmelden – nimm ein Passwort",
       "name_taken": "Ein Server mit diesem Namen gibt es schon",
       "no_old_kernels": "Es gibt keine alten Kernel zum Entfernen",
       "no_onboarding_key": "Es ist kein System-SSH-Schlüssel für die Aufnahme verfügbar",
@@ -2522,7 +2541,8 @@
       "invalid_username": "Ungültiger Benutzername",
       "managed": "Dieses Konto wird von LCM verteilt – endgültig entfernen geht nur über die Linux-Benutzer-Verwaltung (sperren ist hier möglich)",
       "protected": "Dieses Konto ist geschützt und lässt sich in der Benutzer-Übersicht nicht ändern",
-      "sync_disabled": "Der Linux-Benutzer-Abgleich ist für diesen Server abgeschaltet"
+      "sync_disabled": "Der Linux-Benutzer-Abgleich ist für diesen Server abgeschaltet",
+      "unknown": "Dieses Konto steht nicht in der Benutzer-Übersicht des Servers"
     },
     "settings": {
       "backup_needs_passphrase": "Automatische Backups brauchen Empfänger-Schlüssel oder eine Passphrase – hinterlege sie zuerst",
@@ -2541,7 +2561,6 @@
       "protected": "Dieses Snap ist die Grundlage der Snap-Verwaltung und lässt sich nicht über LCM entfernen"
     },
     "ssh_log": {
-      "forbidden": "Kein Zugriff auf dieses Protokoll",
       "not_found": "Protokoll nicht gefunden"
     },
     "subscription": {
@@ -2561,7 +2580,9 @@
       "unsupported": "Auf diesem Server ist keine Konsole möglich",
       "upgrade_failed": "Die WebSocket-Verbindung konnte nicht aufgebaut werden",
       "agent_outdated": "Der lcm-agent dieses Servers kann noch keine Konsole – bitte aktualisieren",
-      "agent_disabled": "Die Konsole ist auf diesem Server abgeschaltet (lcm-agent terminal on)"
+      "agent_disabled": "Die Konsole ist auf diesem Server abgeschaltet (lcm-agent terminal on)",
+      "access_revoked": "Die Konsole wurde beendet: Anmeldung oder Berechtigung gilt nicht mehr",
+      "check_failed": "Die Konsole wurde beendet, weil sich die Berechtigung nicht prüfen ließ"
     },
     "time": {
       "clock_from_host": "Die Systemuhr kommt in einem Container vom Host und ist hier nicht einstellbar",
@@ -2581,7 +2602,7 @@
     "user": {
       "email_taken": "Diese E-Mail-Adresse gehört schon einem anderen Benutzer",
       "invalid_username": "Der Benutzername muss 3–32 Zeichen lang sein (a–z, 0–9, _, -)",
-      "last_admin": "Der letzte aktive Administrator kann nicht gesperrt oder herabgestuft werden",
+      "last_admin": "Der letzte aktive Administrator kann nicht gesperrt, herabgestuft oder gelöscht werden",
       "not_found": "Benutzer nicht gefunden",
       "password_forbidden": "Du darfst dieses Passwort nicht ändern",
       "profile_forbidden": "Du darfst dieses Profil nicht bearbeiten",
@@ -3334,7 +3355,7 @@
     "disband": {
       "label": "Auflösen",
       "title": "Gruppe „{name}“ auflösen?",
-      "message": "Die Gruppe wird gelöscht. Die Server bleiben in LCM, verlieren aber die Zuordnung.",
+      "message": "Die Gruppe wird gelöscht. Die Server bleiben in LCM, verlieren aber die Zuordnung. Linux-Benutzer, die nur über diese Gruppe Zugang haben, löscht LCM auf diesen Servern samt Home-Verzeichnis.",
       "servers": "Server",
       "serversValue": {
         "one": "1 Server wird freigegeben",
@@ -3914,6 +3935,7 @@
         "restart_services": "Betroffene Dienste werden dabei neu gestartet.",
         "apt_wrapper": "Die Paketverwaltung läuft über den LCM-Wrapper: Er wartet auf Sperren und stellt unterbrochene Installationen wieder her.",
         "secrets_masked": "Passwörter und Schlüssel sind in dieser Vorschau maskiert.",
+        "secret_via_stdin": "Das Kennwort bzw. der Schlüssel geht beim Lauf über die Standardeingabe und steht in keinem Befehl.",
         "demo_server": "Das ist ein Demo-Server: Es wird nichts ausgeführt.",
         "restricted_sudo": "Sudo ist auf diesem Server eingeschränkt, nur freigegebene Befehle laufen.",
         "no_security_channel": "Dieser Server hat keinen eigenen Sicherheitskanal, deshalb gibt es keine reinen Sicherheitsupdates.",
@@ -4883,7 +4905,7 @@
       "activeOnLabel": "Aktiv:",
       "activeOn": "Der Benutzer kann sich auf seinen Servern anmelden.",
       "activeOffLabel": "Inaktiv:",
-      "activeOff": "LCM sperrt das Konto auf den Servern: Passwort gesperrt, Schlüssel und sudo-Rechte entfernt. Konto und Home-Verzeichnis bleiben.",
+      "activeOff": "LCM sperrt das Konto auf den Servern: Passwort gesperrt, Schlüssel und sudo-Rechte entfernt, offene Sitzungen und Prozesse beendet. Konto und Home-Verzeichnis bleiben.",
       "error": {
         "usernameRequired": "Gib einen Benutzernamen ein.",
         "usernameInvalid": "Nur Kleinbuchstaben, Ziffern, _ und -, Beginn mit Buchstabe oder _, höchstens 32 Zeichen.",
@@ -5051,10 +5073,11 @@
       "copyFailed": "Kopieren hat nicht geklappt",
       "mailed": "Der Link ist an {email} unterwegs.",
       "mailFailed": "Der Link ist erzeugt, der Versand aber fehlgeschlagen: {error}. Kopiere ihn und gib ihn selbst weiter.",
+      "blocked": "Der Benutzer ist gesperrt. Entsperre ihn, bevor du ihm einen Link gibst.",
       "create": {
         "label": "Aktivierungslink erzeugen",
         "help": "Erzeugt einen Link, über den der Benutzer Passwort und SSH-Schlüssel setzt. Du gibst ihn selbst weiter.",
-        "meaning": "Der Link gilt {hours} Stunden und funktioniert nur einmal."
+        "meaning": "Der Link gilt {hours} Stunden und funktioniert nur einmal. Frühere Links verfallen."
       },
       "mail": {
         "label": "Link per E-Mail senden",
@@ -5522,9 +5545,11 @@
         "apk": "apk upgrade würde den Agent mitnehmen: Nach der Installation nennt das Paket den Befehl, der die Version festhält. LCM tut das bei jedem Update selbst.",
         "pacman": "Das Paket trägt sich selbst in IgnorePkg ein, pacman -Syu lässt den Agent also stehen. LCM aktualisiert ihn gezielt."
       },
+      "token": "Token für Schritt 3",
+      "tokenHint": "Gilt nur für diesen Server. Der nächste Befehl fragt danach.",
       "enroll": "3. Mit LCM verbinden und als Dienst starten",
-      "enrollHint": "Das Token gilt nur für diesen Server.",
-      "portHint": "Das Token gilt nur für diesen Server. Der Agent verbindet sich auf Port {port}; der muss vom Server aus erreichbar sein.",
+      "enrollHint": "Der Befehl fragt nach dem Token, die Eingabe bleibt unsichtbar. Für Skripte: --token-file <datei> statt -.",
+      "portHint": "Der Befehl fragt nach dem Token, die Eingabe bleibt unsichtbar. Der Agent verbindet sich auf Port {port}; der muss vom Server aus erreichbar sein.",
       "proxyTitle": "Agent-Adresse ohne Port",
       "proxyText": "Der Enroll-Befehl nutzt {url} und damit Port 443. LCM lauscht dort nicht, der Agent-Port ist {port}. Das klappt nur, wenn ein Reverse Proxy auf 443 an Port {port} weiterreicht. Sonst die Adresse mit Port eintragen oder den Adressmodus „Ein Port“ wählen.",
       "proxyLink": "Öffentliche Adressen öffnen",
@@ -5532,7 +5557,7 @@
       "manualLabel": "Agent direkt von LCM laden und verbinden",
       "manualHint": "Lädt das Programm von diesem LCM. Das selbstsignierte Zertifikat nimmt curl nur mit dem Schlüssel dieses LCM an. Hinter einem Reverse-Proxy prüft der zweite Versuch ganz normal. Für ARM64-Server amd64 durch arm64 ersetzen.",
       "after": "Nach dem Verbinden geht der Server online und der erste Scan startet von selbst.",
-      "urlHint": "Das Token gilt nur für diesen Server. Der Agent verbindet sich über {url}; die Adresse muss vom Server aus erreichbar sein.",
+      "urlHint": "Der Befehl fragt nach dem Token, die Eingabe bleibt unsichtbar. Der Agent verbindet sich über {url}; die Adresse muss vom Server aus erreichbar sein.",
       "off": {
         "title": "Der Agent ist ausgeschaltet",
         "text": "LCM nimmt keine Agent-Verbindungen an, ein neuer Agent käme nicht an. Schalte den Agenten ein, dann erzeugt dieser Assistent den Befehl.",
@@ -5689,6 +5714,8 @@
       "subtitle": "Zusätzlich zum Passwort ein Code aus deiner Authenticator-App.",
       "intro": "Schützt dein Konto, auch wenn jemand dein Passwort kennt: Bei jeder Anmeldung fragt LCM zusätzlich einen sechsstelligen Code ab, den deine Authenticator-App alle 30 Sekunden neu erzeugt.",
       "setup": "Einrichten",
+      "password": "Dein aktuelles Passwort",
+      "passwordMissing": "Gib zuerst dein aktuelles Passwort ein.",
       "step": {
         "scan": "Scanne den QR-Code mit einer Authenticator-App, etwa Google Authenticator, Microsoft Authenticator oder einer App deines Passwortmanagers.",
         "code": "Gib den sechsstelligen Code ein, den die App jetzt anzeigt. Erst damit wird die Zwei-Faktor-Anmeldung aktiv."
@@ -6793,7 +6820,8 @@
         "effect": "Die Agent-Verbindung wird getrennt, bis der Agent mit dem neuen Token angemeldet ist.",
         "title": "Neues Agent-Token",
         "once": "Das Token wird nur jetzt angezeigt. LCM speichert nur einen Hash davon.",
-        "enroll": "Auf dem Server neu anmelden:",
+        "enroll": "Auf dem Server neu anmelden, der Befehl fragt nach dem Token:",
+        "older": "Agent bis 2.5.2: statt - das Token selbst ans Ende des Befehls setzen.",
         "copy": "Token kopieren",
         "copied": "Token kopiert"
       },
@@ -6917,11 +6945,6 @@
           "agent": "Agent",
           "mcp": "MCP",
           "acme": "Let's Encrypt (HTTP-01)"
-        },
-        "acme": {
-          "title": "Let's Encrypt braucht Port {port}",
-          "hint": "Let's Encrypt prüft über Port 80 per HTTP-01. LCM öffnet den Port nur während der Prüfung, die Firewall muss ihn aber durchlassen, sonst scheitern Ausstellung und Erneuerung des Zertifikats.",
-          "add": "Port {port} freigeben"
         }
       },
       "rescan": {
@@ -6953,6 +6976,10 @@
         "dockerValue": "{ports} bleiben trotzdem offen",
         "lcm": "LCM-Zugang",
         "lcmValue": "gesperrt, {ip} fehlt in den SSH-Quellen"
+      },
+      "own": {
+        "title": "LCM hält seine eigenen Ports offen",
+        "hint": "Sie folgen den eingeschalteten Diensten. Eine eigene Regel für einen dieser Ports ersetzt die Freigabe."
       }
     },
     "install": {
@@ -6981,6 +7008,8 @@
         "console": "CrowdSec Console",
         "consoleText": "Meldet an die Console aus den Einstellungen.",
         "missing": "In den Einstellungen unter CrowdSec noch nicht hinterlegt.",
+        "remoteAdmin": "Bei mehreren oder keiner hinterlegten LAPI richtet ein Administrator die Anbindung ein.",
+        "consoleAdmin": "An die Console bindet nur ein Administrator an.",
         "choose": "LAPI"
       },
       "jobLabel": "{tool} einrichten",

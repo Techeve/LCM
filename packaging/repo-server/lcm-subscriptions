@@ -31,8 +31,6 @@ DB="$CONF_DIR/subscriptions.tsv"
 HTPASSWD="$CONF_DIR/enterprise.htpasswd"
 # Group that needs to read the htpasswd file - the nginx worker user.
 WEB_GROUP="${LCM_REPO_WEB_GROUP:-www-data}"
-# Base URL handed to the customer in the instructions after `add`.
-REPO_URL="${LCM_REPO_URL:-https://repo.techeve.de}"
 
 TAB=$(printf '\t')
 
@@ -141,10 +139,7 @@ cmd_add() {
   Key:     $secret
 
   The key is shown ONCE and is not stored in plain text.
-  Hand both values to the customer, for example:
-
-      curl -fsSL $REPO_URL/setup-enterprise.sh | sudo sh -s -- \\
-        $id $secret
+  Hand both values to the customer.
 
 ============================================================
 

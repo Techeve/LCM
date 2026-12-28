@@ -413,6 +413,26 @@ func (s *JobService) dropQueued(serverID uint, q *queuedJob, reason string) bool
 	s.queues[serverID] = append(queue[:at], queue[at+1:]...)
 	s.mu.Unlock()
 
+	s.closeQueued(q, reason)
+	return true
+}
+
+// DropQueued verwirft alle wartenden Läufe eines Servers - etwa, weil er
+// abgebaut wird.
+func (s *JobService) DropQueued(serverID uint, reason string) {
+	s.mu.Lock()
+	queue := s.queues[serverID]
+	delete(s.queues, serverID)
+	s.mu.Unlock()
+
+	for _, q := range queue {
+		s.closeQueued(q, reason)
+		q.ready <- ErrJobSuperseded
+	}
+}
+
+// closeQueued schließt den Job eines aus der Schlange genommenen Wartenden.
+func (s *JobService) closeQueued(q *queuedJob, reason string) {
 	now := time.Now()
 	q.job.Status = domain.JobStatusBlocked
 	q.job.FinishedAt = &now
@@ -421,7 +441,6 @@ func (s *JobService) dropQueued(serverID uint, q *queuedJob, reason string) bool
 		slog.Error("queued job could not be closed", "job", q.job.ID, "error", err)
 	}
 	s.publishFinished(q.job, false)
-	return true
 }
 
 // startNext gibt den Server an den nächsten Wartenden weiter. Aufzurufen,

@@ -19,11 +19,20 @@ import (
 // Zwei Rollen je Dienst, wo beide Sinn ergeben:
 //
 //   - BETREIBEN: den Dienst bedienen (starten, stoppen, neu laden, Zustand),
-//     sein Journal lesen, sein Protokollverzeichnis einsehen und die eine
-//     Hauptkonfiguration bearbeiten. Das ist die Bereitschafts-Rolle.
+//     sein Journal lesen, sein Protokollverzeichnis einsehen und, wo das
+//     unten Gesagte es zulässt, die eine Hauptkonfiguration bearbeiten. Das
+//     ist die Bereitschafts-Rolle.
 //   - VERWALTEN: zusätzlich die eigenen Werkzeuge der Anwendung
 //     (Konfigurationsprüfung, Neuladen ohne Neustart) und Schreibrecht auf
-//     ihr Konfigurations- und Datenverzeichnis. Das ist die Betreuer-Rolle.
+//     ihre Daten und, unter demselben Vorbehalt, ihre Konfiguration. Das ist
+//     die Betreuer-Rolle.
+//
+// Die Grenze des Katalogs: Kein Baustein gibt faktisch Root. Wer in eine
+// Konfiguration, die als root gelesen wird, ein Modul, ein Skript oder ein
+// Programm eintragen darf, IST root - solches Schreibrecht gibt es hier nicht.
+// Der Betreiber vergibt es bei Bedarf bewusst selbst als eigene Pfadregel.
+// Auch ein anderes Dienstkonto, Zugangsdaten oder fremde Daten gibt ein
+// Baustein nur, wenn seine Beschreibung das ausdrücklich nennt.
 //
 // Die Verzeichnisrechte wirken über POSIX-ACLs auf dem Zielsystem. Fehlt dort
 // das Paket „acl“, bleiben sie folgenlos - der Abgleich meldet das.
@@ -107,10 +116,15 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "pakete-aktualisieren", Name: "Pakete aktualisieren",
-			NameEN: "Update packages", DescriptionEN: "Refresh the package list and install updates - the matching calls per package manager.",
-			Description: "Paketliste und Aktualisierungen einspielen - je Paketverwaltung die passenden Aufrufe.",
+			NameEN: "Update packages", DescriptionEN: "Refresh the package list and install updates - the matching calls per package manager. With apt, changed configuration files are kept and dpkg does not ask about them. CAUTION: package scripts run as root, and some Debian packages ask their own questions (debconf, ucf) that offer a shell - give this role only to people you trust with root on the server.",
+			Description: "Paketliste und Aktualisierungen einspielen - je Paketverwaltung die passenden Aufrufe. " +
+				"Unter apt bleiben geänderte Konfigurationsdateien erhalten, dpkg fragt nicht nach. " +
+				"ACHTUNG: Paketskripte laufen als root, und einzelne Debian-Pakete stellen eigene Rückfragen " +
+				"(debconf, ucf), die eine Shell anbieten - nur an Personen geben, denen Root auf dem Server " +
+				"anvertraut ist.",
 			Variants: []domain.ProfileBlockVariant{
-				{Family: "apt", SudoCommands: "/usr/bin/apt-get update\n/usr/bin/apt-get -y upgrade"},
+				{Family: "apt", SudoCommands: "/usr/bin/apt-get update\n" +
+					"/usr/bin/apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade"},
 				{Family: "dnf", SudoCommands: "/usr/bin/dnf -y upgrade"},
 				{Family: "zypper", SudoCommands: "/usr/bin/zypper -n update"},
 				{Family: "pacman", SudoCommands: "/usr/bin/pacman -Syu --noconfirm"},
@@ -132,53 +146,58 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		// ---- Web und Proxy -------------------------------------------------
 		{
 			Slug: "nginx-betreiben", Name: "nginx betreiben",
-			NameEN: "Operate nginx", DescriptionEN: "Operate nginx, read its journal and log directory, edit the main configuration.",
-			Description: "nginx bedienen, sein Journal und Protokollverzeichnis lesen, die Hauptkonfiguration bearbeiten.",
+			NameEN: "Operate nginx", DescriptionEN: "Operate nginx, read its journal and log directory. DELIBERATELY WITHOUT configuration access: nginx reads it as root, and load_module in it loads arbitrary code.",
+			Description: "nginx bedienen, sein Journal und Protokollverzeichnis lesen. " +
+				"BEWUSST OHNE Konfigurationszugriff: nginx liest die Konfiguration als root, und " +
+				"load_module darin lädt beliebigen Code.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "nginx", "/etc/nginx/nginx.conf", "read /var/log/nginx"),
+				serviceVariant(allFamilies, "nginx", "", "read /var/log/nginx"),
 			},
 		},
 		{
 			Slug: "nginx-verwalten", Name: "nginx verwalten",
-			NameEN: "Manage nginx", DescriptionEN: "Everything from \"Operate nginx\" plus configuration check, reload without restart and write access to the configuration directory. On Debian/Ubuntu /var/www is included; the RPM distributions put their web directory under /usr, and LCM protects that - there the directory belongs in the profile as a path rule.",
-			Description: "Alles aus „nginx betreiben“ plus Konfigurationsprüfung, Neuladen ohne Neustart und " +
-				"Schreibrecht auf das Konfigurationsverzeichnis. Auf Debian/Ubuntu ist /var/www mit dabei; " +
-				"die RPM-Distributionen legen ihr Web-Verzeichnis unter /usr ab, und das schützt LCM - dort " +
-				"gehört das eigene Verzeichnis als Pfadregel ins Profil.",
+			NameEN: "Manage nginx", DescriptionEN: "Everything from \"Operate nginx\" plus configuration check and reload without restart. On Debian/Ubuntu write access to /var/www is included; the RPM distributions put their web directory under /usr, and LCM protects that - there the directory belongs in the profile as a path rule. The write access also covers applications installed there: whoever has it can run code as the web user and thereby reach their credentials and data. DELIBERATELY WITHOUT write access to the configuration: whoever adds load_module to it and restarts runs their own code as root.",
+			Description: "Alles aus „nginx betreiben“ plus Konfigurationsprüfung und Neuladen ohne Neustart. " +
+				"Auf Debian/Ubuntu ist Schreibrecht auf /var/www dabei; die RPM-Distributionen legen ihr " +
+				"Web-Verzeichnis unter /usr ab, und das schützt LCM - dort gehört das eigene Verzeichnis " +
+				"als Pfadregel ins Profil. Das Schreibrecht gilt auch für Anwendungen, die dort liegen: Wer " +
+				"es hat, kann Code als Web-Benutzer ausführen und so deren Zugangsdaten und Daten " +
+				"erreichen. BEWUSST OHNE Schreibrecht auf die Konfiguration: Wer load_module " +
+				"hineinschreibt und neu startet, führt eigenen Code als root aus.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant("apt", "nginx", "/etc/nginx/nginx.conf",
-					"readwrite /etc/nginx\nreadwrite /var/www\nread /var/log/nginx"),
+				plus(serviceVariant("apt", "nginx", "", "readwrite /var/www\nread /var/log/nginx"),
 					"/usr/sbin/nginx -t", "/usr/sbin/nginx -s reload"),
-				plus(serviceVariant(allFamilies, "nginx", "/etc/nginx/nginx.conf",
-					"readwrite /etc/nginx\nread /var/log/nginx"),
+				plus(serviceVariant(allFamilies, "nginx", "", "read /var/log/nginx"),
 					"/usr/sbin/nginx -t", "/usr/sbin/nginx -s reload"),
 			},
 		},
 		{
 			Slug: "apache-betreiben", Name: "Apache betreiben",
-			NameEN: "Operate Apache", DescriptionEN: "Operate Apache and read its journal. The unit is named differently per distribution (apache2 or httpd), and the configuration lives elsewhere.",
-			Description: "Apache bedienen und sein Journal lesen. Die Unit heißt je nach Distribution anders " +
-				"(apache2 bzw. httpd), die Konfiguration liegt woanders.",
+			NameEN: "Operate Apache", DescriptionEN: "Operate Apache, read its journal and log directory. The unit is named differently per distribution (apache2 or httpd). DELIBERATELY WITHOUT configuration access: Apache reads it as root - LoadModule loads arbitrary code and a piped CustomLog starts arbitrary programs.",
+			Description: "Apache bedienen, sein Journal und Protokollverzeichnis lesen. Die Unit heißt je " +
+				"nach Distribution anders (apache2 bzw. httpd). BEWUSST OHNE Konfigurationszugriff: Apache " +
+				"liest die Konfiguration als root - LoadModule lädt beliebigen Code, und ein CustomLog mit " +
+				"Pipe startet beliebige Programme.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant("apt", "apache2", "/etc/apache2/apache2.conf", "read /var/log/apache2"),
-				serviceVariant("dnf", "httpd", "/etc/httpd/conf/httpd.conf", "read /var/log/httpd"),
-				serviceVariant("zypper", "apache2", "/etc/apache2/httpd.conf", "read /var/log/apache2"),
+				serviceVariant("apt", "apache2", "", "read /var/log/apache2"),
+				serviceVariant("dnf", "httpd", "", "read /var/log/httpd"),
+				serviceVariant("zypper", "apache2", "", "read /var/log/apache2"),
 			},
 		},
 		{
 			Slug: "apache-verwalten", Name: "Apache verwalten",
-			NameEN: "Manage Apache", DescriptionEN: "Everything from \"Operate Apache\" plus configuration check and write access to the configuration and web directory.",
-			Description: "Alles aus „Apache betreiben“ plus Konfigurationsprüfung und Schreibrecht auf " +
-				"Konfigurations- und Web-Verzeichnis.",
+			NameEN: "Manage Apache", DescriptionEN: "Everything from \"Operate Apache\" plus configuration check, graceful restart and write access to the web directory. That also covers applications installed there: whoever has this role can run code as the web user and thereby reach their credentials and data. DELIBERATELY WITHOUT write access to the configuration: LoadModule and a piped CustomLog in it run arbitrary code as root.",
+			Description: "Alles aus „Apache betreiben“ plus Konfigurationsprüfung, sanfter Neustart und " +
+				"Schreibrecht auf das Web-Verzeichnis. Das gilt auch für Anwendungen, die dort liegen: Wer " +
+				"die Rolle hat, kann Code als Web-Benutzer ausführen und so deren Zugangsdaten und Daten " +
+				"erreichen. BEWUSST OHNE Schreibrecht auf die Konfiguration: " +
+				"LoadModule und ein CustomLog mit Pipe führen daraus beliebigen Code als root aus.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant("apt", "apache2", "/etc/apache2/apache2.conf",
-					"readwrite /etc/apache2\nreadwrite /var/www\nread /var/log/apache2"),
+				plus(serviceVariant("apt", "apache2", "", "readwrite /var/www\nread /var/log/apache2"),
 					"/usr/sbin/apache2ctl configtest", "/usr/sbin/apache2ctl graceful"),
-				plus(serviceVariant("dnf", "httpd", "/etc/httpd/conf/httpd.conf",
-					"readwrite /etc/httpd\nreadwrite /var/www\nread /var/log/httpd"),
+				plus(serviceVariant("dnf", "httpd", "", "readwrite /var/www\nread /var/log/httpd"),
 					"/usr/sbin/apachectl configtest", "/usr/sbin/apachectl graceful"),
-				plus(serviceVariant("zypper", "apache2", "/etc/apache2/httpd.conf",
-					"readwrite /etc/apache2\nreadwrite /srv/www\nread /var/log/apache2"),
+				plus(serviceVariant("zypper", "apache2", "", "readwrite /srv/www\nread /var/log/apache2"),
 					"/usr/sbin/apachectl configtest", "/usr/sbin/apachectl graceful"),
 			},
 		},
@@ -192,34 +211,36 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "caddy-verwalten", Name: "Caddy verwalten",
-			NameEN: "Manage Caddy", DescriptionEN: "Everything from \"Operate Caddy\" plus configuration check, reload and write access to the configuration and data directory (which holds the certificates).",
-			Description: "Alles aus „Caddy betreiben“ plus Konfigurationsprüfung, Neuladen und Schreibrecht " +
-				"auf Konfigurations- und Datenverzeichnis (dort liegen die Zertifikate).",
+			NameEN: "Manage Caddy", DescriptionEN: "Everything from \"Operate Caddy\" plus write access to the configuration directory and read access to the data directory (which holds the certificates and their private keys). Reload with \"systemctl reload caddy\". DELIBERATELY WITHOUT \"caddy validate\" and \"caddy reload\" as root: validating creates the log files named in the Caddyfile as root - in any place.",
+			Description: "Alles aus „Caddy betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis und " +
+				"Lesezugriff auf das Datenverzeichnis (dort liegen die Zertifikate samt privaten Schlüsseln). Neu geladen wird mit " +
+				"„systemctl reload caddy“. BEWUSST OHNE „caddy validate“ und „caddy reload“ als root: Beim " +
+				"Prüfen entstehen die im Caddyfile genannten Protokolldateien als root - an jeder Stelle.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "caddy", "/etc/caddy/Caddyfile",
+				serviceVariant(allFamilies, "caddy", "/etc/caddy/Caddyfile",
 					"readwrite /etc/caddy\nread /var/lib/caddy"),
-					"/usr/bin/caddy validate --config /etc/caddy/Caddyfile",
-					"/usr/bin/caddy reload --config /etc/caddy/Caddyfile"),
 			},
 		},
 		{
 			Slug: "haproxy-betreiben", Name: "HAProxy betreiben",
-			NameEN: "Operate HAProxy", DescriptionEN: "Operate HAProxy, read the journal and edit the configuration.",
-			Description: "HAProxy bedienen, Journal lesen und die Konfiguration bearbeiten.",
+			NameEN: "Operate HAProxy", DescriptionEN: "Operate HAProxy and read its journal. DELIBERATELY WITHOUT configuration access: HAProxy starts as root, and lua-load or \"user root\" in the configuration run arbitrary code as root.",
+			Description: "HAProxy bedienen und sein Journal lesen. BEWUSST OHNE Konfigurationszugriff: " +
+				"HAProxy startet als root, und lua-load oder „user root“ in der Konfiguration führen " +
+				"beliebigen Code als root aus.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "haproxy", "/etc/haproxy/haproxy.cfg", ""),
+				serviceVariant(allFamilies, "haproxy", "", ""),
 			},
 		},
 		{
 			Slug: "haproxy-verwalten", Name: "HAProxy verwalten",
-			NameEN: "Manage HAProxy", DescriptionEN: "Everything from \"Operate HAProxy\" plus write access to the configuration directory. The configuration check is NOT included: it reads \"haproxy -c\", and -c is the flag with which shells execute arbitrary code - LCM rejects it on principle. The restart reports a configuration error anyway.",
-			Description: "Alles aus „HAProxy betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis. " +
-				"Die Konfigurationsprüfung ist NICHT dabei: Sie heißt „haproxy -c“, und -c ist das Flag, mit dem " +
-				"Shells beliebigen Code ausführen - LCM weist es grundsätzlich ab. Der Neustart meldet einen " +
-				"Konfigurationsfehler ohnehin.",
+			NameEN: "Manage HAProxy", DescriptionEN: "Currently the same as \"Operate HAProxy\". Write access to the configuration is DELIBERATELY missing: lua-load and \"user root\" in it run arbitrary code as root. The configuration check is missing too: \"haproxy -c\" uses the flag with which shells execute arbitrary code, and LCM rejects it on principle. The restart reports a configuration error anyway.",
+			Description: "Derzeit gleich „HAProxy betreiben“. Das Schreibrecht auf die Konfiguration fehlt " +
+				"BEWUSST: lua-load und „user root“ darin führen beliebigen Code als root aus. Auch die " +
+				"Konfigurationsprüfung fehlt: „haproxy -c“ benutzt das Flag, mit dem Shells beliebigen Code " +
+				"ausführen, und LCM weist es grundsätzlich ab. Der Neustart meldet einen Konfigurationsfehler " +
+				"ohnehin.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "haproxy", "/etc/haproxy/haproxy.cfg",
-					"readwrite /etc/haproxy"),
+				serviceVariant(allFamilies, "haproxy", "", ""),
 			},
 		},
 
@@ -237,12 +258,21 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "postgresql-verwalten", Name: "PostgreSQL verwalten",
-			NameEN: "Manage PostgreSQL", DescriptionEN: "Everything from \"Operate PostgreSQL\" plus write access to the configuration directory (postgresql.conf, pg_hba.conf). The rights INSIDE the database are still granted by PostgreSQL itself.",
-			Description: "Alles aus „PostgreSQL betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis " +
-				"(postgresql.conf, pg_hba.conf). Die Rechte INNERHALB der Datenbank vergibt weiterhin PostgreSQL selbst.",
+			NameEN: "Manage PostgreSQL", DescriptionEN: "Everything from \"Operate PostgreSQL\" plus write access to the configuration: on Debian/Ubuntu and SUSE the directory /etc/postgresql, on RHEL the files postgresql.conf, pg_hba.conf and pg_ident.conf. CAUTION: whoever may write them can become database superuser and thereby run commands as the user postgres - that is, read and change all data.",
+			Description: "Alles aus „PostgreSQL betreiben“ plus Schreibrecht auf die Konfiguration: auf " +
+				"Debian/Ubuntu und SUSE das Verzeichnis /etc/postgresql, auf RHEL die Dateien postgresql.conf, " +
+				"pg_hba.conf und pg_ident.conf. ACHTUNG: Wer sie schreiben darf, kann sich zum " +
+				"Datenbank-Superuser machen und darüber Kommandos als Benutzer postgres ausführen - also " +
+				"alle Daten lesen und ändern.",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant("apt", "postgresql", "", "readwrite /etc/postgresql\nread /var/log/postgresql"),
-				serviceVariant("dnf", "postgresql", "", "readwrite /var/lib/pgsql/data\nread /var/lib/pgsql/data/log"),
+				// Auf RHEL liegt die Konfiguration im Datenverzeichnis: einzelne
+				// Dateien statt des Verzeichnisses.
+				serviceVariant("dnf", "postgresql",
+					"/var/lib/pgsql/data/postgresql.conf\n"+
+						"/var/lib/pgsql/data/pg_hba.conf\n"+
+						"/var/lib/pgsql/data/pg_ident.conf",
+					"read /var/lib/pgsql/data/log"),
 				serviceVariant("zypper", "postgresql", "", "readwrite /etc/postgresql\nread /var/log/postgresql"),
 			},
 		},
@@ -259,13 +289,15 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "mariadb-verwalten", Name: "MariaDB/MySQL verwalten",
-			NameEN: "Manage MariaDB/MySQL", DescriptionEN: "Everything from \"Operate MariaDB/MySQL\" plus write access to the configuration directory. Database users and their rights are still granted by the database itself.",
-			Description: "Alles aus „MariaDB/MySQL betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis. " +
-				"Datenbank-Benutzer und -Rechte vergibt weiterhin die Datenbank selbst.",
+			NameEN: "Manage MariaDB/MySQL", DescriptionEN: "Currently the same as \"Operate MariaDB/MySQL\". Write access to the configuration is DELIBERATELY missing: on Debian/Ubuntu it holds the start script debian-start, which runs as root, and programs that root starts read it too. Database users and their rights are granted by the database itself.",
+			Description: "Derzeit gleich „MariaDB/MySQL betreiben“. Das Schreibrecht auf die Konfiguration " +
+				"fehlt BEWUSST: Auf Debian/Ubuntu liegt dort das Startskript debian-start, das als root " +
+				"läuft, und auch Programme, die root startet, lesen sie. Datenbank-Benutzer und -Rechte " +
+				"vergibt die Datenbank selbst.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant("apt", "mariadb", "", "readwrite /etc/mysql\nread /var/log/mysql"),
-				serviceVariant("dnf", "mariadb", "", "readwrite /etc/my.cnf.d\nread /var/log/mariadb"),
-				serviceVariant("zypper", "mariadb", "", "readwrite /etc/my.cnf.d\nread /var/log/mysql"),
+				serviceVariant("apt", "mariadb", "", "read /var/log/mysql"),
+				serviceVariant("dnf", "mariadb", "", "read /var/log/mariadb"),
+				serviceVariant("zypper", "mariadb", "", "read /var/log/mysql"),
 			},
 		},
 		{
@@ -282,10 +314,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		// ---- Container -----------------------------------------------------
 		{
 			Slug: "docker-container", Name: "Einen Docker-Container bedienen",
-			NameEN: "Operate a single Docker container", DescriptionEN: "Start, stop and restart exactly ONE container and read its output. Deliberately narrow: whoever may run \"docker\" in general is effectively root - one container with the root directory mounted is enough for that.",
+			NameEN: "Operate a single Docker container", DescriptionEN: "Start, stop and restart exactly ONE container and read its output. Deliberately narrow: whoever may run \"docker\" in general is effectively root - one container with the root directory mounted is enough for that. \"docker inspect\" is left out on purpose: it prints the environment variables of the container, including passwords.",
 			Description: "Genau EINEN Container starten, stoppen, neu starten und seine Ausgabe lesen. " +
 				"Bewusst eng: Wer „docker“ allgemein darf, ist faktisch root - ein Container mit " +
-				"eingehängtem Wurzelverzeichnis genügt dafür.",
+				"eingehängtem Wurzelverzeichnis genügt dafür. „docker inspect“ fehlt bewusst: Es zeigt die " +
+				"Umgebungsvariablen des Containers samt Passwörtern.",
 			Params: "container",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
@@ -293,47 +326,49 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 					"/usr/bin/docker start {container}\n" +
 					"/usr/bin/docker stop {container}\n" +
 					"/usr/bin/docker restart {container}\n" +
-					"/usr/bin/docker logs {container}\n" +
-					"/usr/bin/docker inspect {container}",
+					"/usr/bin/docker logs {container}",
 			}},
 		},
 
 		// ---- Mail ----------------------------------------------------------
 		{
 			Slug: "postfix-betreiben", Name: "Postfix betreiben",
-			NameEN: "Operate Postfix", DescriptionEN: "Operate the mail server, read its journal and edit the main configuration.",
-			Description: "Den Mailserver bedienen, sein Journal lesen und die Hauptkonfiguration bearbeiten.",
+			NameEN: "Operate Postfix", DescriptionEN: "Operate the mail server and read its journal. DELIBERATELY WITHOUT configuration access: Postfix starts as root and runs whatever master.cf and daemon_directory name.",
+			Description: "Den Mailserver bedienen und sein Journal lesen. BEWUSST OHNE Konfigurationszugriff: " +
+				"Postfix startet als root und führt aus, was master.cf und daemon_directory nennen.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "postfix", "/etc/postfix/main.cf", ""),
+				serviceVariant(allFamilies, "postfix", "", ""),
 			},
 		},
 		{
 			Slug: "postfix-verwalten", Name: "Postfix verwalten",
-			NameEN: "Manage Postfix", DescriptionEN: "Everything from \"Operate Postfix\" plus viewing and flushing the queue, configuration check and write access to the configuration directory.",
-			Description: "Alles aus „Postfix betreiben“ plus Warteschlange ansehen und erneut zustellen, " +
-				"Konfigurationsprüfung und Schreibrecht auf das Konfigurationsverzeichnis.",
+			NameEN: "Manage Postfix", DescriptionEN: "Everything from \"Operate Postfix\" plus viewing and flushing the queue and configuration check. DELIBERATELY WITHOUT write access to the configuration: through master.cf Postfix starts arbitrary programs as root.",
+			Description: "Alles aus „Postfix betreiben“ plus Warteschlange ansehen und erneut zustellen und " +
+				"Konfigurationsprüfung. BEWUSST OHNE Schreibrecht auf die Konfiguration: Über master.cf " +
+				"startet Postfix beliebige Programme als root.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "postfix", "/etc/postfix/main.cf",
-					"readwrite /etc/postfix"),
+				plus(serviceVariant(allFamilies, "postfix", "", ""),
 					"/usr/sbin/postfix check", "/usr/sbin/postqueue -p", "/usr/sbin/postqueue -f"),
 			},
 		},
 		{
 			Slug: "dovecot-betreiben", Name: "Dovecot betreiben",
-			NameEN: "Operate Dovecot", DescriptionEN: "Operate the IMAP/POP3 service, read its journal and edit the main configuration.",
-			Description: "Den IMAP/POP3-Dienst bedienen, sein Journal lesen und die Hauptkonfiguration bearbeiten.",
+			NameEN: "Operate Dovecot", DescriptionEN: "Operate the IMAP/POP3 service and read its journal. DELIBERATELY WITHOUT configuration access: Dovecot starts as root, and a service block with its own executable and user = root runs any program.",
+			Description: "Den IMAP/POP3-Dienst bedienen und sein Journal lesen. BEWUSST OHNE " +
+				"Konfigurationszugriff: Dovecot startet als root, und ein service-Block mit eigenem " +
+				"executable und user = root führt jedes Programm aus.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "dovecot", "/etc/dovecot/dovecot.conf", ""),
+				serviceVariant(allFamilies, "dovecot", "", ""),
 			},
 		},
 		{
 			Slug: "dovecot-verwalten", Name: "Dovecot verwalten",
-			NameEN: "Manage Dovecot", DescriptionEN: "Everything from \"Operate Dovecot\" plus reload through doveadm and write access to the configuration directory.",
-			Description: "Alles aus „Dovecot betreiben“ plus Neuladen über doveadm und Schreibrecht auf " +
-				"das Konfigurationsverzeichnis.",
+			NameEN: "Manage Dovecot", DescriptionEN: "Everything from \"Operate Dovecot\" plus reload and list of logged-in users through doveadm. DELIBERATELY WITHOUT write access to the configuration: a service block in it runs any program as root.",
+			Description: "Alles aus „Dovecot betreiben“ plus Neuladen und angemeldete Benutzer anzeigen über " +
+				"doveadm. BEWUSST OHNE Schreibrecht auf die Konfiguration: Ein service-Block darin führt " +
+				"jedes Programm als root aus.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "dovecot", "/etc/dovecot/dovecot.conf",
-					"readwrite /etc/dovecot"),
+				plus(serviceVariant(allFamilies, "dovecot", "", ""),
 					"/usr/bin/doveadm reload", "/usr/bin/doveadm who"),
 			},
 		},
@@ -351,39 +386,40 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "bind-verwalten", Name: "BIND (named) verwalten",
-			NameEN: "Manage BIND (named)", DescriptionEN: "Everything from \"Operate BIND\" plus checking and reloading zones as well as write access to the zone directory.",
-			Description: "Alles aus „BIND betreiben“ plus Zonen prüfen und neu laden sowie Schreibrecht " +
-				"auf das Zonen-Verzeichnis.",
+			NameEN: "Manage BIND (named)", DescriptionEN: "Everything from \"Operate BIND\" plus reloading zones and write access to the zone directory: on Debian/Ubuntu /etc/bind including the configuration (named runs as the user bind there), elsewhere /var/named. DELIBERATELY WITHOUT named.conf outside Debian/Ubuntu: starting the service checks it as root and loads its modules. Also without named-checkconf and named-checkzone as root: one loads modules from the file it checks, the other writes any file - both check without sudo too.",
+			Description: "Alles aus „BIND betreiben“ plus Zonen neu laden und Schreibrecht auf das " +
+				"Zonen-Verzeichnis: auf Debian/Ubuntu /etc/bind samt Konfiguration (named läuft dort als " +
+				"Benutzer bind), sonst /var/named. BEWUSST OHNE named.conf außerhalb von Debian/Ubuntu: Der " +
+				"Dienststart prüft sie als root und lädt dabei ihre Module. Ebenso ohne named-checkconf und " +
+				"named-checkzone als root: Das eine lädt Module aus der geprüften Datei, das andere schreibt " +
+				"beliebige Dateien - beide prüfen auch ohne sudo.",
 			Variants: []domain.ProfileBlockVariant{
 				plus(serviceVariant("apt", "named", "/etc/bind/named.conf.local",
 					"readwrite /etc/bind\nread /var/log/named"),
-					"/usr/sbin/rndc status", "/usr/sbin/rndc reload",
-					"/usr/bin/named-checkconf", "/usr/bin/named-checkzone"),
-				plus(serviceVariant(allFamilies, "named", "/etc/named.conf",
+					"/usr/sbin/rndc status", "/usr/sbin/rndc reload"),
+				plus(serviceVariant(allFamilies, "named", "",
 					"readwrite /var/named\nread /var/named/data"),
-					"/usr/sbin/rndc status", "/usr/sbin/rndc reload",
-					"/usr/bin/named-checkconf", "/usr/bin/named-checkzone"),
+					"/usr/sbin/rndc status", "/usr/sbin/rndc reload"),
 			},
 		},
 		{
 			Slug: "adguard-betreiben", Name: "AdGuard Home betreiben",
-			NameEN: "Operate AdGuard Home", DescriptionEN: "Operate the DNS filter and read its journal. Independently of the distribution AdGuard Home lives under /opt/AdGuardHome.",
+			NameEN: "Operate AdGuard Home", DescriptionEN: "Operate the DNS filter and read its journal. Independently of the distribution AdGuard Home lives under /opt/AdGuardHome. DELIBERATELY WITHOUT the data directory: it holds the query log of all clients and the web sessions.",
 			Description: "Den DNS-Filter bedienen und sein Journal lesen. AdGuard Home liegt " +
-				"unabhängig von der Distribution unter /opt/AdGuardHome.",
+				"unabhängig von der Distribution unter /opt/AdGuardHome. BEWUSST OHNE Datenverzeichnis: " +
+				"Dort liegen das Abfrageprotokoll aller Clients und die Web-Sitzungen.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "AdGuardHome", "", "read /opt/AdGuardHome/data"),
+				serviceVariant(allFamilies, "AdGuardHome", "", ""),
 			},
 		},
 		{
 			Slug: "adguard-verwalten", Name: "AdGuard Home verwalten",
-			NameEN: "Manage AdGuard Home", DescriptionEN: "Everything from \"Operate AdGuard Home\" plus editing AdGuardHome.yaml and write access to the data directory - that is where filter lists, statistics and the query log live. DELIBERATELY WITHOUT write access to the installation directory: the program file lives there, and whoever may replace it and restart the service runs their own code as root.",
-			Description: "Alles aus „AdGuard Home betreiben“ plus Bearbeiten der AdGuardHome.yaml und " +
-				"Schreibrecht auf das Datenverzeichnis - dort liegen Filterlisten, Statistik und Abfrageprotokoll. " +
-				"BEWUSST OHNE Schreibrecht auf das Installationsverzeichnis: Dort liegt das Programm, und wer es " +
-				"ersetzen und den Dienst neu starten darf, führt eigenen Code als root aus.",
+			NameEN: "Manage AdGuard Home", DescriptionEN: "Currently the same as \"Operate AdGuard Home\". Write access to AdGuardHome.yaml and to the data directory is DELIBERATELY missing: AdGuard Home runs as root, and both steer where it writes. Administer it through its web interface.",
+			Description: "Derzeit gleich „AdGuard Home betreiben“. Das Schreibrecht auf AdGuardHome.yaml und " +
+				"das Datenverzeichnis fehlt BEWUSST: AdGuard Home läuft als root, und beides lenkt, wohin " +
+				"es schreibt. Verwaltet wird es über seine Weboberfläche.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "AdGuardHome", "/opt/AdGuardHome/AdGuardHome.yaml",
-					"readwrite /opt/AdGuardHome/data"),
+				serviceVariant(allFamilies, "AdGuardHome", "", ""),
 			},
 		},
 		{
@@ -434,9 +470,10 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "samba-verwalten", Name: "Samba verwalten",
-			NameEN: "Manage Samba", DescriptionEN: "Everything from \"Operate Samba\" plus configuration check, re-reading the configuration and write access to the configuration directory.",
-			Description: "Alles aus „Samba betreiben“ plus Konfigurationsprüfung, Neueinlesen der " +
-				"Konfiguration und Schreibrecht auf das Konfigurationsverzeichnis.",
+			NameEN: "Manage Samba", DescriptionEN: "Everything from \"Operate Samba\" plus configuration check and re-reading the configuration. DELIBERATELY WITHOUT write access to the configuration: \"root preexec\" in it names what Samba runs as root.",
+			Description: "Alles aus „Samba betreiben“ plus Konfigurationsprüfung und Neueinlesen der " +
+				"Konfiguration. BEWUSST OHNE Schreibrecht auf die Konfiguration: Mit „root preexec“ steht " +
+				"darin, was Samba als root ausführt.",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
 				SudoCommands: "/usr/bin/systemctl --no-pager restart smbd\n" +
@@ -446,8 +483,7 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 					"/usr/bin/journalctl --no-pager -u smbd -n 200\n" +
 					"/usr/bin/testparm -s\n" +
 					"/usr/bin/smbcontrol all reload-config",
-				EditPaths: "/etc/samba/smb.conf",
-				PathRules: "readwrite /etc/samba\nread /var/log/samba",
+				PathRules: "read /var/log/samba",
 			}},
 		},
 		{
@@ -461,13 +497,13 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "fail2ban-verwalten", Name: "Fail2ban verwalten",
-			NameEN: "Manage Fail2ban", DescriptionEN: "Everything from \"Operate Fail2ban\" plus lifting bans, reloading the configuration and write access to the configuration directory.",
-			Description: "Alles aus „Fail2ban betreiben“ plus Sperren aufheben, Konfiguration neu laden " +
-				"und Schreibrecht auf das Konfigurationsverzeichnis.",
+			NameEN: "Manage Fail2ban", DescriptionEN: "Everything from \"Operate Fail2ban\" plus lifting bans and reloading the configuration. DELIBERATELY WITHOUT write access to the configuration: Fail2ban runs the actionban lines in it as root.",
+			Description: "Alles aus „Fail2ban betreiben“ plus Sperren aufheben und Konfiguration neu laden. " +
+				"BEWUSST OHNE Schreibrecht auf die Konfiguration: Die actionban-Zeilen darin führt Fail2ban " +
+				"als root aus.",
 			Params: "ip",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "fail2ban", "/etc/fail2ban/jail.local",
-					"readwrite /etc/fail2ban\nread /var/log/fail2ban.log"),
+				plus(serviceVariant(allFamilies, "fail2ban", "", "read /var/log/fail2ban.log"),
 					"/usr/bin/fail2ban-client status", "/usr/bin/fail2ban-client reload",
 					"/usr/bin/fail2ban-client unban {ip}"),
 			},
@@ -546,8 +582,9 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		// ---- Dateidienste und Container-Cluster ------------------------------
 		{
 			Slug: "nextcloud-betreiben", Name: "Nextcloud betreiben",
-			NameEN: "Operate Nextcloud", DescriptionEN: "Query the state and toggle maintenance mode. The occ commands run as the WEB user, not as root: starting occ as root wrecks the file permissions of the whole installation, and Nextcloud warns about it itself. The parameter is the folder under /var/www (default: nextcloud). The PHP service and the web server are served by their own blocks - \"Operate a systemd service\" and \"Operate nginx\".",
-			Description: "Zustand abfragen und den Wartungsmodus schalten. Die occ-Kommandos laufen als " +
+			NameEN: "Operate Nextcloud", DescriptionEN: "Query the state and toggle maintenance mode, without access to any files: the data directory holds the files of all users. The occ commands run as the WEB user, not as root: starting occ as root wrecks the file permissions of the whole installation, and Nextcloud warns about it itself. The parameter is the folder under /var/www (default: nextcloud). The PHP service and the web server are served by their own blocks - \"Operate a systemd service\" and \"Operate nginx\".",
+			Description: "Zustand abfragen und den Wartungsmodus schalten, ohne Dateizugriff: Im " +
+				"Datenverzeichnis liegen die Dateien aller Benutzer. Die occ-Kommandos laufen als " +
 				"WEB-Benutzer, nicht als root: occ als root zu starten verstellt die Dateirechte der " +
 				"ganzen Installation, davor warnt Nextcloud selbst. Der Parameter ist der Ordner unter " +
 				"/var/www (Voreinstellung: nextcloud). PHP-Dienst und Webserver bedienen ihre eigenen " +
@@ -561,10 +598,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "nextcloud-verwalten", Name: "Nextcloud verwalten",
-			NameEN: "Manage Nextcloud", DescriptionEN: "Everything from \"Operate Nextcloud\" plus the maintenance commands (scan files, add missing indices, finish an upgrade, list apps) and write access to the configuration directory. Here too the commands run as the web user.",
+			NameEN: "Manage Nextcloud", DescriptionEN: "Everything from \"Operate Nextcloud\" plus the maintenance commands (scan files, add missing indices, finish an upgrade, list apps). Here too the commands run as the web user. DELIBERATELY WITHOUT write access to the configuration directory: config.php is PHP code that would run as the web user.",
 			Description: "Alles aus „Nextcloud betreiben“ plus die Wartungskommandos (Dateien einlesen, " +
-				"fehlende Indizes anlegen, Aktualisierung abschließen, App-Liste) und Schreibrecht auf das " +
-				"Konfigurationsverzeichnis. Auch hier laufen die Kommandos als Web-Benutzer.",
+				"fehlende Indizes anlegen, Aktualisierung abschließen, App-Liste). Auch hier laufen die " +
+				"Kommandos als Web-Benutzer. BEWUSST OHNE Schreibrecht auf das Konfigurationsverzeichnis: " +
+				"config.php ist PHP-Code und liefe als Web-Benutzer.",
 			Params: "instance",
 			Variants: []domain.ProfileBlockVariant{
 				nextcloudVariant("apt", "www-data", true),
@@ -592,9 +630,12 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "seafile-verwalten", Name: "Seafile verwalten",
-			NameEN: "Manage Seafile", DescriptionEN: "Everything from \"Operate Seafile\" plus write access to the configuration directory. The data directory stays out - that is where the users' files live.",
+			NameEN: "Manage Seafile", DescriptionEN: "Everything from \"Operate Seafile\" plus write access to the configuration directory. CAUTION: it holds Python files (seahub_settings.py, gunicorn.conf.py) that Seahub executes at start, and the database credentials. Whoever has this role acts as the Seafile service account and thereby also reaches the users' files; if the service runs as root, that is root.",
 			Description: "Alles aus „Seafile betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis. " +
-				"Das Datenverzeichnis bleibt außen vor - dort liegen die Dateien der Benutzer.",
+				"ACHTUNG: Darin liegen Python-Dateien (seahub_settings.py, gunicorn.conf.py), die Seahub beim " +
+				"Start ausführt, und die Zugangsdaten der Datenbank. Wer die Rolle hat, handelt als " +
+				"Dienstkonto von Seafile und erreicht damit auch die Dateien der Benutzer; läuft der Dienst " +
+				"als root, ist das Root.",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
 				SudoCommands: "/usr/bin/systemctl --no-pager start seafile\n" +
@@ -610,10 +651,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "podman-container", Name: "Einen Podman-Container bedienen",
-			NameEN: "Operate a single Podman container", DescriptionEN: "Start, stop and restart exactly ONE container and read its output. Deliberately as narrow as the Docker block: whoever may run \"podman\" as root in general is root. Rootless containers do not need this block - there the user's own account suffices.",
+			NameEN: "Operate a single Podman container", DescriptionEN: "Start, stop and restart exactly ONE container and read its output. Deliberately as narrow as the Docker block: whoever may run \"podman\" as root in general is root. Rootless containers do not need this block - there the user's own account suffices. \"podman inspect\" is left out on purpose: it prints the environment variables of the container, including passwords.",
 			Description: "Genau EINEN Container starten, stoppen, neu starten und seine Ausgabe lesen. " +
 				"Wie beim Docker-Baustein bewusst eng: Wer „podman“ allgemein als root darf, ist root. " +
-				"Rootless betriebene Container braucht dieser Baustein nicht - dort genügt der eigene Account.",
+				"Rootless betriebene Container braucht dieser Baustein nicht - dort genügt der eigene Account. " +
+				"„podman inspect“ fehlt bewusst: Es zeigt die Umgebungsvariablen des Containers samt Passwörtern.",
 			Params: "container",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
@@ -621,8 +663,7 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 					"/usr/bin/podman start {container}\n" +
 					"/usr/bin/podman stop {container}\n" +
 					"/usr/bin/podman restart {container}\n" +
-					"/usr/bin/podman logs {container}\n" +
-					"/usr/bin/podman inspect {container}",
+					"/usr/bin/podman logs {container}",
 			}},
 		},
 		{
@@ -644,9 +685,10 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "kubernetes-knoten", Name: "Kubernetes-Knoten betreiben",
-			NameEN: "Operate a Kubernetes node", DescriptionEN: "Operate kubelet and the container runtime and read their journals - the block for kubeadm clusters. What happens on the cluster is still governed by RBAC in Kubernetes.",
+			NameEN: "Operate a Kubernetes node", DescriptionEN: "Operate kubelet and the container runtime and read their journals - the block for kubeadm clusters. What happens on the cluster is still governed by RBAC in Kubernetes; the pod logs on the node are therefore not part of this role.",
 			Description: "kubelet und die Container-Laufzeit bedienen und ihre Journale lesen - der " +
-				"Baustein für kubeadm-Cluster. Was auf dem Cluster passiert, regelt weiterhin RBAC in Kubernetes.",
+				"Baustein für kubeadm-Cluster. Was auf dem Cluster passiert, regelt weiterhin RBAC in Kubernetes; " +
+				"die Pod-Protokolle auf dem Knoten gehören deshalb nicht dazu.",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
 				SudoCommands: "/usr/bin/systemctl --no-pager restart kubelet\n" +
@@ -655,7 +697,6 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 					"/usr/bin/systemctl --no-pager status containerd\n" +
 					"/usr/bin/journalctl --no-pager -u kubelet -n 200\n" +
 					"/usr/bin/journalctl --no-pager -u containerd -n 200",
-				PathRules: "read /var/log/pods",
 			}},
 		},
 		{
@@ -689,12 +730,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "lcm-verwalten", Name: "LCM verwalten",
-			NameEN: "Manage LCM", DescriptionEN: "Everything from \"Operate LCM\" plus editing config.json. CAUTION: that file controls the IP allowlist and which proxies LCM trusts - whoever may write it can bypass both. This is a role for whoever looks after the LCM host, not for on-call duty.",
-			Description: "Alles aus „LCM betreiben“ plus Bearbeiten der config.json. ACHTUNG: Diese " +
-				"Datei steuert die IP-Allowlist und welchen Proxys LCM vertraut - wer sie schreiben darf, " +
-				"kann beides aushebeln. Das ist eine Rolle für den Betreuer des LCM-Hosts, nicht für die Bereitschaft.",
+			NameEN: "Manage LCM", DescriptionEN: "Currently the same as \"Operate LCM\". Editing config.json is DELIBERATELY missing: whoever may write it controls LCM and thereby every managed server.",
+			Description: "Derzeit gleich „LCM betreiben“. Das Bearbeiten der config.json fehlt BEWUSST: " +
+				"Wer sie schreiben darf, hat die Kontrolle über LCM und damit über alle verwalteten Server.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant(allFamilies, "lcm", "/etc/lcm/config.json", ""),
+				serviceVariant(allFamilies, "lcm", "", ""),
 			},
 		},
 		{
@@ -778,10 +818,12 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "odoo-verwalten", Name: "Odoo verwalten",
-			NameEN: "Manage Odoo", DescriptionEN: "Everything from \"Operate Odoo\" plus editing odoo.conf and write access to the addons directory - the way to install a module. The data directory (attachments, filestore) stays out.",
+			NameEN: "Manage Odoo", DescriptionEN: "Everything from \"Operate Odoo\" plus editing odoo.conf and write access to the addons directory - the way to install a module. CAUTION: modules are Python code that Odoo executes, and odoo.conf holds the database and master password. Whoever has this role acts as the Odoo service account and thereby reaches database, attachments and filestore.",
 			Description: "Alles aus „Odoo betreiben“ plus Bearbeiten der odoo.conf und Schreibrecht auf " +
-				"das Addons-Verzeichnis - der Weg, ein Modul einzuspielen. Das Datenverzeichnis " +
-				"(Anhänge, Filestore) bleibt außen vor.",
+				"das Addons-Verzeichnis - der Weg, ein Modul einzuspielen. ACHTUNG: Module sind " +
+				"Python-Code, den Odoo ausführt, und in odoo.conf stehen Datenbank- und Master-Passwort. " +
+				"Wer die Rolle hat, handelt als Odoo-Dienstkonto und erreicht damit Datenbank, Anhänge " +
+				"und Filestore.",
 			Params: "addons",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant(allFamilies, "odoo", "/etc/odoo/odoo.conf",
@@ -823,9 +865,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "gitea-verwalten", Name: "Gitea/Forgejo verwalten",
-			NameEN: "Manage Gitea/Forgejo", DescriptionEN: "Everything from \"Operate Gitea/Forgejo\" plus editing app.ini. The repository directory stays out - that is where the users' source code lives.",
-			Description: "Alles aus „Gitea/Forgejo betreiben“ plus Bearbeiten der app.ini. Das " +
-				"Repository-Verzeichnis bleibt außen vor - dort liegt der Quellcode der Nutzer.",
+			NameEN: "Manage Gitea/Forgejo", DescriptionEN: "Everything from \"Operate Gitea/Forgejo\" plus editing app.ini. CAUTION: it can name programs that the service starts and holds keys and the database password. Whoever has this role acts as the user of the git service and thereby reaches all repositories.",
+			Description: "Alles aus „Gitea/Forgejo betreiben“ plus Bearbeiten der app.ini. ACHTUNG: In ihr " +
+				"lassen sich Programme eintragen, die der Dienst startet, und dort stehen Schlüssel und " +
+				"Datenbank-Passwort. Wer die Rolle hat, handelt als Benutzer des Git-Dienstes und erreicht " +
+				"damit alle Repositories.",
 			Params: "service",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
@@ -865,27 +909,29 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "aptly-verwalten", Name: "Aptly verwalten",
-			NameEN: "Manage Aptly", DescriptionEN: "Everything from \"Operate Aptly\" plus cleaning up the database, editing aptly.conf and read access to the Aptly directory. Signing publications needs the GPG key and deliberately stays out.",
-			Description: "Alles aus „Aptly betreiben“ plus Aufräumen der Datenbank, Bearbeiten der " +
-				"aptly.conf und Lesezugriff auf das Aptly-Verzeichnis. Das Signieren von " +
-				"Veröffentlichungen braucht den GPG-Schlüssel und bleibt bewusst außen vor.",
+			NameEN: "Manage Aptly", DescriptionEN: "Everything from \"Operate Aptly\" plus cleaning up the database and read access to the published tree under /var/lib/aptly. DELIBERATELY WITHOUT write access to aptly.conf: aptly runs as root here and takes its directory from that file. The rest of the Aptly directory stays out too - the signing key may live there.",
+			Description: "Alles aus „Aptly betreiben“ plus Aufräumen der Datenbank und Lesezugriff auf " +
+				"den veröffentlichten Baum unter /var/lib/aptly. BEWUSST OHNE Schreibrecht auf die " +
+				"aptly.conf: aptly läuft hier als root und nimmt von dort sein Verzeichnis. Auch der Rest " +
+				"des Aptly-Verzeichnisses bleibt außen vor - dort kann der Signierschlüssel liegen.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "aptly-api", "/etc/aptly.conf", "read /var/lib/aptly"),
+				plus(serviceVariant(allFamilies, "aptly-api", "",
+					"read /var/lib/aptly/public\nread /var/lib/aptly/.aptly/public"),
 					"/usr/bin/aptly repo list", "/usr/bin/aptly publish list",
 					"/usr/bin/aptly mirror list", "/usr/bin/aptly db cleanup"),
 			},
 		},
 		{
 			Slug: "acl-ansehen", Name: "Dateirechte ansehen (ACL)",
-			NameEN: "View file permissions (ACL)", DescriptionEN: "List the POSIX ACLs actually set on a directory - the way to check what of a profile's directory permissions arrived on the target. Read-only: ACLs are set by LCM itself, not by hand.",
+			NameEN: "View file permissions (ACL)", DescriptionEN: "List the POSIX ACLs actually set on a directory - the way to check what of a profile's directory permissions arrived on the target. Read-only: ACLs are set by LCM itself, not by hand. It does not grant access to the contents of the files.",
 			Description: "Die tatsächlich gesetzten POSIX-ACLs eines Verzeichnisses auflisten - der " +
 				"Weg nachzusehen, was von den Verzeichnisrechten eines Profils auf dem Ziel angekommen " +
-				"ist. Rein lesend: Gesetzt werden ACLs von LCM selbst, nicht von Hand.",
+				"ist. Rein lesend: Gesetzt werden ACLs von LCM selbst, nicht von Hand. Zugriff auf die " +
+				"Inhalte der Dateien ist damit nicht verbunden.",
 			Params: "path",
 			Variants: []domain.ProfileBlockVariant{{
 				Family:       allFamilies,
 				SudoCommands: "/usr/bin/getfacl {path}\n/usr/bin/getfacl -R {path}",
-				PathRules:    "read {path}",
 			}},
 		},
 		{
@@ -908,17 +954,17 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "mailcow-betreiben", Name: "mailcow betreiben",
-			NameEN: "Operate mailcow", DescriptionEN: "Inspect and restart the mailcow stack under /opt/mailcow-dockerized. DELIBERATELY WITHOUT write access to mailcow.conf and the compose file: whoever can change them mounts a directory of their choice into a container - and is thereby root on the host. mailcow is still updated through its own update.sh.",
+			NameEN: "Operate mailcow", DescriptionEN: "Inspect and restart the mailcow stack under /opt/mailcow-dockerized. DELIBERATELY WITHOUT write access to mailcow.conf and the compose file: whoever can change them mounts a directory of their choice into a container - and is thereby root on the host. mailcow is still updated through its own update.sh. Also without read access to data/conf: mailcow keeps files with credentials there.",
 			Description: "Den mailcow-Stack unter /opt/mailcow-dockerized ansehen und neu starten. " +
 				"BEWUSST OHNE Schreibrecht auf mailcow.conf und die Compose-Datei: Wer sie ändern kann, " +
 				"hängt ein Verzeichnis seiner Wahl in einen Container - und ist damit root auf dem Wirt. " +
-				"Aktualisiert wird mailcow weiterhin über sein eigenes update.sh.",
+				"Aktualisiert wird mailcow weiterhin über sein eigenes update.sh. Auch ohne Lesezugriff " +
+				"auf data/conf: Dort liegen Dateien mit Zugangsdaten.",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
 				SudoCommands: "/usr/bin/docker compose -f /opt/mailcow-dockerized/docker-compose.yml ps\n" +
 					"/usr/bin/docker compose -f /opt/mailcow-dockerized/docker-compose.yml restart\n" +
 					"/usr/bin/docker compose -f /opt/mailcow-dockerized/docker-compose.yml logs --tail 200",
-				PathRules: "read /opt/mailcow-dockerized/data/conf",
 			}},
 		},
 	}
@@ -929,7 +975,8 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 }
 
 // nextcloudVariant baut die occ-Regeln für eine Distribution. manage=true
-// nimmt die Wartungskommandos und das Schreibrecht auf die Konfiguration mit.
+// nimmt die Wartungskommandos mit. Verzeichnisrechte gibt es keine: Im
+// Datenverzeichnis liegen die Dateien aller Benutzer, und config.php ist Code.
 //
 // Der Zielbenutzer ist der Kern: occ MUSS als der Benutzer laufen, dem die
 // Installation gehört - auf Debian www-data, auf RHEL apache, auf SUSE
@@ -942,19 +989,16 @@ func nextcloudVariant(family, webUser string, manage bool) domain.ProfileBlockVa
 		occ + " maintenance:mode --on",
 		occ + " maintenance:mode --off",
 	}
-	pathRules := "read /var/www/{instance}/data"
 	if manage {
 		commands = append(commands,
 			occ+" app:list",
 			occ+" files:scan --all",
 			occ+" db:add-missing-indices",
 			occ+" upgrade")
-		pathRules = "readwrite /var/www/{instance}/config\n" + pathRules
 	}
 	return domain.ProfileBlockVariant{
 		Family:       family,
 		RunAs:        webUser,
 		SudoCommands: strings.Join(commands, "\n"),
-		PathRules:    pathRules,
 	}
 }

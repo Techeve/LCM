@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -497,7 +498,8 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		WithCVEWeightList(cveWeightList).WithDNSTestDomains(dnsTestDomains).
 		WithPackagePins(packagePinRepo).WithApps(appRepo).WithCapabilities(capabilityRepo).
 		WithEvents(eventBus).
-		WithCustomActions(repositories.NewCustomActionRepository(db))
+		WithCustomActions(repositories.NewCustomActionRepository(db)).
+		WithPendingUserSyncs(repositories.NewPendingUserSyncRepository(db))
 	// Endet ein Job, kann sich die Ampel seines Servers geändert haben.
 	jobService.OnFinished(serverService.ForgetStatus)
 
@@ -545,15 +547,13 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	backupService.CleanStaleTemp(0)
 	// R2-027: Das geplante Backup war ab Werk aktiv, konnte aber ohne
 	// Passphrase PRINZIPBEDINGT nie laufen - 13 stille Fehlversuche im
-	// Langzeittest. Ist es aktiviert und existiert nirgends eine Passphrase
-	// (weder Umgebung noch Einstellungen), wird es EINMALIG deaktiviert und
-	// das laut gesagt, statt Nacht für Nacht still zu scheitern.
-	if st, err := settingsRepo.Get(); err == nil &&
-		st.BackupEnabled && st.BackupPassphraseEnc == "" && !services.BackupPassphraseSet() && st.BackupRecipients == "" {
-		if err := settingsRepo.UpdateFields(map[string]any{"backup_enabled": false}); err == nil {
-			slog.Warn("automatic backups disabled: neither recipient keys nor a passphrase configured - " +
-				"set one under Einstellungen → Backups (or LCM_BACKUP_PASSPHRASE) and re-enable")
-		}
+	// Langzeittest. Konnte es nie laufen, wird es abgeschaltet und das laut
+	// gesagt, statt Nacht für Nacht still zu scheitern.
+	if disabled, err := backupService.DisableKeylessSchedule(); err != nil {
+		slog.Warn("checking the backup schedule failed", "error", err)
+	} else if disabled {
+		slog.Warn("automatic backups disabled: neither recipient keys nor a passphrase configured - " +
+			"set one under Einstellungen → Backups (or LCM_BACKUP_PASSPHRASE) and re-enable")
 	}
 	provService := services.NewProvisioningService(linuxRepo, serverRepo, cipher, serverService.Connect).
 		WithAudit(auditService).WithRecorder(sshRecorder).WithDNSTestDomains(dnsTestDomains).
@@ -569,8 +569,9 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// Scheduler den Executor - daher Executor zuerst, Scheduler danach.
 	customActionRepo := repositories.NewCustomActionRepository(db)
 	customActionService := services.NewCustomActionService(customActionRepo, auditService)
-	profileService := services.NewPrivilegeProfileService(profileRepo, auditService)
-	blockService := services.NewProfileBlockService(repositories.NewProfileBlockRepository(db), auditService)
+	profileService := services.NewPrivilegeProfileService(profileRepo, auditService).WithReconciler(provService)
+	blockService := services.NewProfileBlockService(repositories.NewProfileBlockRepository(db), auditService).
+		WithReconciler(profileRepo, provService)
 	appService := services.NewAppService(appRepo, customActionRepo, auditService).
 		WithLatestChecker(services.NewLatestChecker())
 	// Notification-Engine + Alert-Management: der Alert-Service wertet die
@@ -588,6 +589,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		WithRecorder(sshRecorder).WithCustomActions(customActionRepo).WithScanner(cveScanner).
 		WithRegistry(registry.New()).
 		WithAlerts(alertService).WithProfiles(profileRepo).WithApps(appService).
+		WithPackagePins(packagePinRepo).
 		WithCapabilities(capabilityService).
 		WithCompactor(func() (string, error) {
 			res, err := storage.CompactDatabase(db, func() (uint64, bool) { return storage.FreeDiskBytes(dataDir) })
@@ -775,6 +777,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		slog.Warn("crowdsec lapi migration failed", "error", err)
 	}
 	executor.WithIPAllowlists(settingsService.ExpandIPAllowlists)
+	executor.WithLcmListeners(settingsService.LcmListeners)
 	// Synology DSM: Health-Check und System-Sync erheben den Zustand ueber die
 	// DSM-Web-API - der Executor kennt den ServerService nicht, daher als
 	// Closure (dasselbe Muster wie die SSH-connect-Funktion).
@@ -811,6 +814,9 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		return err
 	}
 	networkAccess.WithConfigSync(configSyncFn).WithAgentPeers(agentHub)
+	agentHub.WithNetworkCheck(func(addr netip.Addr) bool {
+		return networkAccess.Allows(netfilter.EndpointAgent, addr)
+	})
 	logActiveNetworkLists(networkAccess)
 
 	// Zertifikate von einer ACME-CA. Den Pool gibt es erst mit den Listenern;
@@ -833,17 +839,12 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// Server-Eigenschaften abrufen. Authentifizierung per Bearer-API-Key mit
 	// MCP-Scope; komplett über die LCM-Einstellungen an-/abschaltbar (der
 	// Manager startet/stoppt den Listener zur Laufzeit).
-	mcpHandler := mcp.NewHandler(
-		serverService.MCPProvider(),
-		func(token string) bool {
-			_, key, err := apiKeyService.Validate(token)
-			return err == nil && key != nil && key.IsMCP()
-		},
-		"LCM", version.String(),
-	)
+	mcpHandler := mcp.NewHandler(services.MCPAuth(apiKeyService, serverService, settingsService),
+		"LCM", version.String())
 	mcpServer := mcp.NewServer(mcpHandler, slog.Default()).WithGuards(
 		middlewares.ResolveClientIP(proxyTrust),
 		middlewares.IPAllowlist(networkAccess.Holder(netfilter.EndpointMCP), netfilter.EndpointMCP, slog.Default()),
+		middlewares.MCPKeyRateLimit(cfg.APIKeyRateLimitPerMinute),
 	)
 	// Gestartet wird MCP erst, wenn die Listener der übrigen Dienste vorbereitet
 	// sind (startMCP): Mit TLS braucht es den Zertifikatspool. Es bindet immer mit
@@ -1193,7 +1194,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		auditService.Log(actor, action, "settings", 1, details)
 	}, publicAddrs)
 	mcpServer.WithTLS(certPool.TLSConfig)
-	sharedPort := newSharedPort(certPool, publicAddrs)
+	sharedPort := newSharedPort(certPool, publicAddrs, proxyTrust)
 	sharedPort.AttachMCP(mcpServer)
 	reloader.shared = sharedPort.Status
 	defer sharedPort.Close()

@@ -21,6 +21,21 @@ const crowdsecLapiMachine = "lcm-managed"
 // crowdsecLapiListenPort ist der LAPI-Port (CrowdSec-Standard).
 const crowdsecLapiListenPort = 8080
 
+// crowdsecLapiMachineStep legt das Maschinen-Konto neu an (idempotent) und
+// setzt $PW auf sein Passwort. cscli erzeugt das Passwort selbst und schreibt
+// es in eine Datei, die nur root lesen kann - als Argument stünde es in der
+// Prozessliste.
+const crowdsecLapiMachineStep = `cscli machines delete ` + crowdsecLapiMachine + ` >/dev/null 2>&1 || true
+LCM_DIR=$(mktemp -d)
+cscli machines add ` + crowdsecLapiMachine + ` --auto -u http://127.0.0.1:8080 -f "$LCM_DIR/credentials.yaml" >/dev/null 2>&1 || true
+PW=$(sed -n 's/^password: *//p' "$LCM_DIR/credentials.yaml" 2>/dev/null | tr -d "\"'")
+rm -rf "$LCM_DIR"
+[ -n "$PW" ] || { echo 'LCM: Das Maschinen-Konto ließ sich nicht anlegen'; exit 1; }`
+
+// crowdsecLapiPlainNote weist nach der Einrichtung darauf hin, dass LCM die
+// LAPI ohne TLS einrichtet.
+const crowdsecLapiPlainNote = "\nLCM-WARNUNG: Die LAPI spricht http. Passwort und Meldungen gehen unverschlüsselt übers Netz; das passt nur in ein vertrauenswürdiges Netz oder VPN. Für https in CrowdSec ein Zertifikat einrichten und die Adresse unter Einstellungen → CrowdSec ändern."
+
 // reLapiPwMarker parst das vom Skript ausgegebene erzeugte Passwort.
 var reLapiPwMarker = regexp.MustCompile(`LCM-LAPI-PW:\s*(\S+)`)
 
@@ -47,22 +62,20 @@ func crowdsecLapiInstallScript(bouncer bool) string {
 		"export DEBIAN_FRONTEND=noninteractive",
 		"echo 'LCM: CrowdSec-LAPI wird eingerichtet …'",
 		"apt-get install -y curl gnupg >/dev/null 2>&1 || true",
-		"curl -s https://packagecloud.io/install/repositories/crowdsec/crowdsec/script.deb.sh | bash || true",
-		"apt-get install -y crowdsec",
+		"CS_REPO_SCRIPT=script.deb.sh",
+		crowdsecRepoBody,
+		crowdsecInstallCmd(pkgApt) + " crowdsec",
 		"command -v cscli >/dev/null 2>&1 || { echo 'LCM: CrowdSec-Installation fehlgeschlagen'; exit 1; }",
 		// LAPI auf allen Adressen lauschen lassen (config.yaml.local-Override).
 		"install -d -m 755 /etc/crowdsec",
 		fmt.Sprintf("printf 'api:\\n  server:\\n    listen_uri: 0.0.0.0:%d\\n' > /etc/crowdsec/config.yaml.local", crowdsecLapiListenPort),
-		// Maschinen-Passwort erzeugen (openssl, sonst /dev/urandom).
-		"PW=$(openssl rand -hex 24 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n')",
-		// Bestehendes Konto überschreiben (idempotent), Passwort setzen.
-		fmt.Sprintf("cscli machines delete %s >/dev/null 2>&1 || true", crowdsecLapiMachine),
-		fmt.Sprintf("cscli machines add %s --password \"$PW\" -f /dev/null >/dev/null 2>&1 || cscli machines add %s --password \"$PW\" >/dev/null 2>&1", crowdsecLapiMachine, crowdsecLapiMachine),
+		crowdsecRefreshBody,
+		crowdsecLapiMachineStep,
 	}
 	if bouncer {
 		lines = append(lines,
-			"if command -v nft >/dev/null 2>&1; then CSB=crowdsec-firewall-bouncer-nftables; else CSB=crowdsec-firewall-bouncer-iptables; fi",
-			`apt-get install -y "$CSB" || echo 'LCM: Bouncer-Installation fehlgeschlagen (evtl. nicht im Repo)'`,
+			crowdsecBouncerPick,
+			crowdsecInstallCmd(pkgApt)+` "$CSB" || `+crowdsecBouncerFailed,
 		)
 	}
 	lines = append(lines,
@@ -72,6 +85,7 @@ func crowdsecLapiInstallScript(bouncer bool) string {
 		// Marker: der Job-Runner liest das Passwort zurück und trägt die
 		// Zugangsdaten in die Einstellungen ein (Auto-Verdrahtung).
 		"echo \"LCM-LAPI-PW: $PW\"",
+		crowdsecVerdict,
 	)
 	return strings.Join(lines, "\n")
 }
@@ -131,7 +145,7 @@ func (s *ServerService) runCrowdSecLapiJob(job *domain.Job, server *domain.Serve
 		if host != "" {
 			url := fmt.Sprintf("http://%s:%d", bracketIPv6(host), crowdsecLapiListenPort)
 			if e := s.setCrowdSecLapi(url, crowdsecLapiMachine, m[1]); e == nil {
-				log += "\n\nLCM: LAPI-Zugangsdaten in die Einstellungen eingetragen (" + url + ", Login " + crowdsecLapiMachine + "). Verwaltete Server können jetzt im Remote-Modus enrollen."
+				log += "\n\nLCM: LAPI-Zugangsdaten in die Einstellungen eingetragen (" + url + ", Login " + crowdsecLapiMachine + "). Verwaltete Server können jetzt im Remote-Modus enrollen." + crowdsecLapiPlainNote
 			} else {
 				log += "\n\nLCM-WARNUNG: LAPI eingerichtet, aber das Eintragen der Zugangsdaten schlug fehl: " + e.Error()
 			}

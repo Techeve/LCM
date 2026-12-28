@@ -98,6 +98,13 @@ const (
 	upgradeGracePeriod   = 10 * time.Minute
 	knownAgentIPLifetime = 24 * time.Hour
 	knownAgentIPMax      = 50_000
+
+	// upgradeBucketMax begrenzt die Zählertabelle (Muster
+	// middlewares.maxAPIKeyBuckets). Ist sie voll, teilen sich weitere
+	// unbekannte Quellen einen Zähler; bekannte Agenten behalten ihren.
+	upgradeBucketMax  = 10_000
+	upgradeOverflow   = "overflow"
+	upgradeSweepEvery = time.Second
 )
 
 // knownAgentIPs merkt sich die Client-IPs, von denen sich ein Agent erfolgreich
@@ -159,9 +166,11 @@ func (k *knownAgentIPs) pruneLocked(now time.Time) {
 type upgradeLimiter struct {
 	known      *knownAgentIPs
 	graceUntil time.Time
+	capacity   int
 
-	mu      sync.Mutex
-	buckets map[string]*limiterWindow
+	mu        sync.Mutex
+	buckets   map[string]*limiterWindow
+	lastSweep time.Time
 }
 
 type limiterWindow struct {
@@ -174,41 +183,62 @@ func newUpgradeLimiter(known *knownAgentIPs) *upgradeLimiter {
 	return &upgradeLimiter{
 		known:      known,
 		graceUntil: known.now().Add(upgradeGracePeriod),
+		capacity:   upgradeBucketMax,
 		buckets:    map[string]*limiterWindow{},
 	}
 }
 
-// limitFor liefert die erlaubten Upgrades je Fenster für diese IP.
-func (l *upgradeLimiter) limitFor(ip string, now time.Time) int {
-	if addr, err := netip.ParseAddr(ip); err == nil && l.known.has(addr) {
-		return upgradeLimitKnown
+// classify liefert den Zähler-Schlüssel dieser IP, ihr Limit je Fenster und
+// ob sie als Agent bekannt ist. Unbekannte IPv6-Quellen zählen je /64.
+func (l *upgradeLimiter) classify(ip string, now time.Time) (key string, limit int, known bool) {
+	addr, err := netip.ParseAddr(ip)
+	if err == nil && l.known.has(addr) {
+		return ip, upgradeLimitKnown, true
 	}
+	limit = upgradeLimitUnknown
 	if now.Before(l.graceUntil) {
-		return upgradeLimitGrace
+		limit = upgradeLimitGrace
 	}
-	return upgradeLimitUnknown
+	if err == nil && addr.Is6() && !addr.Is4In6() {
+		if network, err := addr.WithZone("").Prefix(64); err == nil {
+			return network.String(), limit, false
+		}
+	}
+	return ip, limit, false
 }
 
 func (l *upgradeLimiter) allow(ip string) bool {
 	now := l.known.now()
-	max := l.limitFor(ip, now)
+	key, limit, known := l.classify(ip, now)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	w := l.buckets[ip]
-	if w == nil || now.Sub(w.start) >= upgradeWindow {
-		// Abgelaufene Fenster gelegentlich aufräumen (Map-Wachstum).
-		if len(l.buckets) > 10_000 {
-			for k, v := range l.buckets {
-				if now.Sub(v.start) >= upgradeWindow {
-					delete(l.buckets, k)
-				}
-			}
+	if _, counted := l.buckets[key]; !counted && !known && len(l.buckets) >= l.capacity {
+		l.sweep(now)
+		if len(l.buckets) >= l.capacity {
+			key = upgradeOverflow
 		}
-		l.buckets[ip] = &limiterWindow{start: now, count: 1}
-		return true
+	}
+	w := l.buckets[key]
+	if w == nil || now.Sub(w.start) >= upgradeWindow {
+		w = &limiterWindow{start: now}
+		l.buckets[key] = w
 	}
 	w.count++
-	return w.count <= max
+	return w.count <= limit
+}
+
+// sweep entfernt abgelaufene Fenster, höchstens einmal je upgradeSweepEvery -
+// eine volle Tabelle soll nicht bei jeder Anfrage ganz durchsucht werden.
+func (l *upgradeLimiter) sweep(now time.Time) {
+	if now.Sub(l.lastSweep) < upgradeSweepEvery {
+		return
+	}
+	l.lastSweep = now
+	for key, w := range l.buckets {
+		if now.Sub(w.start) >= upgradeWindow {
+			delete(l.buckets, key)
+		}
+	}
 }
 
 // wsNetConn adaptiert die WebSocket-Verbindung auf net.Conn für den Broker

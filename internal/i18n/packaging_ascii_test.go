@@ -65,25 +65,12 @@ func TestPackagingFilesAreASCII(t *testing.T) {
 		t.Fatalf("systemd-units durchlaufen: %v", err)
 	}
 
-	// Aus packaging/repo-server/ faellt genau eine Datei unter diese Regel:
-	// setup-enterprise.sh laeuft auf KUNDENSYSTEMEN (per curl vom
-	// Repository-Server geholt) und gibt dort Text aus. Die uebrigen Dateien
-	// dort betreiben unseren eigenen Repository-Server und sind wie die
-	// CI-Werkzeuge ausgenommen.
-	customerFacing := filepath.Join("..", "..", "packaging", "repo-server", "setup-enterprise.sh")
-	data, err := os.ReadFile(customerFacing)
-	if err != nil {
-		t.Fatalf("kundenseitiges setup-skript lesen: %v", err)
-	}
-	checked++
-	if err := checkASCII(t, customerFacing, data); err != nil {
-		t.Fatalf("ascii-pruefung: %v", err)
-	}
 	// Schutz davor, dass der Test durch einen Pfad-/Umbenennungsfehler still
 	// nichts mehr prüft und trotzdem grün bleibt.
 	if checked < 8 {
 		t.Fatalf("nur %d Paketdateien geprueft - erwartet werden mindestens 8 "+
-			"(6 Maintainer-Skripte + 2 systemd-Units); stimmt der Pfad noch?", checked)
+			"(Maintainer-Skripte in packaging/scripts + systemd-Units in packaging); "+
+			"stimmt der Pfad noch?", checked)
 	}
 }
 

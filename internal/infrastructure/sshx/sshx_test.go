@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,5 +59,58 @@ func TestPartialOutputFollowsRunningCommand(t *testing.T) {
 	c.setRunning(nil)
 	if got := c.PartialOutput(); got != "" {
 		t.Fatalf("nach dem Kommando: %q", got)
+	}
+}
+
+// Die Ausgabe eines Kommandos bestimmt der verwaltete Server: Behalten werden
+// Anfang und Ende, der Rest wird gezählt, und weit darüber wird abgebrochen.
+func TestSyncBufferBegrenztDieAusgabe(t *testing.T) {
+	overflows := 0
+	b := syncBuffer{onOverflow: func() { overflows++ }}
+	line := strings.Repeat("x", 1023) + "\n"
+	block := []byte(strings.Repeat(line, 1024)) // 1 MiB
+	_, _ = b.Write([]byte("erste Zeile\n"))
+	for range 40 {
+		_, _ = b.Write(block)
+	}
+	_, _ = b.Write([]byte("letzte Zeile\n"))
+
+	got := b.String()
+	if len(got) > maxOutputBytes+200 {
+		t.Fatalf("ausgabe nicht begrenzt: %d bytes", len(got))
+	}
+	if !strings.HasPrefix(got, "erste Zeile\n") || !strings.HasSuffix(got, "letzte Zeile\n") {
+		t.Errorf("anfang oder ende fehlen: %.40q … %q", got, got[len(got)-40:])
+	}
+	if !strings.Contains(got, "Bytes der Ausgabe ausgelassen]\n") {
+		t.Error("die kürzung ist nicht gekennzeichnet")
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if len(l) != 1023 && !strings.HasPrefix(l, "[LCM:") && !strings.HasSuffix(l, " Zeile") {
+			t.Fatalf("halbe zeile im ergebnis: %d bytes", len(l))
+		}
+	}
+	if overflows != 0 {
+		t.Fatalf("abbruch schon nach 40 MiB")
+	}
+	for range maxTotalOutputBytes >> 20 {
+		_, _ = b.Write(block)
+	}
+	if overflows != 1 {
+		t.Errorf("abbruch erwartet genau einmal, bekam %d", overflows)
+	}
+}
+
+// Unter der Grenze bleibt die Ausgabe Byte für Byte erhalten.
+func TestSyncBufferLaesstGrosseListenGanz(t *testing.T) {
+	var b syncBuffer
+	var want strings.Builder
+	for i := range 100_000 {
+		line := strconv.Itoa(i) + " paket-" + strings.Repeat("y", 100) + "\n"
+		want.WriteString(line)
+		_, _ = b.Write([]byte(line))
+	}
+	if b.String() != want.String() {
+		t.Error("große paketliste verändert")
 	}
 }

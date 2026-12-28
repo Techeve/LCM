@@ -53,6 +53,24 @@ Quellen**: damit beschränkst du SSH auf bestimmte Absender-Adressen oder
 erreicht, steht als Vorlage bereit - fehlt sie in der Liste, warnt der Editor,
 denn damit sperrst du LCM selbst aus.
 
+### Die Ports von LCM auf dem LCM-Host
+
+Auf dem eigenen Host hält LCM beim Anwenden die Ports offen, auf denen es
+gerade lauscht: Oberfläche, Agent und MCP nur, wenn sie eingeschaltet sind, der
+gemeinsame Port, wenn er benutzt wird, und Port 80 für Let's Encrypt (HTTP-01).
+Du musst sie nicht eintragen. Legst du für einen dieser Ports eine eigene Regel
+an, etwa nur aus deinem Netz, gilt deine. Schaltest du später einen Dienst ein,
+wende die Regeln neu an.
+
+### Was der Server schon freigibt
+
+Beim Aktualisieren liest LCM aus, was bei **ufw** und **nftables** eingehend
+freigegeben ist. Solange noch keine Regeln gespeichert sind, stehen diese
+Freigaben vorausgefüllt im Editor, bei nftables aus allen Tabellen samt
+Protokoll, Quellen und Bemerkung. Prüfe die Liste vor dem ersten Anwenden.
+Nicht übernommen werden Port-Bereiche ab 33 Ports und Ports, die nur ein
+benanntes Set nennt.
+
 ### Vorschläge aus dem Port-Scan
 
 Der Hardware-Scan inventarisiert die **lauschenden Dienste** des Servers

@@ -174,7 +174,7 @@ func newRuntimeFixture(t *testing.T) *runtimeFixture {
 	t.Helper()
 	ui, uiAddr := openListener(t, 0)
 	agent, agentAddr := openListener(t, 0)
-	server := mcp.NewServer(mcp.NewHandler(noServers{}, func(string) bool { return true }, "LCM", "test"),
+	server := mcp.NewServer(mcp.NewHandler(func(string) (mcp.Provider, error) { return noServers{}, nil }, "LCM", "test"),
 		slog.New(slog.DiscardHandler))
 	t.Cleanup(server.Shutdown)
 	mcpAddr := freeAddr(t)

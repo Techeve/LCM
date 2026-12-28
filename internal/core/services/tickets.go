@@ -11,6 +11,10 @@ import (
 // unmittelbar folgenden Verbindungsaufbau, zu kurz für alles andere.
 const ticketTTL = 30 * time.Second
 
+// purgeInterval ist der Mindestabstand zweier Aufräumläufe: Sie gehen alle
+// offenen Fahrkarten durch, während alle anderen warten.
+const purgeInterval = time.Second
+
 // ticketStore ist der gemeinsame Speicher der Einmal-Fahrkarten für
 // WebSocket-Verbindungen (Konsole, Ereigniskanal). Was eine Fahrkarte bindet -
 // Server, Adresse, Sitzung -, bestimmt der Aufrufer über die Nutzlast P.
@@ -18,6 +22,7 @@ type ticketStore[P any] struct {
 	mu      sync.Mutex
 	tickets map[string]ticketEntry[P]
 	now     func() time.Time
+	purged  time.Time // letzter Aufräumlauf
 }
 
 type ticketEntry[P any] struct {
@@ -51,7 +56,7 @@ func (s *ticketStore[P]) redeem(token string, match func(P) bool) (P, bool) {
 	defer s.mu.Unlock()
 	s.purgeLocked()
 	entry, ok := s.tickets[token]
-	if !ok || !match(entry.payload) {
+	if !ok || s.now().After(entry.expires) || !match(entry.payload) {
 		var none P
 		return none, false
 	}
@@ -62,6 +67,10 @@ func (s *ticketStore[P]) redeem(token string, match func(P) bool) (P, bool) {
 // purgeLocked räumt abgelaufene Fahrkarten weg. Erwartet den gehaltenen Mutex.
 func (s *ticketStore[P]) purgeLocked() {
 	now := s.now()
+	if now.Sub(s.purged) < purgeInterval {
+		return
+	}
+	s.purged = now
 	for token, entry := range s.tickets {
 		if now.After(entry.expires) {
 			delete(s.tickets, token)

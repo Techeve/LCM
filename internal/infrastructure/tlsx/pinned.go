@@ -38,9 +38,19 @@ func IsNotTLS(err error) bool {
 // und lehnte das richtige ab, sobald es abgelaufen war. Ob der Dienst lebt,
 // haengt aber nicht an der Laufzeit seines Zertifikats.
 func PinnedTo(dataDir string) *tls.Config {
-	want, err := firstCertificate(filepath.Join(dataDir, CertFileName))
+	cfg, err := PinnedStrict(dataDir)
 	if err != nil {
 		return &tls.Config{InsecureSkipVerify: true} //nolint:gosec // siehe Kommentar: nur Loopback, kein Anker vorhanden
+	}
+	return cfg
+}
+
+// PinnedStrict ist PinnedTo ohne Rückfall, für Aufrufer, die ein Geheimnis
+// mitschicken: Ohne lesbares Zertifikat gibt es einen Fehler.
+func PinnedStrict(dataDir string) (*tls.Config, error) {
+	want, err := firstCertificate(filepath.Join(dataDir, CertFileName))
+	if err != nil {
+		return nil, err
 	}
 	return &tls.Config{
 		// Die Pruefung uebernimmt VerifyPeerCertificate; ohne das scheitert
@@ -55,5 +65,5 @@ func PinnedTo(dataDir string) *tls.Config {
 			}
 			return nil
 		},
-	}
+	}, nil
 }

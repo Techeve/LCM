@@ -52,7 +52,9 @@ func firewallView(server *domain.Server) portFirewall {
 	if sshPort == 0 {
 		sshPort = 22
 	}
-	return portFirewall{compared: true, sshPort: sshPort, rules: firewallRulesFromServer(server)}
+	// Verglichen wird mit den Regeln und dem, was der Server wirklich freigibt.
+	found, _ := parseFirewallRuleSpec(server.FirewallFound)
+	return portFirewall{compared: true, sshPort: sshPort, rules: append(firewallRulesFromServer(server), found...)}
 }
 
 // covers meldet, ob der Regelsatz den TCP-Port für die Familie freigibt. Der

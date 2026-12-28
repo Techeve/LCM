@@ -47,7 +47,7 @@ func TestRestrictedPasswortNichtInHistorieUndLog(t *testing.T) {
 	if _, _, err := env.LinuxUsers.ConsumeActivation(token, services.LinuxActivationInput{Password: secret}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	env.Dialer.Reset()

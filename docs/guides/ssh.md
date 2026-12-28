@@ -24,7 +24,9 @@ Auf dem Dashboard wählst du **„+ Server hinzufügen“** und als Verbindungsa
 1. **Verbindung.** Du trägst ein:
    - **Name** (Anzeigename in LCM),
    - **Hostname oder IP** (im Docker-Container von LCM ist `localhost` nicht
-     erlaubt, es wäre der Container selbst - nimm die Netzadresse des Hosts),
+     erlaubt, es wäre der Container selbst - nimm die Netzadresse des Hosts.
+     Adressen, die auf den LCM-Server selbst zeigen, wie `localhost` oder
+     `127.0.0.1`, darf nur ein Administrator eintragen),
    - **SSH-Port** (Vorgabe 22),
    - **Login-Benutzer** (Vorgabe `root`),
    - **Anmeldung:** **Passwort** oder **System-SSH-Schlüssel**,
@@ -54,6 +56,13 @@ Auf dem Dashboard wählst du **„+ Server hinzufügen“** und als Verbindungsa
    auf …*), und startet mit **„Server jetzt aufnehmen“**. Die vollständige Ausgabe
    steht danach im Job des Servers. Schlägt die Aufnahme fehl, steht das
    Protokoll in der Fehlermeldung.
+
+Einen Rechner, den LCM schon verwaltet, erkennt es am Host-Schlüssel, auch unter
+anderem Namen. Gehört der Eintrag nicht zu den Gruppen eines Gruppenverwalters,
+liest dieser nur, dass die Anmeldung nicht möglich ist. Administratoren dürfen
+den Rechner aufnehmen (etwa einen Klon mit gleichem Schlüssel) und finden den
+Hinweis im Job. Wer über die API aufnimmt, schickt den geprüften Fingerprint als
+`confirmed_fingerprint` mit; ohne ihn meldet sich LCM nicht an.
 
 Das **Login-Passwort** nutzt LCM nur für diese eine Einrichtung. Es wird
 nicht gespeichert und läuft nie über die Kommandozeile, sondern über stdin, steht
@@ -190,6 +199,10 @@ root oder sudo.
 Hat der Server die Passwort-Anmeldung abgeschaltet (zum Beispiel nach **SSH
 härten**), meldet LCM *der Server bietet keine Passwort-Anmeldung an*. Dann
 **System-SSH-Schlüssel** wählen.
+
+Den System-SSH-Schlüssel können nur **Administratoren** nehmen, beim Aufnehmen wie
+beim Neuverbinden: Er öffnet jeden Server, der dafür vorbereitet ist. Alle anderen
+melden sich mit Passwort an.
 
 ## Was LCM auf dem Server einrichtet
 

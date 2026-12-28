@@ -37,6 +37,21 @@ func (w *world) mergeMR(source, target string) {
 	mustGit(w.t, w.pipeline, "fetch", "--quiet", "origin")
 }
 
+// Nur der Branch community selbst zählt als laufender Aufwärtsmerge, nicht
+// jeder Branch, dessen Name so anfängt.
+func TestMergeUpUebergehtAehnlichBenannteBranches(t *testing.T) {
+	w := mergeWorld(t)
+	w.gitlab.mrs = []MergeRequest{{IID: 1, SourceBranch: "community-umbau", TargetBranch: "beta",
+		SourceProjectID: 1, TargetProjectID: 1}}
+
+	if err := w.app.mergeUp(); err != nil {
+		t.Fatalf("%v\n%s", err, w.logged())
+	}
+	if len(w.gitlab.mrs) != 2 || w.gitlab.autoMergeCalls[1] != 0 {
+		t.Errorf("MRs %+v\n%s", w.gitlab.mrs, w.logged())
+	}
+}
+
 func TestMergeUpKetteCommunityBetaDevelop(t *testing.T) {
 	w := mergeWorld(t)
 

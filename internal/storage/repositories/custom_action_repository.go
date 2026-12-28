@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -54,11 +55,32 @@ func (r *CustomActionRepository) FindAll() ([]domain.CustomAction, error) {
 }
 
 // CountRulesUsing zählt Gruppen-Rules, die eine bestimmte Custom-Aktion
-// referenzieren (Command trägt die Action-ID) - für den Löschschutz.
+// referenzieren (Command trägt die Action-ID) - für den Löschschutz. Die ID
+// wird als Zahl gelesen: Ältere Rules tragen sie so, wie sie eingegeben wurde
+// („05").
 func (r *CustomActionRepository) CountRulesUsing(id uint) (int64, error) {
+	var commands []string
+	if err := r.db.Model(&domain.Rule{}).
+		Where("type = ?", domain.RuleTypeCustom).
+		Pluck("command", &commands).Error; err != nil {
+		return 0, err
+	}
 	var n int64
-	err := r.db.Model(&domain.Rule{}).
-		Where("type = ? AND command = ?", domain.RuleTypeCustom, strconv.FormatUint(uint64(id), 10)).
+	for _, command := range commands {
+		ref, err := strconv.ParseUint(strings.TrimSpace(command), 10, 64)
+		if err == nil && ref == uint64(id) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// CountAppsUsing zählt Katalogeinträge, die die Aktion als Sicherung oder
+// Update eintragen - für den Löschschutz.
+func (r *CustomActionRepository) CountAppsUsing(id uint) (int64, error) {
+	var n int64
+	err := r.db.Model(&domain.AppCatalogEntry{}).
+		Where("backup_action_id = ? OR update_action_id = ?", id, id).
 		Count(&n).Error
 	return n, err
 }

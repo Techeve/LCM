@@ -86,6 +86,19 @@ Im `--dev`-Modus läuft der Listener ohne TLS (HTTP) und ohne Pin - nur für
 lokale Tests.
 :::
 
+### Token und Verschlüsselung bei der Anmeldung
+
+`lcm-agent enroll <agent-url> -` fragt das Token ab, die Eingabe bleibt
+unsichtbar; für Skripte gibt es `--token-file <datei>` (nur für root lesbar
+anlegen). Das Token selbst als Argument geht weiter, steht dann aber in der
+Prozessliste, im sudo-Protokoll und im Verlauf der Shell. Agenten bis 2.5.2
+kennen nur diese Form.
+
+Eine Adresse mit `http://` nimmt `enroll` nur für den eigenen Rechner an, denn
+ohne TLS sind Token und die Befehle, die als root laufen, unterwegs lesbar. Wer
+das trotzdem will, ergänzt `--allow-http`. Schon eingerichtete Agenten laufen
+weiter und warnen beim Start im Journal.
+
 ## Ohne Reverse-Proxy: Agent über Port 443
 
 Der Agent braucht keinen Proxy davor. Im Adressmodus C (oder mit
@@ -96,7 +109,7 @@ und MCP auf einem Port an und unterscheidet sie am Namen
 richtest du den Agent so ein:
 
 ```sh
-sudo lcm-agent enroll https://agent.example.com <token>
+sudo lcm-agent enroll https://agent.example.com -
 ```
 
 Wem der Agent dabei vertraut:
@@ -149,7 +162,7 @@ der Pin passt nicht, die Kette schon. Wichtig ist nur, dass beim `enroll` die
 **öffentliche Adresse** angegeben wird, auf die das Zertifikat lautet:
 
 ```sh
-sudo lcm-agent enroll https://lcm.example.com:9320 <token>
+sudo lcm-agent enroll https://lcm.example.com:9320 -
 ```
 
 Ein selbstsigniertes Zertifikat auf dem Proxy scheitert an beiden Wegen. Dann
@@ -388,6 +401,12 @@ Verbindungsaufbau des Agents an (sofort: `systemctl restart lcm-agent`).
   Agent: samt Shell; reißt die Agent-Verbindung ab, endet sie ebenfalls). Danach
   muss die Konsole neu geöffnet werden. Öffnen und Schließen stehen im
   Audit-Log, die Sitzung selbst im SSH-Protokoll.
+- **Entzug**: Eine offene Konsole endet, sobald ihr Inhaber sie nicht mehr
+  öffnen dürfte - Konto gesperrt oder gelöscht, abgemeldet oder Browser-Sitzung
+  abgelaufen, Passwort geändert, API-Schlüssel widerrufen, Konsolen-Recht oder
+  Server-Gruppe entzogen, Konsole abgeschaltet, Server in Wartung. Änderungen
+  über Oberfläche und REST-API wirken sofort, alles andere spätestens nach
+  10 Sekunden; die Konsole nennt den Grund.
 
 ## Enrollment-Token
 
@@ -427,11 +446,11 @@ zeigt die passenden Befehle:
    Der Agent ist ein statisches Go-Binary ohne Abhängigkeiten; das Paket legt
    nur ihn und seine systemd-Unit (unter Alpine ein OpenRC-Skript) ab. Wer gar kein Paket will, lädt das nackte
    Binary aus LCM selbst (`GET /api/v1/agent/download/<arch>`).
-3. **Dienst einrichten** (`sudo lcm-agent enroll <agent-url> <token>`) - die
+3. **Dienst einrichten** (`sudo lcm-agent enroll <agent-url> -`) - die
    `<agent-url>` zeigt auf den **Agent-Port**, z. B.:
 
    ```sh
-   sudo lcm-agent enroll https://lcm.example.com:9320 eyJhZ2VudF…<token>
+   sudo lcm-agent enroll https://lcm.example.com:9320 -   # fragt nach dem Token
    ```
 
 Alternativ ohne Repository: Das Binary wird per `curl` direkt vom LCM-Server

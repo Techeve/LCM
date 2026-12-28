@@ -94,6 +94,17 @@ describe('errors', () => {
     expect(listener).toHaveBeenCalledOnce();
     off();
   });
+
+  it('keeps the session when the 401 only rejects what was typed', async () => {
+    const listener = vi.fn();
+    const off = onUnauthorized(listener);
+    for (const code of ['auth.password_incorrect', 'auth.password_required_for_email', 'auth.totp_invalid', 'auth.totp_reused']) {
+      fetchMock.mockResolvedValueOnce(json({ code }, { status: 401 }));
+      await api.post('/api/v1/auth/2fa/setup').catch(() => {});
+    }
+    expect(listener).not.toHaveBeenCalled();
+    off();
+  });
 });
 
 describe('dedupe and ETag', () => {

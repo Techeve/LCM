@@ -1,6 +1,9 @@
 package services
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,51 +14,112 @@ func aclProfile(rules ...domain.ProfilePathRule) *domain.PrivilegeProfile {
 	return &domain.PrivilegeProfile{ID: 3, Slug: "web", Name: "Web", PathRules: rules}
 }
 
-// TestACLFolgtKeinenSymlinks: Ohne -P folgt setfacl Symlinks. Ein Benutzer mit
-// Schreibrecht im freigegebenen Baum könnte vor dem nächsten Abgleich einen
-// Link auf /etc legen und bekäme dessen Ziel mitfreigegeben.
-func TestACLFolgtKeinenSymlinks(t *testing.T) {
-	script := profilePathScript(aclProfile(
-		domain.ProfilePathRule{Path: "/srv/www", Mode: domain.PathModeReadWrite},
-	))
-	for _, line := range strings.Split(script, "\n") {
-		if strings.Contains(line, "setfacl") && !strings.Contains(line, "-RP") {
-			t.Errorf("setfacl ohne -P (physical): %s", line)
-		}
+// aclBox ist ein Server mit einem freigegebenen Baum <box>/srv/www/private.
+// setfacl schreibt mit, von wo aus es welche Einträge setzt, und scheitert,
+// solange <box>/kaputt liegt.
+func aclBox(t *testing.T) (*scriptBox, string) {
+	t.Helper()
+	box := newScriptBox(t, "runuser")
+	dir, err := filepath.EvalSymlinks(box.dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Ein Pfad, der selbst ein Symlink ist, wird gar nicht erst angefasst.
-	if !strings.Contains(script, "-L /srv/www") {
-		t.Errorf("symlink-prüfung des pfades fehlt: %s", script)
+	box.dir = dir
+	box.write("srv/www/private/.keep", "", 0o644)
+	box.fake("getent", "echo x\n")
+	box.fake("setfacl", "echo \"setfacl $* @$(pwd -P)\" >> "+box.path("log")+"\n[ ! -e "+box.path("kaputt")+" ]\n")
+	return box, box.path("srv/www")
+}
+
+// TestACLSetztVererbungOhneSymlinks: Ohne -P folgt setfacl Symlinks. Die
+// Default-ACL ist die Vererbung - eine Verweigerung vererbt nichts und nimmt
+// die geerbte Freigabe weg.
+func TestACLSetztVererbungOhneSymlinks(t *testing.T) {
+	box, www := aclBox(t)
+	// Die Verweigerung steht in der Liste vorn und muss trotzdem zuletzt wirken.
+	code, out := box.run(profilePathScript(aclProfile(
+		domain.ProfilePathRule{Path: www + "/private", Mode: domain.PathModeDeny},
+		domain.ProfilePathRule{Path: www, Mode: domain.PathModeReadWrite},
+	)), "")
+	want := []string{
+		"setfacl -RP -m g:lcm-prof-web:rwX . @" + www,
+		"setfacl -RP -d -m g:lcm-prof-web:rwX . @" + www,
+		"setfacl -RP -m g:lcm-prof-web:--- . @" + www + "/private",
+		"setfacl -RP -d -x g:lcm-prof-web . @" + www + "/private",
+	}
+	if got := strings.Split(strings.TrimSpace(box.read("log")), "\n"); code != 0 || !slices.Equal(got, want) {
+		t.Errorf("exit %d, ausgabe %q\nbekam  %q\nwollte %q", code, out, got, want)
 	}
 }
 
-// TestACLSetztVererbung: Die Default-ACL ist die Vererbung - was neu entsteht,
-// erbt die Rechte. Ohne sie wäre eine Freigabe nach der ersten neuen Datei
-// wieder löchrig.
-func TestACLSetztVererbung(t *testing.T) {
-	script := profilePathScript(aclProfile(
-		domain.ProfilePathRule{Path: "/srv/www", Mode: domain.PathModeReadWrite},
-	))
-	if !strings.Contains(script, "setfacl -RP -m g:lcm-prof-web:rwX /srv/www") {
-		t.Errorf("bestand wird nicht nachgezogen: %s", script)
+// TestACLRuecknahme nimmt Zugriff UND Vererbung zurück - sonst erbten neue
+// Dateien weiterhin ein Recht, das aus dem Profil längst entfernt ist. Was
+// nicht gelingt, ist ein Fehler.
+func TestACLRuecknahme(t *testing.T) {
+	box, www := aclBox(t)
+	code, out := box.run(removeProfilePathScript("web", www), "")
+	log := box.read("log")
+	if code != 0 || !strings.Contains(log, "-RP -x g:lcm-prof-web .") || !strings.Contains(log, "-RP -d -x g:lcm-prof-web .") {
+		t.Fatalf("exit %d, ausgabe %q, log %q", code, out, log)
 	}
-	if !strings.Contains(script, "setfacl -RP -d -m g:lcm-prof-web:rwX /srv/www") {
-		t.Errorf("vererbung für neue dateien fehlt: %s", script)
+	box.write("kaputt", "", 0o644)
+	if code, out := box.run(removeProfilePathScript("web", www), ""); code == 0 {
+		t.Errorf("gescheiterte rücknahme gilt als erledigt: %q", out)
+	}
+	if code, out := box.run(profilePathScript(aclProfile(
+		domain.ProfilePathRule{Path: www, Mode: domain.PathModeRead},
+	)), ""); code == 0 {
+		t.Errorf("gescheiterte vergabe gilt als erledigt: %q", out)
 	}
 }
 
-// TestACLVerweigerungOhneVererbung: Für eine Verweigerung ergibt eine
-// Vererbung keinen Sinn - sie würde jede neue Datei mit einem Deny-Eintrag
-// versehen, ohne dass es etwas nützt.
-func TestACLVerweigerungOhneVererbung(t *testing.T) {
-	script := profilePathScript(aclProfile(
-		domain.ProfilePathRule{Path: "/opt/kundendaten", Mode: domain.PathModeDeny},
-	))
-	if !strings.Contains(script, "-m g:lcm-prof-web:--- /opt/kundendaten") {
-		t.Errorf("verweigerung fehlt: %s", script)
+// TestACLLinkWeiterOben: Ein Link im Elternordner führte die Rechte woanders
+// hin. Vergeben wird dann nicht, und eine Rücknahme gilt nicht als erledigt.
+func TestACLLinkWeiterOben(t *testing.T) {
+	box, www := aclBox(t)
+	if err := os.Symlink(www, box.path("verweis")); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(script, "-d -m g:lcm-prof-web:---") {
-		t.Errorf("verweigerung darf nicht vererbt werden: %s", script)
+	through := box.path("verweis") + "/private"
+	code, out := box.run(profilePathScript(aclProfile(
+		domain.ProfilePathRule{Path: through, Mode: domain.PathModeReadWrite},
+	)), "")
+	if code != 0 || !strings.Contains(out, "symlink") {
+		t.Errorf("vergabe: exit %d, ausgabe %q", code, out)
+	}
+	if code, out := box.run(removeProfilePathScript("web", through), ""); code == 0 {
+		t.Errorf("rücknahme über einen link gilt als erledigt: %q", out)
+	}
+	if log := box.read("log"); log != "" {
+		t.Errorf("über den link geändert:\n%s", log)
+	}
+}
+
+// TestACLDurchlaufOhneLinks: Kann der Server das, läuft setfacl in einem
+// Mount-Namensraum, in dem keinem Link gefolgt wird.
+func TestACLDurchlaufOhneLinks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		flags  string
+		inside bool
+	}{
+		"nosymfollow wirkt":       {"rw,nosymfollow", true},
+		"nosymfollow wirkt nicht": {"rw,relatime", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			box, www := aclBox(t)
+			box.write("mountinfo", "36 35 98:0 / "+www+" "+tc.flags+" - ext4 /dev/sda1 rw\n", 0o644)
+			box.fake("mount", "echo \"mount $*\" >> "+box.path("log")+"\n")
+			box.fake("unshare", "shift\nLCM_NS=1 exec \"$@\"\n")
+			box.fake("setfacl", "echo \"setfacl ns=$LCM_NS\" >> "+box.path("log")+"\n")
+			code, out := box.run(removeProfilePathScript("web", www), "")
+			log := box.read("log")
+			if code != 0 || strings.Contains(log, "setfacl ns=1") != tc.inside || !strings.Contains(log, "setfacl ns=") {
+				t.Errorf("exit %d, ausgabe %q, log %q", code, out, log)
+			}
+			if !strings.Contains(log, "remount,bind,nosymfollow "+www) {
+				t.Errorf("einschränkung nicht versucht: %q", log)
+			}
+		})
 	}
 }
 
@@ -71,18 +135,6 @@ func TestACLRechteSpezifikation(t *testing.T) {
 		if got := aclSpecFor(mode); got != want {
 			t.Errorf("modus %q: erwartet %q, bekam %q", mode, want, got)
 		}
-	}
-}
-
-// TestACLRuecknahme nimmt Zugriff UND Vererbung zurück - sonst erbten neue
-// Dateien weiterhin ein Recht, das aus dem Profil längst entfernt ist.
-func TestACLRuecknahme(t *testing.T) {
-	script := removeProfilePathScript("web", "/srv/www")
-	if !strings.Contains(script, "setfacl -RP -x g:lcm-prof-web /srv/www") {
-		t.Errorf("zugriff wird nicht zurückgenommen: %s", script)
-	}
-	if !strings.Contains(script, "setfacl -RP -d -x g:lcm-prof-web /srv/www") {
-		t.Errorf("vererbung wird nicht zurückgenommen: %s", script)
 	}
 }
 

@@ -35,6 +35,11 @@ var (
 	ErrCrowdSecLapiMissing = errors.New("keine CrowdSec-LAPI gewählt oder hinterlegt (Einstellungen → CrowdSec)")
 	// ErrCrowdSecConsoleMissing: Console gewählt, aber kein Enrollment-Key hinterlegt.
 	ErrCrowdSecConsoleMissing = errors.New("kein CrowdSec-Console-Key hinterlegt (Einstellungen → CrowdSec)")
+	// ErrCrowdSecLapiReserved: Es gibt mehrere LAPIs; welche ein Server nutzt,
+	// entscheidet, wer die globalen Einstellungen verwaltet.
+	ErrCrowdSecLapiReserved = errors.New("bei mehreren hinterlegten CrowdSec-LAPIs wählt nur ein Administrator die LAPI")
+	// ErrCrowdSecConsoleAdminOnly: Der Console-Key gilt für die ganze Instanz.
+	ErrCrowdSecConsoleAdminOnly = errors.New("die Anbindung an die CrowdSec-Console richtet nur ein Administrator ein")
 	// ErrCrowdSecUnsupported: die Distribution bietet CrowdSec nicht als Paket.
 	ErrCrowdSecUnsupported = errors.New("CrowdSec wird auf dieser Paketverwaltung nicht per Knopfdruck unterstützt")
 )
@@ -66,6 +71,11 @@ type SecurityToolInput struct {
 	// LapiID wählt im Remote-Modus die LAPI (Einstellungen → CrowdSec).
 	// 0 = die einzige, wenn es genau eine gibt.
 	LapiID uint
+	// SettingsAccess: Der Aufrufer darf die globalen Einstellungen verwalten.
+	// Nur dann stehen jede LAPI und der Console-Key zur Wahl - beides sind
+	// Zugangsdaten der ganzen Instanz, die auf dem Server landen. Die Vorgabe
+	// ist der engere Fall.
+	SettingsAccess bool
 }
 
 // validateSecurityToolInput prüft Tool, IPs, Collections und LAPI-Modus.
@@ -199,15 +209,64 @@ func fail2banRepoStep(mgr string) string {
 
 // ---- CrowdSec ---------------------------------------------------------------
 
+// Dateien, die das Einrichtungsskript des Herstellers anlegt.
+const (
+	crowdsecAptList  = "/etc/apt/sources.list.d/crowdsec_crowdsec.list"
+	crowdsecRPMRepos = "/etc/yum.repos.d/crowdsec_crowdsec.repo /etc/zypp/repos.d/crowdsec_crowdsec.repo"
+)
+
 // crowdsecRepoBody richtet das CrowdSec-Herstellerrepo ein und sagt, wenn das
-// misslingt. Vorher endete der Schritt auf `|| true`: schlug die Einrichtung
-// fehl, installierte LCM wortlos die (deutlich ältere) Fassung der
-// Distribution und meldete vollen Erfolg (R2-077). Erwartet in
-// $CS_REPO_SCRIPT den Namen des Installationsskripts (script.deb.sh bzw.
-// script.rpm.sh).
-const crowdsecRepoBody = `if curl -fsS "https://packagecloud.io/install/repositories/crowdsec/crowdsec/$CS_REPO_SCRIPT" | bash >/dev/null 2>&1; then echo 'LCM: CrowdSec-Herstellerrepo eingerichtet'; ` +
-	`else echo 'LCM-WARNUNG: das CrowdSec-Herstellerrepo liess sich nicht einrichten - ` +
-	`installiert wird die Fassung der Distribution, die meist deutlich aelter ist'; fi`
+// misslingt. Erwartet in $CS_REPO_SCRIPT den Namen des Installationsskripts
+// (script.deb.sh bzw. script.rpm.sh).
+//
+// Das Skript trägt die laufende Distributionsfassung ein und meldet Erfolg,
+// auch wenn der Hersteller dafür nichts anbietet. Dann nimmt LCM dessen
+// allgemeines Repo mit denselben Paketen:
+//   - apt: Die Suite fehlt (Debian 13, Ubuntu 26.04: 404). Eine solche Quelle
+//     lässt jedes `apt-get update` scheitern und blockiert alle Updates des
+//     Servers. Nur ein klares 404 zählt, ein Netzfehler ändert nichts.
+//   - rpm: Das Repo gibt es, es ist aber leer (EL 10, Fedora, openSUSE).
+//
+// Ein zweiter Lauf heilt so auch Server, auf denen die Quelle schon liegt.
+const crowdsecRepoBody = `cs_repo() {
+  cs_script=$(curl -fsS "https://packagecloud.io/install/repositories/crowdsec/crowdsec/$CS_REPO_SCRIPT") || return 1
+  printf '%s\n' "$cs_script" | env "$@" bash >/dev/null 2>&1
+}
+cs_suite_missing() {
+  [ -f ` + crowdsecAptList + ` ] || return 1
+  cs_url=$(awk '$1 == "deb" { print $(NF-2) "dists/" $(NF-1) "/InRelease"; exit }' ` + crowdsecAptList + `)
+  [ "$(curl -sL -m 30 -o /dev/null -w '%{http_code}' "$cs_url")" = 404 ]
+}
+cs_rpm_empty() {
+  if command -v zypper >/dev/null 2>&1; then
+    zypper --non-interactive --gpg-auto-import-keys search -s -r crowdsec_crowdsec crowdsec >/dev/null 2>&1
+    [ $? -eq 104 ]
+  else
+    cs_found=$(dnf -q -y --disablerepo='*' --enablerepo=crowdsec_crowdsec list --showduplicates crowdsec 2>&1) || true
+    ! printf '%s\n' "$cs_found" | grep -q '^crowdsec\.'
+  fi
+}
+CS_REPO_OK=yes
+cs_repo || CS_REPO_OK=no
+if [ "$CS_REPO_SCRIPT" = script.deb.sh ]; then
+  if cs_suite_missing; then
+    echo 'LCM: der Hersteller fuehrt diese Distributionsfassung nicht - LCM nimmt sein allgemeines Repo'
+    CS_REPO_OK=yes
+    cs_repo os=any dist=any || CS_REPO_OK=no
+    if cs_suite_missing; then rm -f ` + crowdsecAptList + `; CS_REPO_OK=no; fi
+  fi
+else
+  for f in ` + crowdsecRPMRepos + `; do
+    [ -f "$f" ] && cs_rpm_empty || continue
+    echo 'LCM: der Hersteller fuehrt diese Distributionsfassung nicht - LCM nimmt sein allgemeines Repo'
+    sed -i -E 's#^(baseurl=https://packagecloud\.io/crowdsec/crowdsec/)[^/]+/[^/]+/#\1rpm_any/rpm_any/#' "$f"
+    if command -v zypper >/dev/null 2>&1; then zypper --non-interactive --gpg-auto-import-keys refresh -f crowdsec_crowdsec >/dev/null 2>&1 || true; fi
+    CS_REPO_OK=yes
+    if cs_rpm_empty; then CS_REPO_OK=no; fi
+  done
+fi
+if [ "$CS_REPO_OK" = yes ]; then echo 'LCM: CrowdSec-Herstellerrepo eingerichtet'
+else echo 'LCM-WARNUNG: das CrowdSec-Herstellerrepo liess sich nicht einrichten - installiert wird die Fassung der Distribution, die meist deutlich aelter ist'; fi`
 
 // crowdsecRepoStep ist der Root-Schritt für die Paketart kind ("deb" | "rpm"):
 // der Rumpf im Voll-Modus, der Helper-Aufruf (crowdsec-repo) im eingeschränkten.
@@ -217,20 +276,17 @@ func crowdsecRepoStep(restricted bool, kind string) string {
 
 // crowdsecOriginCheck belegt, WOHER das installierte CrowdSec stammt.
 //
-// Die Repo-Einrichtung zu prüfen genügt nicht: Das Skript von packagecloud
-// trägt die laufende Distributionsfassung ein und meldet Erfolg, auch wenn es
-// dafür dort gar keine Pakete gibt. Auf Debian 13 ist genau das der Fall - die
-// Suite „trixie" antwortet mit 404, das Repo bleibt leer, und installiert wird
-// die Fassung der Distribution: CrowdSec 1.4.6 von 2022 statt 1.7.x. Bisher
-// quittierte LCM das als vollen Erfolg (R2-077). Maßgeblich ist deshalb, was
-// am Ende tatsächlich installiert ist - und das steht jetzt im Job.
+// Die Repo-Einrichtung zu prüfen genügt nicht: Maßgeblich ist, was am Ende
+// tatsächlich installiert ist. Greift das Herstellerrepo nicht,
+// kommt die Fassung der Distribution - auf Debian 13 CrowdSec 1.4.6 von 2022.
 func crowdsecOriginCheck(mgr string) string {
 	var probe string
 	switch pkgFamily(mgr) {
 	case pkgDnf:
-		probe = "(" + dnfBin(mgr) + " info crowdsec 2>/dev/null || true) | grep -qi 'crowdsec/crowdsec\\|packagecloud'"
+		// --installed: Sonst zählte schon ein bloßes Angebot des Herstellers.
+		probe = dnfBin(mgr) + " info --installed crowdsec 2>/dev/null | grep -Eq ': *crowdsec_crowdsec *$'"
 	case pkgZypper:
-		probe = "(zypper info crowdsec 2>/dev/null || true) | grep -qi 'crowdsec\\|packagecloud'"
+		probe = "zypper --non-interactive search -x -s --installed-only -r crowdsec_crowdsec crowdsec >/dev/null 2>&1"
 	case pkgApk:
 		// Alpine liefert CrowdSec aus dem community-Repo - dort ist die
 		// Distributionsfassung die vorgesehene Quelle, kein Fremdrepo.
@@ -245,22 +301,23 @@ func crowdsecOriginCheck(mgr string) string {
 }
 
 // crowdsecInstallScript installiert CrowdSec (Agent) und optional Bouncer,
-// Collections, LAPI-Anbindung und die Allowlist. Geheimnisse (LAPI-Passwort,
-// Console-Key) kommen base64-kodiert und werden erst auf dem Ziel dekodiert.
+// Collections, LAPI-Anbindung und die Allowlist. Das Geheimnis des Modus
+// (LAPI-Passwort bzw. Console-Key) steht nicht im Skript: Es ist der zweite
+// Rückgabewert und kommt beim Lauf über stdin (rootSecretCmd).
 //
 // restricted: ohne Root-Shell. Paketschritte laufen über die Paketverwaltung
 // (sudo-Whitelist); Herstellerrepo, Collections und Konfiguration über die
-// Helper-Unterkommandos crowdsec-repo, crowdsec-collections und
+// Helper-Unterkommandos crowdsec-repo, crowdsec-refresh, crowdsec-collections und
 // crowdsec-configure - mit denselben Rümpfen wie im Voll-Modus.
-func crowdsecInstallScript(restricted bool, mgr, srcIP string, extra []string, in SecurityToolInput, cfg CrowdSecConfig) (string, error) {
+func crowdsecInstallScript(restricted bool, mgr, srcIP string, extra []string, in SecurityToolInput, cfg CrowdSecConfig) (script, secret string, err error) {
 	if pkgFamily(mgr) == pkgPacman {
-		return "", ErrCrowdSecUnsupported
+		return "", "", ErrCrowdSecUnsupported
 	}
-	configure, err := crowdsecConfigureStep(restricted, in.LapiMode, cfg, allowlistIPs(srcIP, extra))
+	configure, secret, err := crowdsecConfigureStep(restricted, in.LapiMode, cfg, allowlistIPs(srcIP, extra))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	inst := pkgInstallCmd(mgr)
+	inst := crowdsecInstallCmd(mgr)
 
 	lines := []string{
 		helperCurrentStep(restricted),
@@ -287,30 +344,84 @@ func crowdsecInstallScript(restricted bool, mgr, srcIP string, extra []string, i
 		// Kontrolle, die das künftig auffliegen lässt.
 		`echo "LCM: installierte CrowdSec-Version: $(cscli version 2>&1 | head -n 3 | tr '\n' ' ')"`,
 		crowdsecOriginCheck(mgr),
+		rootStep(restricted, crowdsecRefreshBody, "crowdsec-refresh"),
 	)
 
 	// Collections.
 	if len(in.Collections) > 0 {
 		lines = append(lines, rootStep(restricted,
 			shellVars("COLLS", strings.Join(in.Collections, " "))+crowdsecCollectionsBody,
-			"crowdsec-collections", in.Collections...))
+			"crowdsec-collections", in.Collections...)+" || CS_FAILED=yes")
 	}
 
 	// Optionaler Firewall-Bouncer (nftables bevorzugt, sonst iptables).
 	if in.Bouncer {
 		lines = append(lines,
-			"if command -v nft >/dev/null 2>&1; then CSB=crowdsec-firewall-bouncer-nftables; else CSB=crowdsec-firewall-bouncer-iptables; fi",
-			inst+` "$CSB" || echo 'LCM: Bouncer-Installation fehlgeschlagen (evtl. nicht im Repo)'`,
+			crowdsecBouncerPick,
+			inst+` "$CSB" || `+crowdsecBouncerFailed,
 		)
 	}
 
-	// LAPI-Anbindung, Allowlist und Dienst.
-	return strings.Join(append(lines, configure), "\n"), nil
+	// LAPI-Anbindung, Allowlist und Dienst. Scheitert dieser Schritt, zählt sein
+	// Code; sonst entscheidet, ob vorher etwas liegen blieb.
+	return strings.Join(append(lines, "{\n"+configure+"\n} || exit $?", crowdsecVerdict), "\n"), secret, nil
 }
 
+// crowdsecInstallCmd ist pkgInstallCmd mit einer Antwort auf die Frage nach
+// geänderten Konfigurationsdateien: Beim Sprung von der Fassung der
+// Distribution auf die des Herstellers bräche dpkg sonst ohne Terminal ab. Die
+// Datei des Servers bleibt.
+func crowdsecInstallCmd(mgr string) string {
+	if pkgFamily(mgr) != pkgApt {
+		return pkgInstallCmd(mgr)
+	}
+	return "DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install -y"
+}
+
+// Bausteine von Einrichtung auf Servern und LAPI auf dem LCM-Host. Collections
+// und Bouncer dürfen scheitern, ohne dass CrowdSec uneingerichtet bleibt; am
+// Ende muss der Job es aber als Fehler zeigen (crowdsecVerdict).
+const (
+	crowdsecBouncerPick   = "if command -v nft >/dev/null 2>&1; then CSB=crowdsec-firewall-bouncer-nftables; else CSB=crowdsec-firewall-bouncer-iptables; fi"
+	crowdsecBouncerFailed = `{ echo "LCM-FEHLER: der Firewall-Bouncer ($CSB) liess sich nicht installieren - CrowdSec erkennt Angriffe, sperrt aber niemanden"; CS_FAILED=yes; }`
+	crowdsecVerdict       = `if [ "${CS_FAILED:-}" = yes ]; then echo 'LCM-FEHLER: CrowdSec laeuft, ist aber nicht vollstaendig eingerichtet (siehe oben)'; exit 1; fi`
+)
+
+// crowdsecRefreshBody bringt CrowdSec nach der Paketinstallation auf einen
+// Stand, mit dem Collections und Bouncer arbeiten können.
+//
+// Das Paket der Distribution legt die Regeln unter /var/lib/crowdsec/hub ab,
+// das des Herstellers sucht sie unter /etc/crowdsec/hub. Nach dem Wechsel
+// zeigen alle Verweise ins Leere, CrowdSec läuft dann ohne eine einzige Regel.
+// Der Schritt merkt sich deshalb, was eingeschaltet war, und spielt es neu ein.
+//
+// Der Neustart gehört dazu: Das Paket lässt den alten Prozess laufen, der die
+// neue Datenbank nicht versteht - die Anmeldung des Bouncers scheiterte daran.
+const crowdsecRefreshBody = `cd /
+cs_lost=$(find /etc/crowdsec -type l 2>/dev/null | while read -r l; do [ -e "$l" ] || echo "$l $(readlink "$l")"; done | sort)
+if [ -n "$cs_lost" ]; then
+  echo 'LCM: CrowdSec kommt aus einer anderen Paketquelle als bisher - die eingeschalteten Regeln werden neu eingespielt'
+  printf '%s\n' "$cs_lost" | while read -r l _; do rm -f "$l"; done
+  cscli hub update >/dev/null 2>&1 || true
+  for kind in collections parsers scenarios postoverflows contexts; do
+    printf '%s\n' "$cs_lost" | while read -r l target; do
+      case "$target" in */hub/$kind/*) ;; *) continue ;; esac
+      [ -e "$l" ] && continue
+      item=$(basename "$(dirname "$target")")/$(basename "$target" .yaml)
+      cscli "$kind" install "$item" </dev/null >/dev/null 2>&1 || echo "LCM-WARNUNG: $kind $item gibt es beim Hersteller nicht mehr"
+    done
+  done
+fi
+systemctl restart crowdsec 2>/dev/null || rc-service crowdsec restart 2>/dev/null || true`
+
 // crowdsecCollectionsBody installiert die Collections aus $COLLS (unquotiert:
-// Leerzeichen-getrennte Namen).
-const crowdsecCollectionsBody = `cscli collections install $COLLS 2>/dev/null || true`
+// Leerzeichen-getrennte Namen). Der Hub-Index wird vorher aufgefrischt, sonst
+// passt nach einem Versionssprung die Prüfsumme nicht. Ein Subshell-Rumpf, damit
+// der Code des Schritts im Voll-Modus wie im Helper zählt.
+const crowdsecCollectionsBody = `(
+  cscli hub update >/dev/null 2>&1 || true
+  cscli collections install $COLLS || { echo "LCM-FEHLER: Collections nicht installiert: $COLLS"; exit 1; }
+)`
 
 // crowdsecWhitelistBody schreibt LCMs Allowlist aus $IPS. CrowdSec trennt streng:
 // Unter `ip:` stehen nur einzelne Adressen, unter `cidr:` nur Netze. Ein Netz
@@ -338,20 +449,23 @@ install -d -m 755 /etc/crowdsec/parsers/s02-enrich
 // crowdsecConfigureBody bindet die LAPI an (remote/console), schreibt die
 // Allowlist als Parser-Whitelist (versionsrobust über alle CrowdSec-Stände) und
 // aktiviert/lädt den Dienst. Erwartet $LAPI_MODE (remote | console, sonst
-// bleibt die LAPI unberührt), $LAPI_URL, $LAPI_LOGIN, $LAPI_PW_B64 (base64),
-// $CONSOLE_KEY und die Allowlist in $IPS (Leerzeichen-getrennt).
+// bleibt die LAPI unberührt), $LAPI_URL, $LAPI_LOGIN, in $LCM_LINE das
+// LAPI-Passwort bzw. den Console-Key und die Allowlist in $IPS
+// (Leerzeichen-getrennt). cscli nimmt den Console-Key nur als Argument. Die
+// Prüfung kommt mit -c und -t aus: Mehr Schalter kennt das CrowdSec von Debian
+// nicht.
 const crowdsecConfigureBody = `case "$LAPI_MODE" in
   remote)
     install -d -m 755 /etc/crowdsec
-    CSPW=$(printf '%s' "$LAPI_PW_B64" | base64 -d)
-    printf 'url: %s\nlogin: %s\npassword: %s\n' "$LAPI_URL" "$LAPI_LOGIN" "$CSPW" > ` + crowdsecLapiCredFile + `
+    (umask 077; printf 'url: %s\nlogin: %s\npassword: %s\n' "$LAPI_URL" "$LAPI_LOGIN" "$LCM_LINE" > ` + crowdsecLapiCredFile + `)
     chmod 600 ` + crowdsecLapiCredFile + `
     echo 'LCM: an Remote-LAPI angebunden' ;;
   console)
-    cscli console enroll "$CONSOLE_KEY" 2>/dev/null || echo 'LCM: Console-Enrollment fehlgeschlagen' ;;
+    cscli console enroll "$LCM_LINE" 2>/dev/null || echo 'LCM: Console-Enrollment fehlgeschlagen' ;;
 esac
 ` + crowdsecWhitelistBody + `
-if ! crowdsec -c /etc/crowdsec/config.yaml -t -error; then
+if ! LCM_CHECK=$(crowdsec -c /etc/crowdsec/config.yaml -t 2>&1); then
+  printf '%s\n' "$LCM_CHECK" >&2
   echo 'LCM: CrowdSec lehnt die Konfiguration ab, der Dienst bleibt unveraendert' >&2
   exit 1
 fi
@@ -363,32 +477,54 @@ cscli lapi status 2>/dev/null || true`
 // crowdsecConfigureStep prüft die Zugangsdaten des LAPI-Modus und liefert den
 // Root-Schritt crowdsecConfigureBody: samt Variablen im Voll-Modus, als Aufruf
 // des Helpers (crowdsec-configure) im eingeschränkten. Die Allowlist-Änderung
-// ohne Neueinrichtung ist derselbe Schritt ohne LAPI-Modus.
-func crowdsecConfigureStep(restricted bool, mode string, cfg CrowdSecConfig, ips []string) (string, error) {
-	pwB64 := ""
+// ohne Neueinrichtung ist derselbe Schritt ohne LAPI-Modus. secret ist das
+// Geheimnis des Modus; der Schritt erwartet es in $LCM_LINE.
+func crowdsecConfigureStep(restricted bool, mode string, cfg CrowdSecConfig, ips []string) (step, secret string, err error) {
+	// Jeder Modus setzt nur, was er braucht: Was nicht gesetzt ist, gelangt
+	// nicht auf den Server.
+	var lapiURL, lapiLogin string
 	switch mode {
+	case "local":
+		// Credentials unangetastet lassen (lokale LAPI des Servers).
 	case "remote":
-		if cfg.LapiURL == "" || cfg.LapiLogin == "" || cfg.LapiPassword == "" {
-			return "", ErrCrowdSecLapiMissing
+		if err := checkLapiAccess(cfg); err != nil {
+			return "", "", err
 		}
-		if u, err := url.Parse(cfg.LapiURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return "", fmt.Errorf("ungültige LAPI-URL")
-		}
-		pwB64 = helperB64(cfg.LapiPassword)
+		lapiURL, lapiLogin, secret = cfg.LapiURL, cfg.LapiLogin, cfg.LapiPassword
 	case "console":
 		if cfg.ConsoleKey == "" {
-			return "", ErrCrowdSecConsoleMissing
+			return "", "", ErrCrowdSecConsoleMissing
 		}
 		if !reConsoleKey.MatchString(cfg.ConsoleKey) {
-			return "", fmt.Errorf("ungültiger Console-Key")
+			return "", "", fmt.Errorf("ungültiger Console-Key")
 		}
+		secret = cfg.ConsoleKey
 	default:
 		mode = "keep"
 	}
-	vars := shellVars("LAPI_MODE", mode, "LAPI_URL", cfg.LapiURL, "LAPI_LOGIN", cfg.LapiLogin,
-		"LAPI_PW_B64", pwB64, "CONSOLE_KEY", cfg.ConsoleKey, "IPS", strings.Join(ips, " "))
-	args := append([]string{mode, dashIfEmpty(cfg.LapiURL), dashIfEmpty(cfg.LapiLogin), dashIfEmpty(pwB64), dashIfEmpty(cfg.ConsoleKey)}, ips...)
-	return rootStep(restricted, vars+crowdsecConfigureBody, "crowdsec-configure", args...), nil
+	vars := shellVars("LAPI_MODE", mode, "LAPI_URL", lapiURL, "LAPI_LOGIN", lapiLogin, "IPS", strings.Join(ips, " "))
+	// Die beiden "-" hielten früher Passwort und Console-Key.
+	args := append([]string{mode, dashIfEmpty(lapiURL), dashIfEmpty(lapiLogin), "-", "-"}, ips...)
+	step = rootStep(restricted, vars+crowdsecConfigureBody, "crowdsec-configure", args...)
+	if restricted && secret != "" {
+		step = pipeSecret(step)
+	}
+	return step, secret, nil
+}
+
+// checkLapiAccess prüft, ob der Zugang zur zentralen LAPI vollständig ist.
+func checkLapiAccess(cfg CrowdSecConfig) error {
+	if cfg.LapiURL == "" || cfg.LapiLogin == "" || cfg.LapiPassword == "" {
+		return ErrCrowdSecLapiMissing
+	}
+	if u, err := url.Parse(cfg.LapiURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("ungültige LAPI-URL")
+	}
+	// Das Passwort geht als eine Zeile über stdin in die Credentials-Datei.
+	if strings.ContainsAny(cfg.LapiPassword, "\r\n") {
+		return fmt.Errorf("ungültiges LAPI-Passwort: es enthält einen Zeilenumbruch")
+	}
+	return nil
 }
 
 // dashIfEmpty ist die Helper-Schreibweise für „nicht gesetzt".
@@ -431,12 +567,9 @@ func (s *ServerService) planSecurityTool(server *domain.Server, in *SecurityTool
 		return err
 	}
 	// Remote/Console-Voraussetzungen früh prüfen (bevor ein Job startet).
-	if in.Tool == SecurityToolCrowdSec && (in.LapiMode == "remote" || in.LapiMode == "console") {
-		if s.crowdsecConfig == nil {
-			return ErrCrowdSecLapiMissing
-		}
-		if cfg, err := s.crowdsecConfig(in.LapiID); in.LapiMode == "remote" && (err != nil || cfg.LapiURL == "") {
-			return ErrCrowdSecLapiMissing
+	if needsCrowdSecAccess(*in) {
+		if err := s.checkCrowdSecAccess(*in); err != nil {
+			return err
 		}
 	}
 	// Allowlist-Referenzen früh prüfen: eine unbekannte ID lief bisher mit
@@ -449,6 +582,44 @@ func (s *ServerService) planSecurityTool(server *domain.Server, in *SecurityTool
 		}
 	}
 	return nil
+}
+
+// needsCrowdSecAccess: Nur die Anbindung an eine zentrale LAPI oder an die
+// Console braucht Zugangsdaten aus den Einstellungen.
+func needsCrowdSecAccess(in SecurityToolInput) bool {
+	return in.Tool == SecurityToolCrowdSec && (in.LapiMode == "remote" || in.LapiMode == "console")
+}
+
+// checkCrowdSecAccess prüft, ob der Aufrufer die gewählte Anbindung
+// einrichten darf und ob sie hinterlegt ist.
+func (s *ServerService) checkCrowdSecAccess(in SecurityToolInput) error {
+	if in.LapiMode == "console" && !in.SettingsAccess {
+		return ErrCrowdSecConsoleAdminOnly
+	}
+	if s.crowdsecConfig == nil {
+		return ErrCrowdSecLapiMissing
+	}
+	cfg, err := s.crowdsecConfig(in.LapiID, in.SettingsAccess)
+	if errors.Is(err, ErrCrowdSecLapiReserved) {
+		return err
+	}
+	if in.LapiMode == "remote" && (err != nil || cfg.LapiURL == "") {
+		return ErrCrowdSecLapiMissing
+	}
+	return nil
+}
+
+// crowdSecAccess lädt die Zugangsdaten - nur für die Modi, die sie brauchen.
+// Fehlt etwas, meldet das der Bau des Skripts.
+func (s *ServerService) crowdSecAccess(in SecurityToolInput) CrowdSecConfig {
+	if s.crowdsecConfig == nil || !needsCrowdSecAccess(in) {
+		return CrowdSecConfig{}
+	}
+	cfg, err := s.crowdsecConfig(in.LapiID, in.SettingsAccess)
+	if err != nil {
+		return CrowdSecConfig{}
+	}
+	return cfg
 }
 
 func (s *ServerService) runSecurityToolJob(job *domain.Job, server *domain.Server, in SecurityToolInput, actor string) {
@@ -464,13 +635,13 @@ func (s *ServerService) runSecurityToolJob(job *domain.Job, server *domain.Serve
 	defer conn.Close()
 
 	srcIP := readLCMSourceIP(conn, server)
-	script, allowlistWarn, err := s.securityToolScript(server, in, srcIP)
+	script, secret, allowlistWarn, err := s.securityToolScript(server, in, srcIP)
 	if err != nil {
 		s.jobs.Complete(job, "", nil, err)
 		return
 	}
 
-	output, code, runErr := conn.Run(privRun(server, script))
+	output, code, runErr := conn.RunStdin(rootSecretCmd(server, script, secret))
 	output += allowlistWarn
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("installation endete mit exit-code %d", code)
@@ -507,10 +678,10 @@ func (s *ServerService) runSecurityToolJob(job *domain.Job, server *domain.Serve
 }
 
 // securityToolScript baut das Einrichtungs-Skript für die gelesene
-// LCM-Quell-IP - der Lauf und die Befehlsvorschau rufen es gleich auf. Der
-// zweite Rückgabewert ist eine Warnung für den Job, wenn die benannten
-// Allowlists nicht greifen.
-func (s *ServerService) securityToolScript(server *domain.Server, in SecurityToolInput, srcIP string) (string, string, error) {
+// LCM-Quell-IP - der Lauf und die Befehlsvorschau rufen es gleich auf. secret
+// ist das Geheimnis, das das Skript über stdin bekommt, warn eine Warnung für
+// den Job, wenn die benannten Allowlists nicht greifen.
+func (s *ServerService) securityToolScript(server *domain.Server, in SecurityToolInput, srcIP string) (script, secret, warn string, err error) {
 	// Benannte Allowlists auflösen und den Ad-hoc-IPs voranstellen (Union in
 	// ignoreip/Whitelist). Fehler bei der Auflösung sind nicht fatal - die
 	// Ad-hoc-IPs und die LCM-Quell-IP greifen weiterhin -, aber sie dürfen
@@ -541,23 +712,14 @@ func (s *ServerService) securityToolScript(server *domain.Server, in SecurityToo
 		}
 	}
 
-	var script string
 	if in.Tool == SecurityToolFail2ban {
-		script = fail2banInstallScript(server.RestrictedSudo, server.PackageManager, srcIP, extra)
-	} else {
-		cfg := CrowdSecConfig{}
-		if s.crowdsecConfig != nil {
-			if c, e := s.crowdsecConfig(in.LapiID); e == nil {
-				cfg = c
-			}
-		}
-		sc, e := crowdsecInstallScript(server.RestrictedSudo, server.PackageManager, srcIP, extra, in, cfg)
-		if e != nil {
-			return "", "", e
-		}
-		script = sc
+		return fail2banInstallScript(server.RestrictedSudo, server.PackageManager, srcIP, extra), "", allowlistWarn, nil
 	}
-	return script, allowlistWarn, nil
+	script, secret, err = crowdsecInstallScript(server.RestrictedSudo, server.PackageManager, srcIP, extra, in, s.crowdSecAccess(in))
+	if err != nil {
+		return "", "", "", err
+	}
+	return script, secret, allowlistWarn, nil
 }
 
 // lcmSourceIPCmd liest die Adresse, von der LCM den Server erreicht. OHNE

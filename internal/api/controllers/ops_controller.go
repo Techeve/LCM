@@ -214,6 +214,22 @@ func (ctrl *OpsController) RestoreBackup(c fiber.Ctx) error {
 	return ctrl.respondStaged(c)
 }
 
+// StagedRestore - GET /api/v1/system/backups/staged-restore (backups:manage)
+// Sagt, ob beim nächsten Start eine Wiederherstellung eingespielt wird.
+func (ctrl *OpsController) StagedRestore(c fiber.Ctx) error {
+	return c.JSON(ctrl.backups.StagedRestore())
+}
+
+// DiscardStagedRestore - DELETE /api/v1/system/backups/staged-restore
+// (backups:manage). Verwirft die vorgemerkte Wiederherstellung.
+func (ctrl *OpsController) DiscardStagedRestore(c fiber.Ctx) error {
+	if err := ctrl.backups.DiscardStagedRestore(); err != nil {
+		return err
+	}
+	middlewares.SecurityEvent(c, "backup.restore.discarded", "by", actor(c))
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // GenerateBackupRecipient - POST /api/v1/system/backups/recipients/generate
 // (backups:manage). Erzeugt ein Schlüsselpaar für die Sicherungen. Der private
 // Schlüssel steht NUR in dieser Antwort; LCM speichert ihn nicht. Der
@@ -1097,7 +1113,7 @@ func (ctrl *OpsController) TestSystemMail(c fiber.Ctx) error {
 // und GET /api/v1/crowdsec-lapis (servers:read, für die Auswahl bei der
 // Einrichtung). Passwörter werden nie ausgegeben.
 func (ctrl *OpsController) ListCrowdSecLapis(c fiber.Ctx) error {
-	lapis, err := ctrl.settings.ListCrowdSecLapis()
+	lapis, err := ctrl.settings.SelectableCrowdSecLapis(canManageSettings(c))
 	if err != nil {
 		return err
 	}
@@ -1162,7 +1178,7 @@ func mapLapiError(err error) error {
 // ListAptCaches - GET /api/v1/settings/apt-caches (settings:manage) und
 // GET /api/v1/apt-caches (servers:read, für die Auswahl).
 func (ctrl *OpsController) ListAptCaches(c fiber.Ctx) error {
-	caches, err := ctrl.settings.ListAptCaches()
+	caches, err := ctrl.settings.SelectableAptCaches(canManageSettings(c))
 	if err != nil {
 		return err
 	}

@@ -110,15 +110,16 @@ curl -fsSL https://repo.techeve.de/setup.sh | sudo sh -s -- --beta
 curl -fsSL https://repo.techeve.de/setup.sh | sudo sh -s -- --uninstall
 ```
 
-`setup.sh` takes the first package manager it finds (order: apt, dnf, zypper,
-apk, pacman), creates key and source, and reads the index once. You can run it
-again.
+`setup.sh` chooses the package manager by the distribution (`/etc/os-release`).
+Only on an unknown distribution does it take the first one it finds (order: apt,
+dnf, zypper, apk, pacman). Then it creates key and source and reads the index
+once. You can run it again.
 
 | Call | Effect |
 |---|---|
 | no option | community channel |
 | `--beta` | beta channel instead of community |
-| `--uninstall` (also `--remove`) | removes source and key, not the installed packages |
+| `--uninstall` (also `--remove`) | removes source and key from every package manager on the machine, not the installed packages |
 | `--help` | shows the help |
 | `SUITE=beta` (apt only) | selects the beta channel like `--beta` |
 | `TECHEVE_REPO_URL=<address>` | replaces `https://repo.techeve.de`, for example for tests or your own server |
@@ -130,15 +131,18 @@ What you should know:
   With apt it swaps the suite in `techeve.sources`. If you want beta **next to**
   community on apt, use the switch in LCM (see
   [Beta channel: no subscription, no console](#beta-channel-no-subscription-no-console)).
+  With dnf and zypper it replaces only the `[techeve-lcm]` section of the repo
+  file; other sections stay.
 - **The agent stays on its version.** After installation the `lcm-agent` package
   holds itself, so a system update does not move it (apt, from agent 2.4: a file in
   `/etc/apt/preferences.d/`, dnf: `exclude=lcm-agent` in the source, zypper: a
   package lock, pacman: `IgnorePkg`). `setup.sh` does not write this up front, so
-  the first installation goes through without a detour; a repeated run keeps an
-  existing `exclude`. The agent is updated through LCM (from LCM 2.4), see
+  the first installation goes through without a detour; a repeated run keeps
+  all existing `exclude` lines of the source. The agent is updated through LCM (from LCM 2.4), see
   [Supported systems](/en/reference/supported-systems/#lcm-agent).
-- **dnf and zypper:** `--uninstall` removes the source only. The imported key
-  stays in the rpm database.
+- **dnf and zypper:** `--uninstall` removes the source and also the Techeve key
+  from the rpm database. The key stays if another package source (a `.repo` file)
+  still uses the same key.
 - **pacman:** `--uninstall` removes the `[techeve]` section and exactly the
   Techeve key whose fingerprint is in `/etc/pacman.d/techeve-packages.asc`. If the
   fingerprint cannot be determined, the keyring stays untouched. If the kernel
@@ -284,8 +288,8 @@ The subscription is managed directly in the LCM interface. For that, LCM asks th
    on failure. The way back ("community channel") aborts rather than leaving a
    machine without a package source.
 
-Key and access key are stored AES-GCM encrypted; the access key is redacted
-in the SSH log of the switch job.
+Key and access key are stored AES-GCM encrypted. When the channel is switched,
+the access key is passed on standard input and appears in no command.
 
 ### Beta channel: no subscription, no console
 

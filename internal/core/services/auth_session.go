@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/storage/repositories"
 )
 
 // Browser-Sitzung. Ablauf und Entwertung liegen serverseitig: Der Browser trägt
@@ -162,6 +164,11 @@ func (s *AuthService) checkSession(key string, transport Transport) (*domain.Use
 		return nil, ErrInvalidSession
 	}
 	user, err := s.users.FindByID(sess.userID)
+	// Lässt sich der Benutzer gerade nicht laden, wird die Anfrage abgelehnt, die
+	// Sitzung aber behalten: Eine Störung der Datenbank ist kein Entzug.
+	if err != nil && !errors.Is(err, repositories.ErrNotFound) {
+		return nil, fmt.Errorf("benutzer der sitzung laden: %w", err)
+	}
 	if err != nil || !sessionMatchesUser(sess, user) {
 		s.dropSession(key)
 		return nil, ErrInvalidSession
@@ -226,6 +233,16 @@ func (s *AuthService) RevokeAllSessions() {
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 	clear(s.sessions)
+}
+
+// RevokeOtherSessions beendet die übrigen Sitzungen eines Benutzers; die
+// genannte bleibt.
+func (s *AuthService) RevokeOtherSessions(userID uint, keepID string) {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	maps.DeleteFunc(s.sessions, func(id string, sess *session) bool {
+		return sess.userID == userID && id != keepID
+	})
 }
 
 // csrfKey leitet das CSRF-Geheimnis aus dem Signaturschlüssel ab (eigene

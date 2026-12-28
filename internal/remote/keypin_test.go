@@ -17,7 +17,7 @@ func TestInventarTraegtSchluesselPin(t *testing.T) {
 	send := func(inv wire.Inventory) (string, string) {
 		t.Helper()
 		payload, _ := json.Marshal(inv)
-		hub.handleInventory(nil, packets.Subscription{}, packets.Packet{
+		hub.handleInventory(nil, packets.Packet{
 			TopicName: wire.TopicInv(server.AgentID), Payload: payload,
 		})
 		got, err := hub.servers.FindByAgentID(server.AgentID)

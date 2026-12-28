@@ -27,12 +27,12 @@ func TestCrowdSecLapisSeveralByName(t *testing.T) {
 		t.Errorf("url %q, erwartet ohne schrägstrich am ende", techeve.URL)
 	}
 
-	cfg, err := svc.CrowdSecConfig(s2000.ID)
+	cfg, err := svc.CrowdSecConfig(s2000.ID, true)
 	if err != nil || cfg.LapiURL != s2000.URL || cfg.LapiPassword != "geheim" {
 		t.Fatalf("zugang der gewählten lapi falsch: %+v, %v", cfg, err)
 	}
 	// Ohne Wahl gibt es bei zwei LAPIs keine - geraten wird nicht.
-	if cfg, _ := svc.CrowdSecConfig(0); cfg.LapiURL != "" {
+	if cfg, _ := svc.CrowdSecConfig(0, true); cfg.LapiURL != "" {
 		t.Errorf("ohne wahl wurde %q genommen", cfg.LapiURL)
 	}
 }
@@ -63,7 +63,7 @@ func TestCrowdSecLapiEditKeepsPassword(t *testing.T) {
 	if _, err := svc.SaveCrowdSecLapi(services.CrowdSecLapiInput{ID: lapi.ID, Name: "A neu", URL: lapi.URL, Login: "anderer"}, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _ := svc.CrowdSecConfig(lapi.ID)
+	cfg, _ := svc.CrowdSecConfig(lapi.ID, true)
 	if cfg.LapiLogin != "anderer" || cfg.LapiPassword != "geheim" {
 		t.Errorf("nach dem bearbeiten: %+v", cfg)
 	}
@@ -88,7 +88,7 @@ func TestLegacyCrowdSecLapiMigratesOnce(t *testing.T) {
 	if len(lapis) != 1 || lapis[0].Name != "Standard-LAPI" {
 		t.Fatalf("übernommen: %+v", lapis)
 	}
-	if cfg, _ := svc.CrowdSecConfig(0); cfg.LapiPassword != "alt-passwort" {
+	if cfg, _ := svc.CrowdSecConfig(0, true); cfg.LapiPassword != "alt-passwort" {
 		t.Errorf("passwort nicht übernommen: %+v", cfg)
 	}
 	if st, _ := repo.Get(); st.CrowdSecLapiURL != "" || st.CrowdSecLapiPasswordEnc != "" {
@@ -109,7 +109,7 @@ func TestHostLapiAdoptsByURL(t *testing.T) {
 	if len(lapis) != 1 || lapis[0].Name != "LCM-Host" {
 		t.Fatalf("lapis %+v", lapis)
 	}
-	if cfg, _ := svc.CrowdSecConfig(lapis[0].ID); cfg.LapiPassword != "zweites" {
+	if cfg, _ := svc.CrowdSecConfig(lapis[0].ID, true); cfg.LapiPassword != "zweites" {
 		t.Errorf("passwort %q, erwartet das neue", cfg.LapiPassword)
 	}
 }

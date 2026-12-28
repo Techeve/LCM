@@ -70,6 +70,7 @@ func scanServerCVEs(ctx context.Context, scanner VulnScanner, servers *repositor
 		OSVersionID:    server.OSVersionID,
 		PackageManager: server.PackageManager,
 		Packages:       pkgs,
+		RunningKernel:  server.KernelVersion,
 	})
 	if scanErr != nil {
 		_ = servers.UpdateFields(server.ID, map[string]any{"cve_scan_error": scanErr.Error()})

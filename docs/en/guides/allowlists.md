@@ -17,6 +17,9 @@ everywhere.
 any number of entries (one IP or CIDR per line, or comma-/space-separated). On
 save the entries are validated, **canonicalized**, deduplicated and sorted.
 
+A list can only be deleted once nothing refers to it any more: no firewall rule
+of a server or group and no server's SSH access.
+
 Example - a mixed v4/v6 list `Admins` as typed:
 
 ```

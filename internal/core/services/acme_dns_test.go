@@ -392,3 +392,37 @@ func TestACMEDNSTestNeedsProviderAndName(t *testing.T) {
 	err = f.svc.DNSTest(services.ACMEDNSTest{Provider: "cloudflare", Values: map[string]string{"api_token": "t"}}, "admin")
 	wantInvalid(t, err, "names", true)
 }
+
+// Ein gespeichertes Geheimnis gilt nur für die Adresse, für die es eingegeben
+// wurde: Mit geänderter Adresse muss es neu eingegeben werden.
+func TestACMEDNSSecretsStayWithTheirTarget(t *testing.T) {
+	f := newACMEFixture(t)
+	pdns := func(url string) map[string]string { return map[string]string{"api_url": url} }
+	first := pdns("http://pdns.internal:8081")
+	first["api_key"] = "pdns-key"
+	if _, err := f.svc.Update(dnsUpdate("pdns", first), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Update(dnsUpdate("pdns", pdns("http://pdns.internal:8081")), "admin"); err != nil {
+		t.Fatalf("unveränderte Adresse behält das Geheimnis: %v", err)
+	}
+
+	_, err := f.svc.Update(dnsUpdate("pdns", pdns("http://anderswo.example:8081")), "admin")
+	wantInvalid(t, err, "dns_values.api_key", true)
+	err = f.svc.DNSTest(services.ACMEDNSTest{Provider: "pdns", Values: pdns("http://anderswo.example:8081"),
+		Names: []string{"lcm.example.com"}}, "admin")
+	wantInvalid(t, err, "dns_values.api_key", true)
+
+	// Bei optionalem Geheimnis bleibt keines an der neuen Adresse hängen.
+	httpreq := map[string]string{"endpoint": "https://dns.example.com/hook", "username": "u", "password": "p"}
+	if _, err := f.svc.Update(dnsUpdate("httpreq", httpreq), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	moved := map[string]string{"endpoint": "https://anderswo.example/hook", "username": "u"}
+	if _, err := f.svc.Update(dnsUpdate("httpreq", moved), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stored := f.storedConfig(t); stored["password"] != "" {
+		t.Errorf("Passwort gilt für die neue Adresse: %v", stored)
+	}
+}

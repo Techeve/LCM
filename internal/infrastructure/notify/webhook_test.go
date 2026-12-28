@@ -158,3 +158,46 @@ func TestEmailSendRaw(t *testing.T) {
 		t.Error("SendRaw ohne Empfänger muss fehlschlagen")
 	}
 }
+
+// Die Webhook-URL ist ein Zugangsdatum: Kein Fehlertext nennt sie, denn er
+// landet im Log, in der Alarm-Historie und in der Antwort der API.
+func TestWebhookFehlerNennenDieURLNicht(t *testing.T) {
+	const secret = "s3cr3tT0ken"
+	cases := []struct{ name, url string }{
+		{"Ziel nicht erreichbar", "http://127.0.0.1:1/hooks/" + secret},
+		{"URL nicht lesbar", "https://hooks.example.com/%zz/" + secret},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := NewWebhookProvider(WebhookConfig{Format: WebhookFormatGeneric}, tc.url).Send(sampleEvent())
+			if err == nil || strings.Contains(err.Error(), secret) {
+				t.Errorf("fehler: %v", err)
+			}
+		})
+	}
+}
+
+// Beschreibung, Details und Namen stammen auch von verwalteten Servern. Teams
+// darf daraus keine Links machen: TextBlock liest Markdown, TextRun nicht.
+func TestTeamsKarteZeigtServertextWoertlich(t *testing.T) {
+	const link = "[Jetzt anmelden](https://boese.test)"
+	event := sampleEvent()
+	event.ServerName, event.Description, event.Details = link, "Quelle "+link, link
+
+	raw, err := json.Marshal(teamsPayload(event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := string(raw)
+	if strings.Contains(card, `"type":"TextBlock"`) {
+		t.Errorf("TextBlock liest Markdown: %s", card)
+	}
+	for _, want := range []string{`"type":"TextRun"`, "Quelle " + link} {
+		if !strings.Contains(card, want) {
+			t.Errorf("karte enthält %q nicht: %s", want, card)
+		}
+	}
+	if strings.Contains(card, `"value":"`+link) {
+		t.Errorf("FactSet liest Markdown: %s", card)
+	}
+}

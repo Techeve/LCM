@@ -93,8 +93,8 @@ import { Steps } from '@astrojs/starlight/components';
    sudo apk add lcm-agent                                             # Alpine
    sudo pacman -Syu lcm-agent                                         # Arch Linux
 
-   # 3. Connect to LCM (agent port, token from the dialog)
-   sudo lcm-agent enroll https://lcm.example.com:9320 <token>
+   # 3. Connect to LCM (agent port; asks for the token from the dialog)
+   sudo lcm-agent enroll https://lcm.example.com:9320 -
    ```
 
    The server then goes online and the first scan starts on its own. The agent

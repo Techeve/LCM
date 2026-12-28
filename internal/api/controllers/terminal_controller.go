@@ -2,13 +2,17 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/fasthttp/websocket"
 	"github.com/gofiber/fiber/v3"
 
+	"LCM/internal/api/apierr"
 	"LCM/internal/api/middlewares"
+	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/safego"
@@ -26,10 +30,15 @@ import (
 type TerminalController struct {
 	servers *services.ServerService
 	tickets *services.TerminalTickets
+	// validate prüft die Anmeldung hinter einer Fahrkarte oder offenen Konsole.
+	validate func(credential) (*domain.User, error)
 }
 
-func NewTerminalController(servers *services.ServerService, tickets *services.TerminalTickets) *TerminalController {
-	return &TerminalController{servers: servers, tickets: tickets}
+func NewTerminalController(servers *services.ServerService, auth *services.AuthService, apiKeys *services.APIKeyService) *TerminalController {
+	return &TerminalController{
+		servers: servers, tickets: services.NewTerminalTickets(),
+		validate: credentialValidator(auth, apiKeys),
+	}
 }
 
 // SetEnabled - PUT /api/v1/servers/:id/console (servers:console)
@@ -56,10 +65,9 @@ func (ctrl *TerminalController) SetEnabled(c fiber.Ctx) error {
 
 // Ticket - POST /api/v1/servers/:id/terminal/ticket (servers:console)
 //
-// Die Sichtbarkeit wird HIER geprüft, nicht erst beim Verbinden: Connect
-// kennt den Benutzer nur noch über die Fahrkarte und öffnet mit ScopeAll.
-// Ohne die Prüfung reichte das Konsolen-Recht, um eine Fahrkarte für JEDEN
-// Server zu ziehen - auch außerhalb der eigenen Gruppen.
+// Die Sichtbarkeit wird hier geprüft und beim Verbinden noch einmal: Ohne die
+// Prüfung reichte das Konsolen-Recht, um eine Fahrkarte für JEDEN Server zu
+// ziehen - auch außerhalb der eigenen Gruppen.
 func (ctrl *TerminalController) Ticket(c fiber.Ctx) error {
 	id, err := paramID(c)
 	if err != nil {
@@ -69,13 +77,17 @@ func (ctrl *TerminalController) Ticket(c fiber.Ctx) error {
 	if err != nil {
 		return mapServerError(err)
 	}
-	token, err := ctrl.tickets.Issue(actor(c), id, middlewares.ClientIP(c))
+	token, err := ctrl.tickets.Issue(consoleLogin(c), id, middlewares.ClientIP(c))
 	if err != nil {
 		return errTerminalTicketFailed
 	}
 	middlewares.SecurityEvent(c, "terminal.ticket.ok", "user", actor(c), "server", server.Name)
 	return c.JSON(fiber.Map{"ticket": token, "expires_in_seconds": 30})
 }
+
+// terminalMaxMessage begrenzt eine Nachricht des Browsers. Ein Einfügen kommt
+// als EINE Nachricht an, deshalb reichlich über dem, was jemand einfügt.
+const terminalMaxMessage = 1 << 20
 
 // wsMessage ist das Protokoll zwischen Browser und Server. Tastenanschläge
 // gehen als Text; alles andere trägt einen Typ, damit eine Größenänderung
@@ -89,22 +101,23 @@ type wsMessage struct {
 // Connect - GET /api/v1/servers/:id/terminal?ticket=… (Fahrkarte statt Anmeldung)
 //
 // Der Endpunkt läuft OHNE die übliche Anmelde-Middleware: Die Fahrkarte ist
-// hier der Nachweis, und sie ist strenger als der Token - einmalig, dreißig
-// Sekunden gültig, an genau diesen Server und an die Client-Adresse gebunden,
-// die sie geholt hat.
+// hier der Nachweis - einmalig, dreißig Sekunden gültig, an genau diesen
+// Server, die Client-Adresse und die Anmeldung gebunden, die sie geholt hat.
+// Anmeldung, Recht und Sichtbarkeit werden beim Einlösen frisch geprüft und
+// danach, solange die Konsole offen ist (siehe terminal_access.go).
 func (ctrl *TerminalController) Connect(c fiber.Ctx) error {
 	id, err := paramID(c)
 	if err != nil {
 		return err
 	}
-	who, ok := ctrl.tickets.Redeem(c.Query("ticket"), id, middlewares.ClientIP(c))
+	login, ok := ctrl.tickets.Redeem(c.Query("ticket"), id, middlewares.ClientIP(c))
 	if !ok {
-		middlewares.SecurityEvent(c, "terminal.ticket.rejected")
-		return errTerminalTicketInvalid
+		return rejectTicket(c)
 	}
-
-	term, err := ctrl.servers.OpenTerminal(repositories.ScopeAll(), id, who,
-		c.Query("term"), queryInt(c, "cols"), queryInt(c, "rows"))
+	term, err := ctrl.open(c, login, id)
+	if errors.Is(err, errConsoleRevoked) || errors.Is(err, repositories.ErrNotFound) {
+		return rejectTicket(c)
+	}
 	if err != nil {
 		return mapTerminalError(err)
 	}
@@ -117,7 +130,8 @@ func (ctrl *TerminalController) Connect(c fiber.Ctx) error {
 		defer safego.Recover("terminal-ws", nil)
 		defer ws.Close()
 		defer term.Close()
-		pump(ws, term)
+		ws.SetReadLimit(terminalMaxMessage)
+		guardedPump(ws, term, func() (*apierr.Error, error) { return ctrl.check(login, id) })
 	})
 	if upErr != nil {
 		term.Close()
@@ -126,12 +140,33 @@ func (ctrl *TerminalController) Connect(c fiber.Ctx) error {
 	return nil
 }
 
+// open öffnet die Sitzung mit dem Sichtbereich, den der Inhaber der Fahrkarte
+// jetzt hat.
+func (ctrl *TerminalController) open(c fiber.Ctx, login services.ConsoleLogin, id uint) (services.ConsoleTerminal, error) {
+	user, err := ctrl.holder(login)
+	if err != nil {
+		return nil, err
+	}
+	return ctrl.servers.OpenTerminal(scopeOfUser(user), id, user.Username,
+		c.Query("term"), queryInt(c, "cols"), queryInt(c, "rows"))
+}
+
+// rejectTicket weist jede unbrauchbare Fahrkarte gleich ab, ohne zu verraten,
+// woran es liegt.
+func rejectTicket(c fiber.Ctx) error {
+	middlewares.SecurityEvent(c, "terminal.ticket.rejected")
+	return errTerminalTicketInvalid
+}
+
 // wsConn ist der Teil des WebSockets, den pump braucht - eigene
 // Schnittstelle, damit sich das Schließverhalten ohne Netz testen lässt.
 type wsConn interface {
 	ReadMessage() (int, []byte, error)
 	WriteMessage(messageType int, data []byte) error
+	// WriteControl darf neben einem laufenden WriteMessage aufgerufen werden.
+	WriteControl(messageType int, data []byte, deadline time.Time) error
 	SetReadDeadline(t time.Time) error
+	NetConn() net.Conn
 	Close() error
 }
 

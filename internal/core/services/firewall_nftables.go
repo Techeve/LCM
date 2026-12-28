@@ -146,8 +146,9 @@ func nftablesDisableScript() string {
 	}, "\n")
 }
 
-// nftablesStatusCmd liest den Ist-Zustand der LCM-Tabelle.
-const nftablesStatusCmd = "nft list table inet lcm 2>/dev/null || echo 'LCM: keine lcm-tabelle'"
+// nftablesStatusCmd liest das ganze Regelwerk: LCMs Tabelle belegt den Zustand,
+// die übrigen zeigen, was der Betreiber außerdem freigegeben hat.
+const nftablesStatusCmd = "nft list ruleset 2>/dev/null || true"
 
 // nftablesActiveFromOutput: die Firewall gilt als aktiv, wenn die LCM-Tabelle
 // existiert (sie enthält immer den drop-Policy-Input-Hook).

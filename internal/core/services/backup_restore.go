@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"LCM/internal/config"
 	"LCM/internal/infrastructure/acmex"
@@ -25,8 +26,13 @@ const restoreStagingName = "restore-staging"
 
 // restoreMarker wird als LETZTES geschrieben; nur wenn er existiert, gilt das
 // Staging als vollständig und wird beim Start angewendet (schützt vor
-// halb-entpackten Ständen nach einem Abbruch).
+// halb-entpackten Ständen nach einem Abbruch). Er nennt den Zeitpunkt der
+// Vormerkung.
 const restoreMarker = ".ready"
+
+// restoreMaxAge: So lange gilt eine Vormerkung. Danach soll ein beliebiger
+// Neustart nicht mehr den damals gewählten Stand einspielen.
+const restoreMaxAge = 24 * time.Hour
 
 // erlaubte Dateien im Archiv → ihr Zielname im Datenverzeichnis. app.db wird
 // gesondert behandelt (Ziel ist der konfigurierte DatabasePath).
@@ -63,21 +69,27 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 	if strings.TrimSpace(secret) == "" {
 		return ErrBackupNoPassphrase
 	}
-	staging := filepath.Join(s.dataDir, restoreStagingName)
-	_ = os.RemoveAll(staging) // etwaigen Rest eines früheren Versuchs verwerfen
-	if err := os.MkdirAll(staging, 0o700); err != nil {
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
+	// Entpackt wird in ein eigenes Verzeichnis, das erst fertig an die Stelle
+	// des Stagings tritt: Ein gescheiterter Versuch lässt eine frühere
+	// Vormerkung stehen.
+	removeRestoreLeftovers(s.dataDir)
+	work, err := os.MkdirTemp(s.dataDir, restoreStagingName+"-*")
+	if err != nil {
 		return fmt.Errorf("staging anlegen: %w", err)
 	}
+	defer func() { _ = os.RemoveAll(work) }() // nach dem Umbenennen ohne Wirkung
 
 	hasDB := false
 	count := 0
 	var extracted int64
-	err := extractEncryptedArchive(archive, keyFromSecret(secret), s.dataDir, func(name string, r io.Reader) error {
+	err = extractEncryptedArchive(archive, keyFromSecret(secret), s.dataDir, func(name string, r io.Reader) error {
 		// Pfad-Traversal ausschließen: nur einfache Dateinamen zulassen.
 		if filepath.Base(name) != name {
 			return fmt.Errorf("ungültiger dateiname im archiv: %q", name)
 		}
-		f, err := os.OpenFile(filepath.Join(staging, name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(filepath.Join(work, name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("staging schreiben (%s): %w", name, err)
 		}
@@ -105,11 +117,9 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 		return nil
 	})
 	if err != nil {
-		_ = os.RemoveAll(staging)
 		return err
 	}
 	if !hasDB {
-		_ = os.RemoveAll(staging)
 		return ErrBackupIncomplete
 	}
 	// Dieselbe Prüfung wie beim Anwenden, aber schon hier: So sieht der
@@ -118,17 +128,88 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 	if currentConfig == "" {
 		currentConfig = filepath.Join(s.dataDir, config.DefaultFileName) // wie ApplyStagedRestore
 	}
-	if !restoredDatabasePathAllowed(s.dataDir, currentConfig, filepath.Join(staging, "config.json")) {
-		_ = os.RemoveAll(staging)
+	if !restoredDatabasePathAllowed(s.dataDir, currentConfig, filepath.Join(work, "config.json")) {
 		return ErrBackupDatabasePath
 	}
 
-	// Marker zuletzt - signalisiert Vollständigkeit.
-	if err := os.WriteFile(filepath.Join(staging, restoreMarker), []byte("ready\n"), 0o600); err != nil {
-		return fmt.Errorf("staging-marker: %w", err)
+	staging, err := publishStaging(s.dataDir, work)
+	if err != nil {
+		return err
 	}
 	slog.Info("restore prepared (staging) - will be applied on next start",
 		"staging", staging, "files", count)
+	return nil
+}
+
+// publishStaging setzt den Marker und stellt das fertig entpackte Verzeichnis
+// an die Stelle des Stagings.
+func publishStaging(dataDir, work string) (string, error) {
+	// Marker zuletzt - signalisiert Vollständigkeit.
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(work, restoreMarker), []byte(now+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("staging-marker: %w", err)
+	}
+	staging := filepath.Join(dataDir, restoreStagingName)
+	if err := os.RemoveAll(staging); err != nil {
+		return "", fmt.Errorf("altes staging verwerfen: %w", err)
+	}
+	if err := os.Rename(work, staging); err != nil {
+		return "", fmt.Errorf("staging übernehmen: %w", err)
+	}
+	return staging, nil
+}
+
+// removeRestoreLeftovers räumt Arbeitsverzeichnisse ab, die ein abgebrochener
+// Versuch hinterlassen hat - sie enthalten Schlüsselmaterial.
+func removeRestoreLeftovers(dataDir string) {
+	leftovers, _ := filepath.Glob(filepath.Join(dataDir, restoreStagingName+"-*"))
+	for _, dir := range leftovers {
+		if err := os.RemoveAll(dir); err != nil {
+			slog.Warn("restore: leftover directory could not be removed", "dir", dir, "error", err)
+		}
+	}
+}
+
+// stagedAt liefert den Zeitpunkt der Vormerkung; false ohne vollständiges
+// Staging. Marker früherer Versionen nennen keine Zeit, dann gilt die der Datei.
+func stagedAt(dataDir string) (time.Time, bool) {
+	marker := filepath.Join(dataDir, restoreStagingName, restoreMarker)
+	info, err := os.Stat(marker)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if data, err := os.ReadFile(marker); err == nil {
+		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err == nil {
+			return at, true
+		}
+	}
+	return info.ModTime(), true
+}
+
+// StagedRestore beschreibt die vorgemerkte Wiederherstellung.
+type StagedRestore struct {
+	Staged    bool       `json:"staged"`
+	StagedAt  *time.Time `json:"staged_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// StagedRestore meldet, ob beim nächsten Start etwas eingespielt wird.
+func (s *BackupService) StagedRestore() StagedRestore {
+	at, ok := stagedAt(s.dataDir)
+	if !ok || time.Since(at) > restoreMaxAge {
+		return StagedRestore{}
+	}
+	expires := at.Add(restoreMaxAge)
+	return StagedRestore{Staged: true, StagedAt: &at, ExpiresAt: &expires}
+}
+
+// DiscardStagedRestore verwirft die vorgemerkte Wiederherstellung.
+func (s *BackupService) DiscardStagedRestore() error {
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
+	if err := os.RemoveAll(filepath.Join(s.dataDir, restoreStagingName)); err != nil {
+		return fmt.Errorf("vorgemerktes restore verwerfen: %w", err)
+	}
 	return nil
 }
 
@@ -138,8 +219,18 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 // Liefert (true, nil), wenn ein Restore angewendet wurde.
 func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 	staging := filepath.Join(dataDir, restoreStagingName)
-	if _, err := os.Stat(filepath.Join(staging, restoreMarker)); err != nil {
+	removeRestoreLeftovers(dataDir)
+	at, ok := stagedAt(dataDir)
+	if !ok {
 		return false, nil // nichts vorbereitet
+	}
+	if time.Since(at) > restoreMaxAge {
+		slog.Warn("restore: prepared restore has expired and was discarded - LCM starts with the current data",
+			"staged_at", at, "max_age", restoreMaxAge)
+		if err := os.RemoveAll(staging); err != nil {
+			return false, fmt.Errorf("abgelaufenes restore verwerfen: %w", err)
+		}
+		return false, nil
 	}
 	if configPath == "" {
 		configPath = filepath.Join(dataDir, config.DefaultFileName)
@@ -159,6 +250,15 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 		return false, nil
 	}
 
+	// Programme und Pfade dieses Hosts bleiben, wie sie sind. Lässt sich die
+	// Konfiguration des Backups dafür nicht lesen, wird sie nicht angewendet.
+	if err := config.KeepHostValues(filepath.Join(staging, "config.json"), configPath); err != nil {
+		slog.Warn("restore: configuration of the backup is not readable and was skipped", "error", err)
+		if err := os.Remove(filepath.Join(staging, "config.json")); err != nil {
+			return false, fmt.Errorf("restore config.json verwerfen: %w", err)
+		}
+	}
+
 	// 1. Konfig-/Key-/TLS-Dateien ersetzen.
 	for _, name := range restoreConfigFiles {
 		src := filepath.Join(staging, name)
@@ -170,14 +270,15 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 			dst = configPath
 		}
 		if err := moveFile(src, dst, 0o600); err != nil {
-			// config.json gehört im Paket bewusst root, der Dienst darf sie nur
-			// lesen (/etc/lcm ist root:lcm 0750). Daran den ganzen Restore
-			// scheitern zu lassen wäre das schlechteste Ergebnis: Der Start
-			// bricht ab, das Staging bleibt liegen - und weil es beim nächsten
-			// Start erneut gezogen wird, käme LCM überhaupt nicht mehr hoch.
-			// Die Konfiguration ist der einzige Teil, ohne den ein Restore
-			// trotzdem sinnvoll ist; sie wird daneben abgelegt, und der
-			// Betreiber wird deutlich darauf hingewiesen.
+			// config.json gehört im Paket root; ist sie für den Dienst nicht
+			// beschreibbar (ältere Installationen, Handänderung), darf daran
+			// nicht der ganze Restore scheitern. Das wäre das schlechteste
+			// Ergebnis: Der Start bricht ab, das Staging bleibt liegen - und
+			// weil es beim nächsten Start erneut gezogen wird, käme LCM
+			// überhaupt nicht mehr hoch. Die Konfiguration ist der einzige
+			// Teil, ohne den ein Restore trotzdem sinnvoll ist; sie wird
+			// daneben abgelegt, und der Betreiber wird deutlich darauf
+			// hingewiesen.
 			if name != "config.json" {
 				return false, fmt.Errorf("restore %s: %w", name, err)
 			}

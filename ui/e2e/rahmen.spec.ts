@@ -1,5 +1,5 @@
 // Rahmen der Anwendung: Konto, Darstellung, Sprache, Info-Fenster, Update-Hinweise, Weiterleitungen.
-import { test, expect } from './fixtures';
+import { test, expect, ADMIN_PASSWORD } from './fixtures';
 import { bestaetige, fenster } from './helpers';
 
 // Name des Kanals, über den der Service Worker alle Tabs benachrichtigt (siehe src/lib/broadcast.ts).
@@ -17,6 +17,8 @@ test.describe('Konto', () => {
     await page.getByRole('navigation', { name: 'Mein Konto' }).getByRole('link', { name: 'Sicherheit' }).click();
     await expect(page.getByRole('heading', { level: 2, name: 'Passwort ändern' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'Zwei-Faktor-Anmeldung' })).toBeVisible();
+    // Einrichten verlangt das aktuelle Passwort.
+    await page.getByLabel('Dein aktuelles Passwort').fill(ADMIN_PASSWORD);
     await page.getByRole('button', { name: 'Einrichten' }).click();
     // Das QR-Bild erscheint (als Daten-Adresse, ohne dass ein fremder Server es liefert).
     await expect(page.getByRole('img', { name: /QR/i })).toBeVisible();

@@ -298,7 +298,9 @@ RFC2136, wait times and nameservers sit under *More settings*.
 The same works through the API: `PUT /api/v1/system/acme` with
 `"challenge": "dns-01"`, `dns_provider` and the provider's values in
 `dns_values`. The names come from the addresses, the request does not name them.
-If a secret field is missing, it is kept, an empty value deletes it.
+If a secret field is missing, it is kept, an empty value deletes it. If you
+change the provider's address (`api_url` or `endpoint`), enter the secrets
+again: LCM does not send stored ones to another address.
 
 ```sh
 curl -s -X PUT https://lcm.example.com/api/v1/system/acme \
@@ -522,7 +524,7 @@ on where the certificate comes from.
   with the name the certificate carries:
 
   ```sh
-  sudo lcm-agent enroll https://agent.example.com <token>
+  sudo lcm-agent enroll https://agent.example.com -
   ```
 
 - **Your own (private) certificate authority.** The server's token carries,

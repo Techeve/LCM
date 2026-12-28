@@ -34,6 +34,15 @@ func TestBwrapTrenntNetzNurWennErlaubt(t *testing.T) {
 	}
 }
 
+// TestBwrapHaengtKeinProcEin: Unter lcm.service (ProtectKernelTunables) lehnt
+// der Kernel ein neues /proc ab, die ganze Sandbox startete dann nicht und LCM
+// fiel still auf Landlock zurück.
+func TestBwrapHaengtKeinProcEin(t *testing.T) {
+	if line := argsAsString(BaseSystemSpec(), "/usr/bin/trivy", nil); strings.Contains(line, "/proc") {
+		t.Errorf("die Aufrufzeile hängt /proc ein: %s", line)
+	}
+}
+
 // TestBwrapBindetNurDasErlaubte: das LCM-Datenverzeichnis darf in der
 // Aufrufzeile nicht auftauchen - weder lesend noch schreibend.
 func TestBwrapBindetNurDasErlaubte(t *testing.T) {
@@ -114,30 +123,24 @@ func TestBwrapProgrammStehtAmEnde(t *testing.T) {
 	}
 }
 
-// TestBwrapLeertDieUmgebung: Bubblewrap reicht ohne --clearenv die eigene
-// Umgebung durch - die von LCM, samt LCM_ENCRYPTION_KEY, falls er dort
-// steht. Der Kindprozess bekommt nur PATH und HOME, und schon Bubblewrap
-// selbst erbt nichts.
-func TestBwrapLeertDieUmgebung(t *testing.T) {
+// TestBwrapUmgebungNurUeberEnv: Der Kindprozess bekommt die knappe Umgebung
+// aus childEnv, nie die von LCM (dort kann LCM_ENCRYPTION_KEY stehen). Und
+// nichts davon steht in der Aufrufzeile: Die liest jedes Konto des Hosts, die
+// Proxy-Angabe kann Zugangsdaten tragen.
+func TestBwrapUmgebungNurUeberEnv(t *testing.T) {
 	t.Setenv("LCM_ENCRYPTION_KEY", "master-key-geheim")
+	t.Setenv("HTTPS_PROXY", "http://dienst:proxy-geheim@proxy.example:3128")
 	cmd := bwrapCommand(context.Background(), BaseSystemSpec(), "/usr/bin/trivy", "--version")
 
-	line := strings.Join(cmd.Args, " ")
-	clearEnv := strings.Index(line, "--clearenv")
-	sep := strings.Index(line, " -- ")
-	if clearEnv < 0 || sep < 0 || clearEnv > sep {
-		t.Fatalf("--clearenv fehlt vor dem Programm: %s", line)
+	if args := strings.Join(cmd.Args, " "); strings.Contains(args, "geheim") {
+		t.Errorf("ein Geheimnis steht in der Aufrufzeile: %s", args)
 	}
-	if !strings.Contains(line, "--setenv PATH /usr/local/sbin:") || !strings.Contains(line, "--setenv HOME /nonexistent") {
-		t.Errorf("PATH bzw. HOME fehlen in der Umgebung des Kindprozesses: %s", line)
+	env := strings.Join(cmd.Env, "\n")
+	if !strings.Contains(env, "HTTPS_PROXY=http://dienst:proxy-geheim@") || !strings.Contains(env, "PATH=") {
+		t.Errorf("Umgebung des Kindprozesses unvollständig: %q", env)
 	}
-	if cmd.Env == nil {
-		t.Fatal("cmd.Env ist nil - Bubblewrap erbte damit die ganze Umgebung von LCM")
-	}
-	for _, kv := range append(cmd.Env, cmd.Args...) {
-		if strings.Contains(kv, "master-key-geheim") {
-			t.Errorf("der Master-Key steht im Aufruf: %q", kv)
-		}
+	if strings.Contains(env, "master-key-geheim") {
+		t.Errorf("der Master-Key steht in der Umgebung: %q", env)
 	}
 }
 

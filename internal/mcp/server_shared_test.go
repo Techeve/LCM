@@ -29,7 +29,7 @@ func newPool(t *testing.T) *tlsx.Pool {
 }
 
 func newServer() *mcp.Server {
-	handler := mcp.NewHandler(noServers{}, func(string) bool { return true }, "LCM", "test")
+	handler := mcp.NewHandler(func(string) (mcp.Provider, error) { return noServers{}, nil }, "LCM", "test")
 	return mcp.NewServer(handler, slog.New(slog.DiscardHandler))
 }
 

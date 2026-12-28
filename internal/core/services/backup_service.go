@@ -78,6 +78,9 @@ type BackupService struct {
 	// Datei nicht, und der Schlüssel muss aus dem Speicher ins Archiv.
 	masterKey []byte
 
+	// restoreMu reiht Wiederherstellungen auf: Sie teilen sich das Staging.
+	restoreMu sync.Mutex
+
 	// mu reiht die Sicherungsläufe hintereinander. Ein geplanter Lauf und ein
 	// Klick auf „Jetzt sichern" dürfen sich nicht überholen: Beide griffen
 	// sonst nach demselben Archivnamen, und der spätere überschriebe den
@@ -128,6 +131,26 @@ func BackupPassphraseSet() bool {
 	return ok
 }
 
+// DisableKeylessSchedule schaltet beim Start einen Zeitplan ab, der nie laufen
+// konnte: aktiv, ohne Schlüssel und ohne je eine Sicherung (R2-027). Wer schon
+// gesichert hat, etwa vor einer Wiederherstellung ohne die Passphrase, behält
+// ihn - dann melden Backups-Seite, Job-Verlauf und Alarm den fehlenden
+// Schlüssel.
+func (s *BackupService) DisableKeylessSchedule() (bool, error) {
+	cfg, err := s.settings.Get()
+	if err != nil {
+		return false, err
+	}
+	if !cfg.BackupEnabled || cfg.BackupPassphraseEnc != "" || cfg.BackupRecipients != "" || BackupPassphraseSet() {
+		return false, nil
+	}
+	backups, err := s.settings.FindBackups()
+	if err != nil || len(backups) > 0 {
+		return false, err
+	}
+	return true, s.settings.UpdateFields(map[string]any{"backup_enabled": false})
+}
+
 // resolvePassphrase nimmt die übergebene Passphrase, sonst
 // LCM_BACKUP_PASSPHRASE, sonst die in den Einstellungen hinterlegte
 // (AES-GCM; R2-027 - vorher gab es für geplante Backups keinen Weg ohne
@@ -150,6 +173,20 @@ func (s *BackupService) resolvePassphrase(provided string) (string, error) {
 		}
 	}
 	return "", ErrBackupNoPassphrase
+}
+
+// opensArchive meldet für die hinterlegte Passphrase, ob sie genau die ist,
+// mit der das Archiv verschlüsselt wird (pass, leer bei Empfänger-Schlüsseln).
+// Nur dann darf sie mit ins Archiv: Das Archiv enthält auch den Master-Key,
+// wer es anders öffnet, läse sie sonst mit.
+func (s *BackupService) opensArchive(pass string) func(enc string) bool {
+	return func(enc string) bool {
+		if s.cipher == nil || pass == "" {
+			return false
+		}
+		stored, err := s.cipher.DecryptString(enc)
+		return err == nil && stored == pass
+	}
 }
 
 // backupDir liefert das Backup-Verzeichnis. Rangfolge: UI-Einstellung
@@ -212,6 +249,9 @@ func (s *BackupService) Create(trigger, passphrase string) (*domain.Backup, erro
 		defer os.Remove(tmpDB)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := s.database.ClearSnapshotPassphrase(tmpDB, s.opensArchive(pass)); err != nil {
 		return nil, err
 	}
 

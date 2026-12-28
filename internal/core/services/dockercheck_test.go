@@ -290,9 +290,19 @@ func TestTrafficLightOutdatedContainerImage(t *testing.T) {
 // TestDockerCheckSkipsDemoServers: Demo-Inventar wird nie gegen echte
 // Registries geprüft.
 func TestDockerCheckSkipsDemoServers(t *testing.T) {
+	assertDockerCheckSkips(t, "is_demo")
+}
+
+// Ein Server in Wartung wird nicht geprüft, sein Stand bleibt eingefroren.
+func TestDockerCheckSkipsMaintenanceServers(t *testing.T) {
+	assertDockerCheckSkips(t, "maintenance")
+}
+
+func assertDockerCheckSkips(t *testing.T, column string) {
+	t.Helper()
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
-	env.DB().Model(&domain.Server{}).Where("id = ?", id).Update("is_demo", true)
+	env.DB().Model(&domain.Server{}).Where("id = ?", id).Update(column, true)
 	repo := repositories.NewServerRepository(env.DB())
 	if err := repo.ReplaceDockerImages(id, []domain.DockerImage{
 		{Repository: "nginx", Tag: "1.25", RepoDigest: "sha256:alt", InUse: true},
@@ -303,6 +313,6 @@ func TestDockerCheckSkipsDemoServers(t *testing.T) {
 	env.Executor.RunDockerCheck("test")
 
 	if n := env.Registry.Calls("nginx:1.25"); n != 0 {
-		t.Errorf("demo-server dürfen nicht geprüft werden, %d calls", n)
+		t.Errorf("server mit %s darf nicht geprüft werden, %d calls", column, n)
 	}
 }

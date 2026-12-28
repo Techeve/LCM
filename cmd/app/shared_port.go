@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,8 @@ type sharedPort struct {
 	pool      *tlsx.Pool
 	addresses func() publicAddresses
 	mcp       *mcp.Server // optional: wird mit dem Port angeschlossen
+	// trust nennt die Reverse-Proxys, für die keine Grenze je Quelle gilt.
+	trust *netfilter.ProxyTrustHolder
 
 	mu        sync.Mutex
 	ui, agent *fiber.App
@@ -73,8 +76,14 @@ type sharedPort struct {
 
 // newSharedPort legt den gemeinsamen Port an, geschlossen. Geöffnet wird er mit
 // Open oder Prepare, wenn die Dienste bereitstehen (SetApps).
-func newSharedPort(pool *tlsx.Pool, addresses func() publicAddresses) *sharedPort {
-	return &sharedPort{pool: pool, addresses: addresses}
+func newSharedPort(pool *tlsx.Pool, addresses func() publicAddresses, trust *netfilter.ProxyTrustHolder) *sharedPort {
+	return &sharedPort{pool: pool, addresses: addresses, trust: trust}
+}
+
+// fromProxy: Über den Rechner selbst und über vertraute Proxys kommen alle
+// Besucher mit derselben Adresse.
+func (p *sharedPort) fromProxy(addr netip.Addr) bool {
+	return addr.IsLoopback() || p.trust.Load().Trusts(addr)
 }
 
 // SetApps nennt die Apps, die der Port bedient: die Weboberfläche und, wenn es
@@ -153,9 +162,10 @@ func (p *sharedPort) Prepare(addr string) (commit, abort func(), err error) {
 // dann MCP.
 func (p *sharedPort) open(ln net.Listener, addr string) {
 	router := sniroute.New(sniroute.Config{
-		TLS:      p.pool.TLSConfig(),
-		Resolve:  func(serverName string) string { return routeTarget(p.addresses(), serverName) },
-		Fallback: targetUI,
+		TLS:       p.pool.TLSConfig(),
+		Resolve:   func(serverName string) string { return routeTarget(p.addresses(), serverName) },
+		Fallback:  targetUI,
+		Unlimited: p.fromProxy,
 	})
 	p.mu.Lock()
 	p.addr, p.router = addr, router

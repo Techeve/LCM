@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -31,7 +32,8 @@ func DefaultLookup(ctx context.Context, network, host string) ([]netip.Addr, err
 // kommt die erste geeignete IPv6-Adresse aus den vom Server gemeldeten
 // Adressen dazu (known) - so wird ein Server, der per IPv4 eingetragen ist,
 // auch über IPv6 geprüft. Loopback, link-lokale, Multicast- und
-// unspezifizierte Adressen fallen heraus.
+// unspezifizierte Adressen fallen heraus. Eine gemeldete private Adresse zählt
+// nur, wenn auch der Host in einem privaten Netz liegt.
 func Targets(ctx context.Context, host string, known []string, lookup LookupFunc) ([]netip.Addr, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -43,7 +45,7 @@ func Targets(ctx context.Context, host string, known []string, lookup LookupFunc
 	}
 	targets := limitFamilies(scannable(addrs))
 	if !hasV6(targets) {
-		if v6, ok := firstV6(known); ok {
+		if v6, ok := firstV6(known, allInternal(targets)); ok {
 			targets = append(targets, v6)
 		}
 	}
@@ -114,20 +116,33 @@ func hasV6(addrs []netip.Addr) bool {
 	return false
 }
 
-// firstV6 sucht in den gemeldeten Adressen (auch in CIDR-Form) die erste
-// geeignete IPv6-Adresse.
-func firstV6(known []string) (netip.Addr, bool) {
+// sharedNetwork ist der Bereich für Netze hinter einem Anbieter-NAT, den auch
+// Overlay-Netze nutzen.
+var sharedNetwork = netip.MustParsePrefix("100.64.0.0/10")
+
+func internal(addr netip.Addr) bool { return addr.IsPrivate() || sharedNetwork.Contains(addr) }
+
+// allInternal: Es gibt Ziele, und alle liegen in privaten Netzen.
+func allInternal(addrs []netip.Addr) bool {
+	return len(addrs) > 0 && !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !internal(a) })
+}
+
+// ParseReported liest eine vom Server gemeldete Adresse, auch in CIDR-Form.
+func ParseReported(raw string) (netip.Addr, bool) {
+	raw = strings.TrimSpace(raw)
+	if prefix, err := netip.ParsePrefix(raw); err == nil {
+		return prefix.Addr(), true
+	}
+	addr, err := netip.ParseAddr(raw)
+	return addr.WithZone(""), err == nil
+}
+
+// firstV6 sucht in den gemeldeten Adressen die erste geeignete IPv6-Adresse;
+// private nur mit internalOK.
+func firstV6(known []string, internalOK bool) (netip.Addr, bool) {
 	for _, raw := range known {
-		raw = strings.TrimSpace(raw)
-		if prefix, err := netip.ParsePrefix(raw); err == nil {
-			raw = prefix.Addr().String()
-		}
-		addr, err := netip.ParseAddr(raw)
-		if err != nil {
-			continue
-		}
-		addr = addr.WithZone("")
-		if addr.Is6() && !addr.Is4In6() && Scannable(addr) {
+		addr, ok := ParseReported(raw)
+		if ok && addr.Is6() && !addr.Is4In6() && Scannable(addr) && (internalOK || !internal(addr)) {
 			return addr, true
 		}
 	}

@@ -22,11 +22,11 @@ import type { FirewallRow } from '../groups/rule-model';
 import {
   hasEditorErrors,
   initialRows,
-  acmeSuggestion,
   initialSshSources,
   listeningLabel,
   listeningSuggestions,
   openPortsSummary,
+  ownPorts,
   ruleFromListening,
   rulesPayload,
   sshLocksOut,
@@ -84,9 +84,6 @@ export class SrvFirewall extends LitElement {
       .ssh-port {
         font-family: var(--font-mono);
         font-weight: var(--fw-semibold);
-      }
-      .acme-notice {
-        margin-block-start: var(--space-3);
       }
       .footer-start {
         margin-inline-end: auto;
@@ -218,7 +215,7 @@ export class SrvFirewall extends LitElement {
   #enableImpacts(security: ServerSecurity): Impact[] {
     const docker = this.#dockerPorts(security);
     return [
-      { label: t('serverSecurity.firewall.impact.open'), value: openPortsSummary(this._rows ?? [], security.sshPort) },
+      { label: t('serverSecurity.firewall.impact.open'), value: openPortsSummary([...(this._rows ?? []), ...ownPorts(this._listening ?? security.listening, this._rows ?? []).map((l) => ruleFromListening(l))], security.sshPort) },
       { label: t('serverSecurity.firewall.impact.ssh'), value: this.#sourcesValue(this.#allowlists.data ?? []) },
       ...(docker.length > 0 ? [{ label: t('serverSecurity.firewall.impact.docker'), value: t('serverSecurity.firewall.impact.dockerValue', { ports: docker.join(', ') }), tone: 'warn' as const }] : []),
       ...(sshLocksOut(this._ssh, security.lcmSourceIp) ? [{ label: t('serverSecurity.firewall.impact.lcm'), value: t('serverSecurity.firewall.impact.lcmValue', { ip: security.lcmSourceIp }), tone: 'crit' as const }] : []),
@@ -301,20 +298,21 @@ export class SrvFirewall extends LitElement {
                 </button>`,
               )}
             </div>`}
-      ${this.#renderAcmeNotice(suggestions, rows)}
     </section>`;
   }
 
-  /** Port 80 für Let's Encrypt (HTTP-01) ohne Regel: LCM öffnet ihn nur während der Prüfung, die Firewall muss ihn durchlassen. */
-  #renderAcmeNotice(suggestions: ListeningPort[], rows: FirewallRow[]): TemplateResult | typeof nothing {
-    const acme = acmeSuggestion(suggestions);
-    if (!acme) return nothing;
-    return html`<lcm-notice class="acme-notice" tone="warn" heading=${t('serverSecurity.firewall.listening.acme.title', { port: acme.port })}>
-      ${t('serverSecurity.firewall.listening.acme.hint')}
-      <div>
-        <lcm-button size="small" icon="plus" @click=${() => this.#setRows([...rows, ruleFromListening(acme)])}>${t('serverSecurity.firewall.listening.acme.add', { port: acme.port })}</lcm-button>
-      </div>
-    </lcm-notice>`;
+  /** Auf dem LCM-Host: welche Ports LCM beim Anwenden von sich aus offen hält. */
+  #renderOwnPorts(security: ServerSecurity, rows: FirewallRow[]): TemplateResult | typeof nothing {
+    const own = ownPorts(this._listening ?? security.listening, rows);
+    if (own.length === 0) return nothing;
+    return html`<section class="section">
+      <lcm-notice class="own-ports" heading=${t('serverSecurity.firewall.own.title')}>
+        <ul>
+          ${own.map((l) => html`<li><span class="mono">${l.port}/${l.proto}</span> · ${listeningLabel(l)}</li>`)}
+        </ul>
+        ${t('serverSecurity.firewall.own.hint')}
+      </lcm-notice>
+    </section>`;
   }
 
   #renderDocker(security: ServerSecurity): TemplateResult | typeof nothing {
@@ -346,7 +344,7 @@ export class SrvFirewall extends LitElement {
         ></lcm-groups-firewall-editor>
         ${this.#renderSshHints(security)}
       </section>
-      ${this.#renderListening(security, rows)} ${this.#renderDocker(security)}
+      ${this.#renderOwnPorts(security, rows)} ${this.#renderListening(security, rows)} ${this.#renderDocker(security)}
       ${this._showErrors && hasEditorErrors(rows, this._ssh) ? html`<lcm-notice slot="note" tone="crit">${t('serverSecurity.firewall.invalid')}</lcm-notice>` : nothing}
       ${this._modalError ? html`<lcm-notice slot="note" tone="crit">${this._modalError}</lcm-notice>` : nothing} ${this.#renderConfirm(security)}`;
   }

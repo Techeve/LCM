@@ -15,6 +15,7 @@ import { auth } from '../../lib/auth';
 import { I18nController, SubscribeController } from '../../lib/controllers';
 import { errorText, t } from '../../lib/i18n';
 import { router } from '../../lib/router';
+import { LIMITS } from '../../lib/validate';
 import { safeQrSource } from './account-model';
 import { formStyles } from './form-styles';
 
@@ -28,6 +29,7 @@ export class LcmAccountTwoFactor extends LitElement {
     required: { type: Boolean },
     returnTo: { type: String, attribute: 'return-to' },
     _setup: { state: true },
+    _password: { state: true },
     _code: { state: true },
     _disabling: { state: true },
     _disableCode: { state: true },
@@ -92,6 +94,7 @@ export class LcmAccountTwoFactor extends LitElement {
   declare required: boolean;
   declare returnTo: string;
   declare _setup: TotpSetup | null;
+  declare _password: string;
   declare _code: string;
   declare _disabling: boolean;
   declare _disableCode: string;
@@ -103,6 +106,7 @@ export class LcmAccountTwoFactor extends LitElement {
     this.required = false;
     this.returnTo = '/';
     this._setup = null;
+    this._password = '';
     this._code = '';
     this._disabling = false;
     this._disableCode = '';
@@ -115,6 +119,7 @@ export class LcmAccountTwoFactor extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this._setup = null; // das Geheimnis bleibt nicht im Speicher liegen
+    this._password = '';
     this._code = '';
   }
 
@@ -132,8 +137,13 @@ export class LcmAccountTwoFactor extends LitElement {
   }
 
   #start(): Promise<void> {
+    if (!this._password) {
+      this._error = t('account.twoFactor.passwordMissing');
+      return Promise.resolve();
+    }
     return this.#run(async () => {
-      this._setup = await startTotpSetup();
+      this._setup = await startTotpSetup(this._password);
+      this._password = '';
       this._code = '';
       await this.updateComplete;
       this.renderRoot.querySelector<LcmInput>('lcm-input.code')?.focus();
@@ -179,6 +189,12 @@ export class LcmAccountTwoFactor extends LitElement {
     if (event.key !== 'Enter' || this._code.length !== 6) return;
     event.preventDefault();
     void this.#enable();
+  }
+
+  #onPasswordKey(event: KeyboardEvent): void {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void this.#start();
   }
 
   #disableImpacts(): Impact[] {
@@ -231,6 +247,17 @@ export class LcmAccountTwoFactor extends LitElement {
   #inactive() {
     return html`<div class="stack">
       <p class="lead">${t('account.twoFactor.intro')}</p>
+      <lcm-input
+        class="password"
+        label=${t('account.twoFactor.password')}
+        type="password"
+        width="m"
+        autocomplete="current-password"
+        maxlength=${LIMITS.password}
+        .value=${live(this._password)}
+        @lcm-input=${(event: CustomEvent<{ value: string }>) => (this._password = event.detail.value)}
+        @keydown=${this.#onPasswordKey}
+      ></lcm-input>
       <div class="actions">
         <lcm-button variant="primary" icon="shield" ?busy=${this._busy} @click=${() => void this.#start()}>${t('account.twoFactor.setup')}</lcm-button>
       </div>

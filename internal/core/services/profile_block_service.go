@@ -3,6 +3,8 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -22,8 +24,36 @@ var (
 
 // ProfileBlockService verwaltet die Regelbausteine.
 type ProfileBlockService struct {
-	repo  *repositories.ProfileBlockRepository
-	audit *AuditService
+	repo       *repositories.ProfileBlockRepository
+	audit      *AuditService
+	profiles   *repositories.PrivilegeProfileRepository
+	reconciler profileReconciler
+}
+
+// WithReconciler verdrahtet den Abgleich nach Baustein-Änderungen.
+func (s *ProfileBlockService) WithReconciler(profiles *repositories.PrivilegeProfileRepository, r profileReconciler) *ProfileBlockService {
+	s.profiles, s.reconciler = profiles, r
+	return s
+}
+
+// reconcileUsers gleicht die Server ab, auf denen ein Profil mit diesem
+// Baustein wirkt.
+func (s *ProfileBlockService) reconcileUsers(blockID uint, actor string) {
+	if s.reconciler == nil {
+		return
+	}
+	profiles, err := s.profiles.FindAll()
+	if err != nil {
+		slog.Error("user sync: block change not applied, profiles not readable", "error", err)
+		return
+	}
+	var ids []uint
+	for i := range profiles {
+		if slices.ContainsFunc(profiles[i].BlockUses, func(use domain.ProfileBlockUse) bool { return use.BlockID == blockID }) {
+			ids = append(ids, profiles[i].ID)
+		}
+	}
+	s.reconciler.ReconcileProfiles(ids, actor)
 }
 
 func NewProfileBlockService(repo *repositories.ProfileBlockRepository, audit *AuditService) *ProfileBlockService {
@@ -91,6 +121,7 @@ func (s *ProfileBlockService) Update(id uint, in BlockInput, actor string) (*dom
 	used, _ := s.repo.ProfileNamesUsing(id)
 	s.audit.Log(actor, "profile-block.update", "profile-block", id,
 		fmt.Sprintf("%s - verwendet von %d Profil(en): %s", block.Name, len(used), strings.Join(used, ", ")))
+	s.reconcileUsers(id, actor)
 	return s.repo.FindByID(id)
 }
 

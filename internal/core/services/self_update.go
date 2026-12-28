@@ -32,19 +32,15 @@ var selfUpdateJobTypes = map[string]bool{
 }
 
 // LcmHostServer liefert den selbst-registrierten LCM-Host aus der Verwaltung
-// (nil = nicht vorhanden). Das ist der Server, auf dem LCM selbst läuft.
+// (nil = nicht vorhanden oder nicht eindeutig, siehe domain.FindLcmHost). Das
+// ist der Server, auf dem LCM selbst läuft.
 func LcmHostServer(servers *repositories.ServerRepository) *domain.Server {
 	all, err := servers.FindAll(repositories.ScopeAll())
 	if err != nil {
 		slog.Error("lcm host could not be determined", "error", err)
 		return nil
 	}
-	for i := range all {
-		if all[i].IsLcmHost() {
-			return &all[i]
-		}
-	}
-	return nil
+	return domain.FindLcmHost(all)
 }
 
 // SelfUpdateOnRestart baut die Sonderbehandlung für

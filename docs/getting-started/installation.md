@@ -271,6 +271,21 @@ Der Demo-Modus ist ausschließlich über dieses Flag aktivierbar (kein
 config.json-Feld) und wirkt nur beim ersten Seeding einer frischen Datenbank.
 Eine reguläre Neuinstallation startet leer.
 
+Für eine **öffentliche** Demo, an der sich jeder mit einem bekannten
+Administratorkonto anmeldet, gibt es `--demo-public` (schließt `--demo` ein).
+Besucher probieren dort die Server-Verwaltung an den Demo-Servern aus, ändern
+aber nichts an LCM selbst. Gesperrt sind:
+
+- Konten, Passwörter, zweite Faktoren und API-Schlüssel,
+- alles an der Instanz: Einstellungen, Netzbereiche, Zertifikate und Let's
+  Encrypt, Mail, Benachrichtigungskanäle, Sicherungen, Update, Lizenz,
+  Protokollstufe, CVE-Datenbank und der Host, auf dem LCM läuft,
+- Verbindungen zu Zielen, die ein Besucher angibt: Server aufnehmen oder
+  prüfen, Portscan, Anwendungen anlegen oder ändern (LCM ruft ihre
+  Versionsquelle ab).
+
+Der Server weist jeden Versuch mit `demo.disabled` ab.
+
 ## Kommandozeilen-Optionen
 
 Das Binary kennt nur wenige Flags. Start- und Betriebsparameter stehen in der

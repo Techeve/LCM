@@ -63,16 +63,16 @@ Here LCM itself only runs in the Docker container.
 | Distribution | Host | SSH | SSHE | Agent | CVE |
 |---|---|---|---|---|---|
 | Red Hat Enterprise Linux | ❌ | 🟡 | 🟡³ | 🟡 | not verified |
-| AlmaLinux 10 | ❌ | ✅ | ✅³ | ✅ | not verified |
-| AlmaLinux 9 | ❌ | 🟡 | 🟡³ | ✅ | not verified |
-| Rocky Linux 10 | ❌ | ✅ | ✅³ | ✅ | none⁴ |
+| AlmaLinux 10 | ❌ | ✅ | ✅³ | ✅ | full |
+| AlmaLinux 9 | ❌ | 🟡 | 🟡³ | ✅ | full |
+| Rocky Linux 10 | ❌ | ✅ | ✅³ | ✅ | full |
 | CentOS Stream 10 | ❌ | ✅ | ✅³ | ✅ | none |
 | Fedora 44 | ❌ | ✅ | ✅³ | ✅ | none |
 | Fedora 45 | ❌ | 🟡 | 🟡³ | ✅ | none |
-| openSUSE Leap 16 | ❌ | ✅⁵ | ✅³ | ✅ | not verified |
+| openSUSE Leap 16 | ❌ | ✅⁴ | ✅³ | ✅ | not verified |
 | openSUSE Tumbleweed | ❌ | 🟡 | 🟡³ | ✅ | not verified |
-| Arch Linux | ❌ | 🟡⁶ | 🟡³⁶ | ✅ | none |
-| Alpine 3.23 | ❌ | ✅⁷ | ✅³ | ✅ | full |
+| Arch Linux | ❌ | 🟡⁵ | 🟡³⁵ | ✅ | none |
+| Alpine 3.23 | ❌ | ✅⁶ | ✅³ | ✅ | full |
 | Alpine 3.22, 3.24 | ❌ | 🟡 | 🟡³ | ✅ | full |
 
 ### Desktop distributions
@@ -111,15 +111,12 @@ a clean server. Only CentOS Stream reports an error.
 ³ Updates, firewall and package pinning also work in restricted mode. Package
 sources are only managed in restricted mode on apt systems.
 
-⁴ Trivy supports Rocky Linux, but LCM finds nothing there in this version: the
-package identifier lacks the architecture.
+⁴ With no outdated packages, the effect of the update is only half checked.
 
-⁵ With no outdated packages, the effect of the update is only half checked.
-
-⁶ In a container without Landlock, onboarding and package jobs fail, see
+⁵ In a container without Landlock, onboarding and package jobs fail, see
 [Notes per system](#notes-per-system).
 
-⁷ Package pinning has no effect on Alpine, see [Notes per system](#notes-per-system).
+⁶ Package pinning has no effect on Alpine, see [Notes per system](#notes-per-system).
 
 We are testing the 🟡 systems and will update this table.
 
@@ -226,10 +223,11 @@ versions per distribution:
   there.
 - **No findings:** Fedora, Arch, Kali, Linux Mint, Zorin OS, UCS and Raspberry Pi OS
   (32-bit). Trivy does not know these distributions.
-- **No findings for Rocky Linux**, although Trivy knows it: with the architecture in
-  the package identifier, over 900 findings turned up. LCM does not send it in this
-  version.
-- **No findings, not verified:** AlmaLinux, Red Hat and openSUSE.
+- **No findings, not verified:** Red Hat and openSUSE.
+
+Rocky Linux and AlmaLinux (9 and 10 each) were measured again on 28.12.2026 with Trivy 0.72: on the
+packages of the official images LCM finds the same vulnerabilities as Trivy itself. Packages from
+dnf modules are rated imprecisely, because LCM does not record the module name.
 
 Proxmox VE, Proxmox Backup Server, TurnKey Linux and Raspberry Pi OS (64-bit)
 identify as Debian. The Debian packages are thus covered, the systems' own packages

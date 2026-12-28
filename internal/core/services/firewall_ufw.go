@@ -157,11 +157,18 @@ func ufwDisableScript() string {
 }
 
 // ufwStatusCmd liest den Ist-Zustand (Aktiv-Status + Regeln inkl. Kommentare).
-const ufwStatusCmd = "ufw status verbose 2>/dev/null || true"
+const ufwStatusCmd = "LC_ALL=C LANGUAGE=C ufw status verbose 2>/dev/null || true"
 
-// ufwActiveFromOutput erkennt am ufw-Output, ob die Firewall aktiv ist.
+// ufwActiveFromOutput erkennt am Ergebnis von ufwStatusCmd, ob die Firewall aktiv
+// ist. ufw übersetzt „Status: active“ und hört dabei auf LANGUAGE. Diese Variable
+// setzt sudo auf Ubuntu selbst neu, im eingeschränkten Modus bleibt die Ausgabe
+// also in der Sprache des Servers. Dann zählt ihre Form: Abgeschaltet meldet ufw
+// nur eine Zeile, eingeschaltet folgen Protokollierung, Vorgaben und Regeln.
 func ufwActiveFromOutput(output string) bool {
-	return strings.Contains(output, "Status: active")
+	if strings.Contains(output, "Status: active") {
+		return true
+	}
+	return !strings.Contains(output, "Status: inactive") && strings.Contains(strings.TrimSpace(output), "\n")
 }
 
 // reUfwAllow matcht freigegebene Ports in "ufw status"-Zeilen, z.B.

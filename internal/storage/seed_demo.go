@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"LCM/internal/config"
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/storage/repositories"
@@ -26,7 +27,12 @@ func seedDemo(db *gorm.DB, roleRepo *repositories.RoleRepository) error {
 	if err != nil {
 		return err
 	}
-	mgrHash, _ := services.HashPassword("demo-passwort-1234")
+	// Zufällig und nirgends ausgegeben: Die Demo braucht den Benutzer als
+	// Datensatz. Wer sich mit ihm anmelden will, setzt als Admin ein Passwort.
+	mgrHash, err := services.HashPassword(config.RandomSecret(24))
+	if err != nil {
+		return err
+	}
 	demoManager := domain.User{
 		Username: "ops.manager", Email: "ops.manager@demo.local",
 		PasswordHash: mgrHash, FirstName: "Olivia", LastName: "Ops",

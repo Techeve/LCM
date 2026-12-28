@@ -30,10 +30,10 @@ func main() {
 		os.Exit(1)
 	}
 	summary, err := sync(cfg)
+	fmt.Printf("GitHub-Issues: %d gesehen | %d angelegt | %d geschlossen | %d wieder geöffnet | %d unverändert\n",
+		summary.Seen, summary.Created, summary.Closed, summary.Reopened, summary.Unchanged)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FEHLER:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("GitHub-Issues: %d gesehen | %d angelegt | %d geschlossen | %d wieder geöffnet | %d unverändert\n",
-		summary.Seen, summary.Created, summary.Closed, summary.Reopened, summary.Unchanged)
 }

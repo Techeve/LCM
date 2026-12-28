@@ -313,7 +313,9 @@ Optionale Felder wie TSIG bei RFC2136, Wartezeiten und Nameserver stehen unter
 Dasselbe geht über die API: `PUT /api/v1/system/acme` mit
 `"challenge": "dns-01"`, `dns_provider` und den Werten des Anbieters in
 `dns_values`. Die Namen kommen aus den Adressen, die Anfrage nennt sie nicht.
-Fehlt ein Geheimfeld, bleibt es erhalten, ein leerer Wert löscht es.
+Fehlt ein Geheimfeld, bleibt es erhalten, ein leerer Wert löscht es. Änderst du
+die Adresse des Anbieters (`api_url` oder `endpoint`), gib die Geheimnisse neu
+ein: LCM schickt gespeicherte nicht an eine andere Adresse.
 
 ```sh
 curl -s -X PUT https://lcm.example.com/api/v1/system/acme \
@@ -545,7 +547,7 @@ sie gilt, hängt davon ab, woher das Zertifikat kommt.
   mit dem Namen eingerichtet ist, den das Zertifikat nennt:
 
   ```sh
-  sudo lcm-agent enroll https://agent.example.com <token>
+  sudo lcm-agent enroll https://agent.example.com -
   ```
 
 - **Eigene (private) Zertifizierungsstelle.** Das Token des Servers trägt

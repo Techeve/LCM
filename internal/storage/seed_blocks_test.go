@@ -1,6 +1,10 @@
 package storage
 
 import (
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,18 +187,220 @@ func TestContainerBausteineBleibenEng(t *testing.T) {
 	}
 }
 
-// TestAdGuardProgrammBleibtUnbeschreibbar: AdGuard Home läuft als root, und
-// sein Programm liegt im Installationsverzeichnis. Wer dort schreiben und den
-// Dienst neu starten darf, ersetzt das Programm und ist root. Schreibrecht
-// gibt es deshalb nur auf das Datenverzeichnis.
-func TestAdGuardProgrammBleibtUnbeschreibbar(t *testing.T) {
-	for _, slug := range []string{"adguard-betreiben", "adguard-verwalten"} {
-		for _, v := range findBuiltinBlock(t, slug).Variants {
-			for _, line := range domain.BlockLines(v.PathRules) {
-				mode, path, _ := strings.Cut(line, " ")
-				if mode == domain.PathModeReadWrite && !strings.HasPrefix(path, "/opt/AdGuardHome/data") {
-					t.Errorf("%s gibt Schreibrecht außerhalb des Datenverzeichnisses: %q", slug, line)
+// TestBuiltinBlocksOhneUngenanntenZugriff hält fest, was diese Bausteine
+// NICHT mehr geben: Zugangsdaten, fremde Daten und Code als anderes Konto,
+// ohne den sie ihre Aufgabe erfüllen.
+func TestBuiltinBlocksOhneUngenanntenZugriff(t *testing.T) {
+	tests := []struct {
+		slug      string
+		forbidden []string // Teilstücke, die in keiner Regel stehen dürfen
+	}{
+		{"docker-container", []string{"inspect"}},
+		{"podman-container", []string{"inspect"}},
+		{"nextcloud-betreiben", []string{"/data", "/config"}},
+		{"nextcloud-verwalten", []string{"/data", "/config"}},
+		{"mailcow-betreiben", []string{"data/conf"}},
+		{"adguard-betreiben", []string{"/opt/AdGuardHome"}},
+		{"adguard-verwalten", []string{"/opt/AdGuardHome"}},
+		{"kubernetes-knoten", []string{"/var/log/pods"}},
+		{"acl-ansehen", []string{"read "}},
+		{"postgresql-verwalten", []string{"readwrite /var/lib/pgsql"}},
+	}
+	for _, tt := range tests {
+		for _, v := range findBuiltinBlock(t, tt.slug).Variants {
+			rules := v.SudoCommands + "\n" + v.EditPaths + "\n" + v.PathRules
+			for _, part := range tt.forbidden {
+				if strings.Contains(rules, part) {
+					t.Errorf("%s/%s enthält %q:\n%s", tt.slug, v.Family, part, rules)
 				}
+			}
+		}
+	}
+}
+
+// TestAptlyLiestNurDenVeroeffentlichtenBaum: Im Aptly-Verzeichnis liegt auch
+// der Signierschlüssel; freigegeben wird nur, was ohnehin veröffentlicht ist.
+func TestAptlyLiestNurDenVeroeffentlichtenBaum(t *testing.T) {
+	for _, v := range findBuiltinBlock(t, "aptly-verwalten").Variants {
+		for _, line := range domain.BlockLines(v.PathRules) {
+			mode, dir, _ := domain.ParseBlockPathRule(line)
+			if mode != domain.PathModeRead || path.Base(dir) != "public" {
+				t.Errorf("aptly-verwalten gibt zu viel frei: %q", line)
+			}
+		}
+	}
+}
+
+// TestAptUpgradeFragtNichtNachKonfigurationen: Die Rückfrage von dpkg zu
+// einer geänderten Konfigurationsdatei bietet eine Shell an - als root.
+func TestAptUpgradeFragtNichtNachKonfigurationen(t *testing.T) {
+	for _, v := range findBuiltinBlock(t, "pakete-aktualisieren").Variants {
+		for _, cmd := range domain.BlockLines(v.SudoCommands) {
+			if v.Family != "apt" || !strings.HasSuffix(cmd, " upgrade") {
+				continue
+			}
+			for _, option := range []string{"Dpkg::Options::=--force-confdef", "Dpkg::Options::=--force-confold"} {
+				if !strings.Contains(cmd, option) {
+					t.Errorf("%q ohne %s", cmd, option)
+				}
+			}
+		}
+	}
+}
+
+// TestBuiltinBlocksErgebenGueltigeSudoers: So wie LCM sie schreibt, muss
+// visudo jede Zeile annehmen - eine abgelehnte verwirft die ganze Datei.
+func TestBuiltinBlocksErgebenGueltigeSudoers(t *testing.T) {
+	visudo, err := exec.LookPath("visudo")
+	if err != nil {
+		t.Skip("kein visudo")
+	}
+	var content strings.Builder
+	for _, block := range builtinProfileBlocks() {
+		probe := map[string]string{}
+		for _, name := range domain.BlockParamNames(block.Params) {
+			probe[name] = "probe"
+		}
+		for _, v := range block.Variants {
+			for _, cmd := range domain.BlockLines(v.SudoCommands) {
+				rendered := domain.SudoersCommand(domain.SubstituteBlockParams(cmd, probe))
+				content.WriteString("%lcm-prof-probe ALL=(root) NOPASSWD: " + rendered + "\n")
+			}
+		}
+	}
+	file := filepath.Join(t.TempDir(), "profil")
+	if err := os.WriteFile(file, []byte(content.String()), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(visudo, "-cf", file).CombinedOutput(); err != nil {
+		t.Errorf("visudo: %v\n%s", err, out)
+	}
+}
+
+// rootGeladeneKonfigurationen: Was dort steht, führt root aus oder lädt es als
+// Modul. Schreibrecht darauf ist deshalb Root.
+var rootGeladeneKonfigurationen = []string{
+	"/etc/nginx",       // load_module
+	"/etc/apache2",     // LoadModule, CustomLog mit Pipe, envvars
+	"/etc/httpd",       // LoadModule, CustomLog mit Pipe
+	"/etc/haproxy",     // lua-load, user root
+	"/etc/postfix",     // master.cf, daemon_directory
+	"/etc/dovecot",     // service { executable, user = root }
+	"/etc/samba",       // root preexec
+	"/etc/fail2ban",    // actionban
+	"/etc/mysql",       // debian-start läuft als root
+	"/etc/my.cnf",      // Programme, die root startet: plugin-dir, pager
+	"/etc/my.cnf.d",    // wie /etc/my.cnf
+	"/etc/named.conf",  // der Dienststart prüft sie als root und lädt Module
+	"/opt/AdGuardHome", // Dienst läuft als root: Konfiguration und Daten lenken, wohin er schreibt
+	"/etc/aptly.conf",  // aptly-Kommandos laufen als root und nehmen ihr Verzeichnis daraus
+	"/etc/lcm",         // Datenbankpfad, Admin-Passwort, DNS-Programm von LCM
+}
+
+// ladendeProgramme dürfen nicht als root laufen, wenn ihre Eingaben aus der
+// Rolle kommen.
+var ladendeProgramme = map[string]string{
+	"caddy":           "legt beim Prüfen die Protokolldateien aus dem Caddyfile an",
+	"named-checkconf": "lädt die Module aus der geprüften Datei",
+	"named-checkzone": "schreibt mit -o beliebige Dateien",
+}
+
+// rootWege nennt alles, womit eine Variante an Root käme.
+func rootWege(v domain.ProfileBlockVariant) []string {
+	writable := domain.BlockLines(v.EditPaths)
+	for _, line := range domain.BlockLines(v.PathRules) {
+		if mode, dir, ok := domain.ParseBlockPathRule(line); ok && mode == domain.PathModeReadWrite {
+			writable = append(writable, dir)
+		}
+	}
+	var found []string
+	for _, p := range writable {
+		for _, blocked := range rootGeladeneKonfigurationen {
+			if domain.GrantReaches(p, domain.PathModeReadWrite, blocked) {
+				found = append(found, "Schreibrecht auf "+p)
+			}
+		}
+	}
+	for _, cmd := range domain.BlockLines(v.SudoCommands) {
+		name := path.Base(strings.Fields(cmd)[0])
+		if reason, blocked := ladendeProgramme[name]; blocked && v.RunAs == "" {
+			found = append(found, cmd+" - "+reason)
+		}
+	}
+	return found
+}
+
+// TestBuiltinBlocksFuehrenNichtZuRoot: Kein mitgelieferter Baustein gibt
+// faktisch Root, auch nicht über die Konfiguration seines Dienstes.
+func TestBuiltinBlocksFuehrenNichtZuRoot(t *testing.T) {
+	for _, block := range builtinProfileBlocks() {
+		for _, v := range block.Variants {
+			for _, way := range rootWege(v) {
+				t.Errorf("%s/%s: %s", block.Slug, v.Family, way)
+			}
+		}
+	}
+}
+
+// TestBuiltinBlocksKommandosHabenArgumente: In sudoers erlaubt ein Kommando
+// ohne Argumente BELIEBIGE Argumente.
+func TestBuiltinBlocksKommandosHabenArgumente(t *testing.T) {
+	for _, block := range builtinProfileBlocks() {
+		for _, v := range block.Variants {
+			for _, cmd := range domain.BlockLines(v.SudoCommands) {
+				if len(strings.Fields(cmd)) < 2 {
+					t.Errorf("%s/%s: %q nimmt beliebige Argumente", block.Slug, v.Family, cmd)
+				}
+			}
+		}
+	}
+}
+
+// TestSelbstVergebenesSchreibrechtBleibtMoeglich: Was der Katalog nicht mehr
+// gibt, darf der Betreiber bewusst als eigene Pfadregel vergeben - so steht es
+// in der Doku. Ausgenommen ist LCM selbst: Daran hängen alle anderen Server.
+func TestSelbstVergebenesSchreibrechtBleibtMoeglich(t *testing.T) {
+	for _, dir := range rootGeladeneKonfigurationen {
+		if dir == "/etc/lcm" {
+			continue
+		}
+		if err := domain.ValidatePathRule(dir, domain.PathModeReadWrite); err != nil {
+			t.Errorf("eigene Regel auf %s wird abgelehnt: %v", dir, err)
+		}
+	}
+}
+
+// TestBestehendeBausteineWerdenGekuerzt: Die Kürzung muss auch dort ankommen,
+// wo der Baustein mit den alten Rechten schon in der Datenbank steht.
+func TestBestehendeBausteineWerdenGekuerzt(t *testing.T) {
+	db := newMigrationTestDB(t)
+	old := []domain.ProfileBlock{
+		{Slug: "nginx-verwalten", Name: "nginx verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
+			Family: domain.BlockFamilyAll, EditPaths: "/etc/nginx/nginx.conf", PathRules: "readwrite /etc/nginx",
+		}}},
+		{Slug: "bind-verwalten", Name: "BIND (named) verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
+			Family: domain.BlockFamilyAll, SudoCommands: "/usr/bin/named-checkconf", EditPaths: "/etc/named.conf",
+		}}},
+		{Slug: "lcm-verwalten", Name: "LCM verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
+			Family: domain.BlockFamilyAll, EditPaths: "/etc/lcm/config.json",
+		}}},
+	}
+	if err := db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureProfileBlocks(db); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+
+	for _, block := range old {
+		var updated domain.ProfileBlock
+		if err := db.Preload("Variants").First(&updated, block.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range updated.Variants {
+			for _, way := range rootWege(v) {
+				t.Errorf("%s/%s nach dem Seeding: %s", updated.Slug, v.Family, way)
 			}
 		}
 	}
@@ -273,5 +479,22 @@ func TestSprachwahlFaelltAufDeutschZurueck(t *testing.T) {
 	}
 	if got := zweisprachig.LocalizedName("de"); got != "Systemd-Dienst betreiben" {
 		t.Errorf("deutsche Fassung wurde nicht gewählt: %q", got)
+	}
+}
+
+// TestWebVerzeichnisBausteineNennenDieReichweite: Im Web-Verzeichnis liegen
+// auch Anwendungen samt Code und Zugangsdaten - wer dort schreiben darf, muss
+// das aus der Beschreibung erfahren.
+func TestWebVerzeichnisBausteineNennenDieReichweite(t *testing.T) {
+	for _, block := range builtinProfileBlocks() {
+		for _, v := range block.Variants {
+			rules := v.PathRules
+			if !strings.Contains(rules, "readwrite /var/www") && !strings.Contains(rules, "readwrite /srv/www") {
+				continue
+			}
+			if !strings.Contains(block.Description, "Web-Benutzer") || !strings.Contains(block.DescriptionEN, "web user") {
+				t.Errorf("%s (%s) beschreibt die Reichweite des Web-Verzeichnisses nicht", block.Slug, v.Family)
+			}
+		}
 	}
 }

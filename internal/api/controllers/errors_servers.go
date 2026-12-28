@@ -15,11 +15,16 @@ var (
 	errServerHostTaken        = apierr.Define(409, "server.host_taken", "this server is already registered")
 	errServerBusy             = apierr.Define(409, "server.busy", "a job is already running on this server")
 	errFingerprintMismatch    = apierr.Define(400, "server.fingerprint_mismatch", "host key fingerprint differs from the confirmed value")
+	errFingerprintRequired    = apierr.Define(400, "server.fingerprint_required", "confirmed_fingerprint is missing, check the fingerprint in params and send it")
+	errJoinRejected           = apierr.Define(409, "server.join_rejected", "login not possible: wrong credentials, password login not allowed or this server must not be added here")
 	errHostKeyMismatch        = apierr.Define(400, "server.host_key_mismatch", "SSH host key does not match the stored fingerprint")
 	errLoopbackInContainer    = apierr.Define(400, "server.loopback_in_container", "localhost is the container itself, use the network address of the Docker host")
+	errLoopbackAdminOnly      = apierr.Define(403, "server.loopback_admin_only", "only administrators may use an address that points to the LCM host itself")
+	errLcmHostAmbiguous       = apierr.Define(409, "server.lcm_host_ambiguous", "several servers point to the LCM host itself, remove all but one")
 	errPasswordAuthOff        = apierr.Define(400, "server.password_auth_unavailable", "the server does not offer password login")
 	errPasswordRejected       = apierr.Define(400, "server.password_rejected", "login rejected, wrong user name or password")
 	errNoOnboardingKey        = apierr.Define(400, "server.no_onboarding_key", "no system onboarding SSH key available")
+	errOnboardingKeyAdminOnly = apierr.Define(403, "server.onboarding_key_admin_only", "only administrators may log in with the system SSH key")
 	errNotRevertible          = apierr.Define(400, "server.not_revertible", "this package source is not marked for reverting")
 	errNoRevertCandidates     = apierr.Define(409, "server.no_revert_candidates", "no package source to revert")
 	errRepoNotSecurable       = apierr.Define(400, "server.repo_not_securable", "this package source is not an unencrypted source of this server")
@@ -69,6 +74,8 @@ var (
 	errCrowdSecLapiMissing    = apierr.Define(400, "security_tool.lapi_missing", "no CrowdSec LAPI selected or configured")
 	errCrowdSecConsoleMissing = apierr.Define(400, "security_tool.console_key_missing", "no CrowdSec console key configured")
 	errInvalidLapiMode        = apierr.Define(400, "security_tool.invalid_lapi_mode", "invalid LAPI mode")
+	errCrowdSecLapiAdminOnly  = apierr.Define(403, "security_tool.lapi_admin_only", "with several CrowdSec LAPIs only an administrator can choose one")
+	errCrowdSecConsoleAdmin   = apierr.Define(403, "security_tool.console_admin_only", "only an administrator can connect a server to the CrowdSec console")
 	errSecurityToolAction     = apierr.Define(400, "security_tool.unknown_action", "unknown action for the security tool")
 	errSecurityToolMissing    = apierr.Define(409, "security_tool.not_installed", "the security tool is not installed on this server")
 	errUnbanIPInvalid         = apierr.Define(400, "security_tool.invalid_unban_ip", "a valid IP address is required to unban")
@@ -111,8 +118,11 @@ var serverErrors = []sentinelCode{
 	{services.ErrAgentServerPending, errAgentServerPending},
 	{services.ErrServerHostTaken, errServerHostTaken},
 	{services.ErrFingerprintMismatch, errFingerprintMismatch},
+	{services.ErrJoinRejected, errJoinRejected},
 	{sshx.ErrHostKeyMismatch, errHostKeyMismatch},
 	{services.ErrLoopbackInContainer, errLoopbackInContainer},
+	{services.ErrLoopbackAdminOnly, errLoopbackAdminOnly},
+	{services.ErrLcmHostAmbiguous, errLcmHostAmbiguous},
 	{services.ErrServerBusy, errServerBusy},
 	{services.ErrMaintenance, apierr.Maintenance},
 	{services.ErrProxmoxRestricted, errProxmoxRestricted},
@@ -139,6 +149,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrRepoNotSecurable, errRepoNotSecurable},
 	{services.ErrHTTPSCheckTimeout, errHTTPSCheckTimeout},
 	{services.ErrNoOnboardingKey, errNoOnboardingKey},
+	{services.ErrOnboardingKeyAdminOnly, errOnboardingKeyAdminOnly},
 	{services.ErrNotLcmHost, errNotLcmHost},
 	{services.ErrLcmHostNotApt, errLcmHostNotApt},
 	{services.ErrLcmHostInContainer, errLcmHostInContainer},
@@ -147,6 +158,8 @@ var serverErrors = []sentinelCode{
 	{services.ErrInvalidAllowlistIP, errInvalidAllowlistIP},
 	{services.ErrCrowdSecLapiMissing, errCrowdSecLapiMissing},
 	{services.ErrCrowdSecConsoleMissing, errCrowdSecConsoleMissing},
+	{services.ErrCrowdSecLapiReserved, errCrowdSecLapiAdminOnly},
+	{services.ErrCrowdSecConsoleAdminOnly, errCrowdSecConsoleAdmin},
 	{services.ErrInvalidLapiMode, errInvalidLapiMode},
 	{services.ErrSecurityToolAction, errSecurityToolAction},
 	{services.ErrSecurityToolNotInstalled, errSecurityToolMissing},

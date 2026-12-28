@@ -116,7 +116,7 @@ func TestAddKnownRepositoryRejectsPackageManagerMismatch(t *testing.T) {
 	env.Dialer.Responses = stdScanResponses()
 	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "pacman\n"}
 	env.Dialer.Responses["pacman -Q 2>/dev/null"] = sshx.FakeResponse{Output: "bash 5.2-1\n"}
-	srv, err := env.Servers.Join(services.JoinRequest{
+	srv, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "archbox", Host: "10.0.0.21", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})

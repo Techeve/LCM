@@ -19,3 +19,12 @@ type ActivationLink struct {
 func (l *ActivationLink) Usable(now time.Time) bool {
 	return l.ConsumedAt == nil && now.Before(l.ExpiresAt)
 }
+
+// Opens meldet, ob der Link dieses Konto noch öffnen darf. Gesperrte und
+// Systemkonten bleiben zu. Ein Link, der älter ist als die letzte Änderung am
+// Zugang (Passwort, Sperre, eingelöster Link), ist verfallen - derselbe
+// Gedanke wie bei API-Keys.
+func (l *ActivationLink) Opens(u *User) bool {
+	return u.Active && !u.IsSystem &&
+		(u.PasswordChangedAt == nil || !l.CreatedAt.Before(*u.PasswordChangedAt))
+}

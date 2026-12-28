@@ -1,6 +1,7 @@
 package synology
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +138,56 @@ func TestNetzfehlerVerraetKeineZugangsdaten(t *testing.T) {
 	_, err = c.Collect()
 	if err == nil || strings.Contains(err.Error(), "SID-geheim") || strings.Contains(err.Error(), "entry.cgi") {
 		t.Errorf("Fehlertext verrät Session-ID oder Adresse: %v", err)
+	}
+}
+
+// Ein Gerät, das die TCP-Verbindung annimmt und den Handshake schuldig
+// bleibt, hält die Anfrage nicht fest.
+func TestZertifikatsabfrageHatEineFrist(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	port := ln.Addr().(*net.TCPAddr).Port
+	done := make(chan error, 1)
+	go func() {
+		_, err := probeFingerprint(ctx, "127.0.0.1", port)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("erwartet die abgelaufene Frist, bekam %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("die Abfrage hängt")
+	}
+}
+
+// Eine Weiterleitung schickt das Anmeldeformular nirgendwohin außer an
+// dasselbe Gerät über HTTPS.
+func TestWeiterleitungVerlaesstDasGeraetNicht(t *testing.T) {
+	var received int
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received++ }))
+	defer elsewhere.Close()
+	target := elsewhere.URL
+	device := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+	}))
+	defer device.Close()
+	host, portText, _ := net.SplitHostPort(device.Listener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+
+	for _, to := range []string{elsewhere.URL, "http://" + device.Listener.Addr().String(), "https://localhost:" + portText} {
+		target = to
+		if err := New(Config{Host: host, Port: port}).Login("konto", "geheim"); err == nil {
+			t.Errorf("%s: der Weiterleitung gefolgt", to)
+		}
+	}
+	if received != 0 {
+		t.Errorf("das Formular kam %d-mal am fremden Ziel an", received)
 	}
 }

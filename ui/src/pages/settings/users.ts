@@ -39,6 +39,7 @@ import {
   newUserBody,
   profileBody,
   profileChanged,
+  initialRoles,
   rolesChanged,
   sameUserForm,
   userActions,
@@ -130,7 +131,7 @@ export class SettingsUsers extends LitElement {
   // ---- Fenster: anlegen und bearbeiten ----
 
   #openCreate(): void {
-    this.#initial = emptyUserForm(DEFAULT_ROLES);
+    this.#initial = emptyUserForm(initialRoles(this.#can, DEFAULT_ROLES));
     this.#openModal({ mode: 'create' });
   }
 
@@ -211,7 +212,7 @@ export class SettingsUsers extends LitElement {
 
   #roleChoices(): TemplateResult | typeof nothing {
     const modal = this._modal;
-    const canAssign = modal?.mode === 'create' ? this.#can('roles:read') : modal ? userActions(modal.user, this.#selfId, this.#can).roles : false;
+    const canAssign = modal?.mode === 'create' ? this.#can('roles:write') && this.#can('roles:read') : modal ? userActions(modal.user, this.#selfId, this.#can).roles : false;
     const roles = assignableRoles(this.#roles.data ?? []);
     if (!canAssign || roles.length === 0) return nothing;
     const options: ChoiceOption[] = roles.map((role) => ({ id: role.name, label: role.name, description: role.description || undefined }));

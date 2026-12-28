@@ -5,7 +5,7 @@
 # Inhaltlich dasselbe: Der Agent laeuft als root (er fuehrt die
 # Verwaltungs-Kommandos des LCM-Servers aus, wie eine SSH-Root-Session),
 # startet nach dem Netz und wird bei einem Absturz neu gestartet. Und er
-# startet NICHT ohne Konfiguration: Erst `lcm-agent enroll <url> <token>`
+# startet NICHT ohne Konfiguration: Erst `lcm-agent enroll <url> -`
 # schreibt sie - das entspricht dem ConditionPathExists der systemd-Unit.
 
 name="lcm-agent"
@@ -37,7 +37,7 @@ depend() {
 start_pre() {
 	if [ ! -e /etc/lcm-agent/agent.json ]; then
 		eerror "lcm-agent ist noch nicht eingerichtet."
-		eerror "Zuerst ausfuehren: lcm-agent enroll <lcm-server-url> <token>"
+		eerror "Zuerst ausfuehren: lcm-agent enroll <lcm-server-url> -"
 		return 1
 	fi
 	checkpath --directory --mode 0755 /run

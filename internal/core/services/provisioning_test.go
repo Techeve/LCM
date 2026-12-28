@@ -122,7 +122,7 @@ func TestLinuxUserProvisionedToServer(t *testing.T) {
 
 	// Linux-User direkt dem Server zuordnen - löst Verteilung aus (FakeDialer
 	// antwortet mit exit 0). Kein Fehler erwartet.
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatalf("zuordnung/verteilung fehlgeschlagen: %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestLinuxUserDeleteBlockedUntilDeprovisioned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +158,7 @@ func TestLinuxUserDeleteBlockedUntilDeprovisioned(t *testing.T) {
 	if len(results) != 1 || !results[0].OK {
 		t.Errorf("erwartetes deprovision-ergebnis für 1 server: %+v", results)
 	}
-	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "userdel -r tempuser") {
+	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "lcm_remove_account tempuser ") {
 		t.Errorf("kein userdel auf dem zielserver ausgeführt: %v", env.Dialer.Commands)
 	}
 
@@ -290,7 +290,7 @@ func TestProvisionedUsersAreUsable(t *testing.T) {
 	}
 
 	env.Dialer.Commands = nil
-	if err := env.Prov.AssignLinuxUserToServer(server, lu.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, lu.ID, "admin"); err != nil {
 		t.Fatalf("Benutzer zuweisen: %v", err)
 	}
 

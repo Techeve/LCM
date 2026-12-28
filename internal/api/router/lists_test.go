@@ -15,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
 
+	"LCM/internal/api/router"
 	"LCM/internal/core/domain"
 )
 
@@ -28,9 +29,9 @@ type tenants struct {
 	serverA, serverB uint
 }
 
-func newTenants(t *testing.T) tenants {
+func newTenants(t *testing.T, opts ...func(*router.Deps)) tenants {
 	t.Helper()
-	app, db := buildTestApp(t, 0, nil)
+	app, db := buildTestApp(t, 0, nil, opts...)
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
 	tn := tenants{app: app, db: db, admin: admin}
 	users := map[string]*domain.User{}

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -203,175 +204,260 @@ func (s *ProvisioningService) distributeUsers(conn sshx.Conn, server *domain.Ser
 	if err != nil {
 		return "", err
 	}
+	var log strings.Builder
+	var failed []error
+	// Sperren zuerst, und jedes Konto für sich: Weder ein Fehler beim
+	// Einrichten der Profile noch der eines anderen Kontos darf eine Sperre
+	// aufhalten.
+	var active []*domain.LinuxUser
+	for i := range users {
+		u := &users[i]
+		if !blocked[u.Username] && u.Active {
+			active = append(active, u)
+			continue
+		}
+		warnings, err := lockUser(conn, server, u.Username)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if blocked[u.Username] {
+			log.WriteString("gesperrt (auf diesem Server blockiert): " + u.Username + "\n")
+		} else {
+			log.WriteString("gesperrt (deaktiviert): " + u.Username + " - Passwort gesperrt, Konto abgelaufen, Sitzungen beendet, LCM-Schlüssel, sudo und Profilgruppen entfernt\n")
+		}
+		log.WriteString(warnings)
+	}
 	// Wirksames Profil je Konto ermitteln und die dafür nötigen Gruppen und
 	// sudoers-Dateien auf dem Server einrichten - VOR den Konten, damit die
 	// Gruppe existiert, wenn das Konto ihr zugeordnet wird.
 	profiles, profileLog, err := s.applyProfiles(conn, server, users)
-	if err != nil {
-		return profileLog, err
-	}
-
-	var log strings.Builder
 	log.WriteString(profileLog)
-	for i := range users {
-		u := &users[i]
-		if blocked[u.Username] {
-			script := lockUserScript(u.Username)
-			if server.RestrictedSudo {
-				script = helperCmd("user-lock", u.Username)
-			}
-			out, code, runErr := conn.Run(privRun(server, script))
-			if runErr != nil {
-				return log.String(), fmt.Errorf("linux-user %s sperren: %w", u.Username, runErr)
-			}
-			if code != 0 {
-				return log.String(), fmt.Errorf("linux-user %s sperren: exit %d: %s", u.Username, code, summarize(out))
-			}
-			log.WriteString("gesperrt (auf diesem Server blockiert): " + u.Username + "\n")
-			continue
+	if err != nil {
+		failed = append(failed, err)
+		// Ohne die Zuordnung entschiede das alte sudo-Bit: dann lieber kein
+		// Konto anfassen.
+		if profiles == nil {
+			return log.String(), errors.Join(failed...)
 		}
-		if !u.Active {
-			script := lockUserScript(u.Username)
-			if server.RestrictedSudo {
-				script = helperCmd("user-lock", u.Username)
-			}
-			out, code, runErr := conn.Run(privRun(server, script))
-			if runErr != nil {
-				return log.String(), fmt.Errorf("linux-user %s sperren: %w", u.Username, runErr)
-			}
-			if code != 0 {
-				return log.String(), fmt.Errorf("linux-user %s sperren: exit %d: %s", u.Username, code, summarize(out))
-			}
-			log.WriteString("gesperrt (deaktiviert): " + u.Username + " - Passwort gesperrt, Konto abgelaufen, LCM-Schlüssel, sudo und Profilgruppen entfernt\n")
-			continue
-		}
-		// Passwort (falls per Aktivierung gesetzt) entschlüsseln, damit es
-		// via chpasswd auf dem Server gesetzt werden kann. Ein Entschlüsselungs-
-		// Fehler darf nicht stumm bleiben - der Benutzer würde sonst ohne
-		// Passwort provisioniert und niemand wüsste warum.
-		password := ""
-		if u.PasswordEnc != "" && s.cipher != nil {
-			if pw, err := s.cipher.DecryptString(u.PasswordEnc); err == nil {
-				password = pw
-			} else {
-				slog.Warn("linux user: password not decryptable - user provisioned without password",
-					"user", u.Username, "error", err)
-				fmt.Fprintf(&log, "WARNUNG: Passwort von %s nicht entschlüsselbar - ohne Passwort provisioniert.\n", u.Username)
-			}
-		}
-		effect := effectFor(u, profiles[u.Username])
-		script, stdin := provisionScript(u, password, effect), ""
-		// Eingeschränkter Modus: die gleiche Wirkung über den validierenden
-		// LCM-Helper (kein Root-Shell-Skript). Ein Passwort geht dabei über
-		// stdin, nicht über die Kommandozeile.
-		if server.RestrictedSudo {
-			script, stdin = helperUserEnsureCmd(u, password, effect)
-			script += " && " + helperProfileMemberCmd(u.Username, effect.GroupSlug)
-		}
-		out, code, runErr := conn.RunStdin(privRunStdin(server, script, stdin), stdin)
-		if runErr != nil {
-			return log.String(), fmt.Errorf("linux-user %s provisionieren: %w", u.Username, runErr)
-		}
-		if code != 0 {
-			return log.String(), fmt.Errorf("linux-user %s provisionieren: exit %d: %s", u.Username, code, summarize(out))
-		}
-		log.WriteString("provisioniert: " + u.Username + " (" + itoaKeys(len(u.SSHKeys)) +
-			", " + profileLabel(profiles[u.Username]) + ")\n")
 	}
-	if log.Len() == 0 {
+	for _, u := range active {
+		line, err := s.provisionAccount(conn, server, u, profiles[u.Username])
+		log.WriteString(line)
+		if err != nil {
+			failed = append(failed, err)
+		}
+	}
+	if log.Len() == 0 && len(failed) == 0 {
 		return "keine linux-benutzer für diesen server\n", nil
 	}
-	return log.String(), nil
+	return log.String(), errors.Join(failed...)
+}
+
+// provisionAccount richtet ein Konto ein und liefert seine Zeilen für den
+// Bericht.
+func (s *ProvisioningService) provisionAccount(conn sshx.Conn, server *domain.Server, u *domain.LinuxUser, profile *domain.PrivilegeProfile) (string, error) {
+	// Passwort (falls per Aktivierung gesetzt) entschlüsseln, damit es
+	// via chpasswd auf dem Server gesetzt werden kann. Ein Entschlüsselungs-
+	// Fehler darf nicht stumm bleiben - der Benutzer würde sonst ohne
+	// Passwort provisioniert und niemand wüsste warum.
+	password, warning := "", ""
+	if u.PasswordEnc != "" && s.cipher != nil {
+		if pw, err := s.cipher.DecryptString(u.PasswordEnc); err == nil {
+			password = pw
+		} else {
+			slog.Warn("linux user: password not decryptable - user provisioned without password",
+				"user", u.Username, "error", err)
+			warning = fmt.Sprintf("WARNUNG: Passwort von %s nicht entschlüsselbar - ohne Passwort provisioniert.\n", u.Username)
+		}
+	}
+	if _, skipped := managedKeyBlock(u); skipped > 0 {
+		warning += fmt.Sprintf("WARNUNG: %d SSH-Schlüssel von %s bestehen aus mehreren Zeilen und werden nicht verteilt - bitte neu hinterlegen.\n", skipped, u.Username)
+	}
+	effect := effectFor(u, profile)
+	script, stdin := provisionScript(u, password, effect)
+	// Eingeschränkter Modus: die gleiche Wirkung über den validierenden
+	// LCM-Helper (kein Root-Shell-Skript).
+	if server.RestrictedSudo {
+		script, stdin = helperUserSyncCmd(u, password, effect)
+	}
+	out, code, runErr := conn.RunStdin(rootStdinCmd(server, script, stdin), stdin)
+	if runErr != nil {
+		return warning, fmt.Errorf("linux-user %s provisionieren: %w", u.Username, runErr)
+	}
+	if code != 0 {
+		return warning, fmt.Errorf("linux-user %s provisionieren: exit %d: %s", u.Username, code, summarize(out))
+	}
+	if password != "" && server.RestrictedSudo && passwordRejected(out) {
+		return warning, fmt.Errorf("linux-user %s: der server hat das passwort abgelehnt: %s", u.Username, summarize(out))
+	}
+	return warning + "provisioniert: " + u.Username + " (" + itoaKeys(len(u.SSHKeys)) +
+		", " + profileLabel(profile) + ")\n", nil
+}
+
+// managedKeyBlock ist der von LCM verwaltete Block in authorized_keys. Früher
+// gespeicherte Schlüssel aus mehreren Zeilen fehlen darin (skipped): Ein Teil
+// läge außerhalb des Blocks, und LCM nähme ihn nie mehr zurück.
+func managedKeyBlock(u *domain.LinuxUser) (block string, skipped int) {
+	lines := []string{managedBegin}
+	for _, k := range u.SSHKeys {
+		key := strings.TrimSpace(k.PublicKey)
+		if !isSingleKeyLine(key) {
+			skipped++
+			continue
+		}
+		lines = append(lines, key)
+	}
+	return strings.Join(append(lines, managedEnd), "\n") + "\n", skipped
+}
+
+// lockUser sperrt ein Konto und liefert, was dabei liegen blieb.
+func lockUser(conn sshx.Conn, server *domain.Server, username string) (string, error) {
+	script := lockUserScript(username, server.ServiceUser)
+	if server.RestrictedSudo {
+		script = helperCmd("user-lock", username)
+	}
+	out, code, runErr := conn.Run(privRun(server, script))
+	if runErr != nil {
+		return "", fmt.Errorf("linux-user %s sperren: %w", username, runErr)
+	}
+	if code != 0 {
+		return "", fmt.Errorf("linux-user %s sperren: exit %d: %s", username, code, summarize(out))
+	}
+	return lockWarnings(out), nil
 }
 
 // provisionScript baut das idempotente Shell-Skript, das einen Linux-User
 // anlegt/aktualisiert, dessen authorized_keys-Block setzt, sudo regelt und
 // - falls ein Passwort übergeben wird - dieses via chpasswd setzt.
-func provisionScript(u *domain.LinuxUser, password string, effect profileEffect) string {
+//
+// Das Passwort steht NIE im Skript: sudo protokolliert die Kommandozeile, und
+// die Prozessliste zeigt sie jedem auf dem Server. Es kommt als zweiter
+// Rückgabewert und wird über stdin eingespeist (rootStdinCmd).
+func provisionScript(u *domain.LinuxUser, password string, effect profileEffect) (script, stdin string) {
 	shell := u.Shell
 	if shell == "" {
 		shell = "/bin/bash"
 	}
 
-	var block strings.Builder
-	block.WriteString(managedBegin + "\n")
-	for _, k := range u.SSHKeys {
-		block.WriteString(strings.TrimSpace(k.PublicKey) + "\n")
-	}
-	block.WriteString(managedEnd + "\n")
+	block, _ := managedKeyBlock(u)
 
+	group := ""
+	if effect.GroupSlug != "" {
+		group = domain.ProfileGroupName(effect.GroupSlug)
+	}
 	steps := []string{
+		"LCM_RC=0",
+	}
+	// Zuerst entziehen, was das Profil nicht (mehr) gewährt: Das hängt an
+	// keinem der folgenden Schritte und an nichts, worüber der Benutzer
+	// bestimmt.
+	if !effect.FullRoot {
+		steps = append(steps, fmt.Sprintf("rm -f /etc/sudoers.d/lcm-%s || LCM_RC=1", u.Username))
+	}
+	steps = append(steps,
 		// Werkzeug nach Verfügbarkeit wählen und die Passwortsperre des neuen
 		// Kontos aufheben - dieselben zwei Gründe, aus denen der Service-User
 		// auf Alpine und openSUSE scheiterte, betreffen das gesamte
 		// Benutzer-Provisioning: LCM meldete für jede Zuweisung "ok", die
 		// Konten konnten sich aber nicht anmelden (BUG-028).
 		createUserWithShellScript(u.Username, shell),
+		fmt.Sprintf("id -u %s >/dev/null 2>&1 || exit 1", u.Username),
+		fmt.Sprintf("lcm_leave_profile_groups %s %s || LCM_RC=1", u.Username, shellQuote(group)),
 		unlockAccountScript(u.Username),
 		accountUnexpireFragment(u.Username),
 		fmt.Sprintf("usermod -s %s %s 2>/dev/null || true", shell, u.Username),
-		fmt.Sprintf("install -d -m 700 -o %s -g %s /home/%s/.ssh", u.Username, u.Username, u.Username),
-		fmt.Sprintf("touch /home/%s/.ssh/authorized_keys", u.Username),
-		// vorhandenen LCM-Block entfernen ...
-		fmt.Sprintf("sed -i '/%s/,/%s/d' /home/%s/.ssh/authorized_keys",
-			escapeSed(managedBegin), escapeSed(managedEnd), u.Username),
-		// ... und neu anhängen
-		fmt.Sprintf("printf '%%s' %s >> /home/%s/.ssh/authorized_keys", shellQuote(block.String()), u.Username),
-		fmt.Sprintf("chown -R %s:%s /home/%s/.ssh", u.Username, u.Username, u.Username),
-		fmt.Sprintf("chmod 600 /home/%s/.ssh/authorized_keys", u.Username),
-	}
+	)
 	if u.FullName != "" {
 		steps = append(steps, fmt.Sprintf("chfn -f %s %s 2>/dev/null || true", shellQuote(u.FullName), u.Username))
 	}
 	// Passwort setzen (falls per Aktivierungslink hinterlegt) und Account
 	// entsperren, damit Passwort-Login möglich ist.
 	if password != "" {
-		steps = append(steps,
-			fmt.Sprintf("printf '%%s:%%s' %s %s | chpasswd", u.Username, shellQuote(password)),
-			fmt.Sprintf("usermod -U %s 2>/dev/null || true", u.Username))
+		steps = append(steps, setPasswordStep(u.Username))
 	}
 	// Rechte aus dem Berechtigungsprofil: entweder der per-Benutzer-Grant mit
 	// vollen Root-Rechten (mitgeliefertes Voll-Profil) oder die Mitgliedschaft
 	// in genau einer Profilgruppe. Beides schließt einander aus - sonst
 	// summierten sich Rechte beim Profilwechsel auf.
 	if effect.FullRoot {
-		steps = append(steps,
-			fmt.Sprintf("printf '%%s ALL=(ALL) NOPASSWD:ALL\\n' %s > /etc/sudoers.d/lcm-%s", u.Username, u.Username),
-			fmt.Sprintf("chmod 440 /etc/sudoers.d/lcm-%s", u.Username))
-	} else {
-		steps = append(steps, fmt.Sprintf("rm -f /etc/sudoers.d/lcm-%s", u.Username))
+		steps = append(steps, fmt.Sprintf(
+			"{ printf '%%s ALL=(ALL) NOPASSWD:ALL\\n' %[1]s > /etc/sudoers.d/lcm-%[1]s && chmod 440 /etc/sudoers.d/lcm-%[1]s; } || LCM_RC=1",
+			u.Username))
 	}
-	steps = append(steps, setProfileMembershipScript(u.Username, effect.GroupSlug))
+	if group != "" {
+		steps = append(steps, joinProfileGroupStep(u.Username, group))
+	}
 	if effect.NoShell {
 		// Kontotyp „nur Dateizugriff": Die Shell wird weggenommen, damit auch
 		// ein Zugang an sshd vorbei (su, cron) keine bekommt.
-		steps = append(steps, nologinShellStep(u.Username))
+		// Und sshd muss die Beschränkung auf Dateizugriff belegen.
+		steps = append(steps, nologinShellStep(u.Username),
+			fmt.Sprintf("lcm_require_sftp_only %s || LCM_RC=1", u.Username))
 	}
-	return strings.Join(steps, " && ")
+	// Die Schlüssel zuletzt: Sie liegen in einem Ordner, über den der Benutzer
+	// bestimmt.
+	steps = append(steps, fmt.Sprintf("lcm_authorized_keys %s %s || LCM_RC=1", u.Username, shellQuote(block)))
+	if password != "" {
+		steps = append(steps, passwordSetCheck)
+	}
+	script = accountScript(strings.Join(append(steps, "exit $LCM_RC"), "\n"))
+	if password == "" {
+		return script, ""
+	}
+	return readSecretLine + script, password + "\n"
 }
 
-// lockUserScript sperrt einen deaktivierten Benutzer auf dem Zielsystem:
-// Passwort-Login gesperrt (usermod -L, BusyBox-Fallback passwd -l), Konto
-// abgelaufen, LCM-Schlüsselblock aus den authorized_keys entfernt, sudo-Grant
-// weg, Profilgruppen verlassen. Konto und Home bleiben - Deaktivierung ist
-// umkehrbar; endgültiges Entfernen ist die getrennte Deprovisionierung.
-// Idempotent; ein fehlendes Konto ist kein Fehler (der Benutzer war dort nie
-// provisioniert).
-//
-// Das Ablaufdatum ist der Teil, der jeden Login sperrt: usermod -L trifft nur
-// das Passwort, ein Schlüssel außerhalb des LCM-Blocks käme weiter durch. Die
-// Profilgruppen behielten sonst sudo-Regeln und Verzeichnisrechte am Konto.
-func lockUserScript(username string) string {
-	return strings.Join([]string{
-		fmt.Sprintf("if id -u %s >/dev/null 2>&1; then", username),
-		fmt.Sprintf("usermod -L %s 2>/dev/null || passwd -l %s 2>/dev/null || true;", username, username),
-		fmt.Sprintf("usermod -e 1 %s 2>/dev/null || chage -E 1 %s 2>/dev/null || true;", username, username),
-		fmt.Sprintf("if [ -f /home/%s/.ssh/authorized_keys ]; then sed -i '/%s/,/%s/d' /home/%s/.ssh/authorized_keys; fi;",
-			username, escapeSed(managedBegin), escapeSed(managedEnd), username),
-		fmt.Sprintf("rm -f /etc/sudoers.d/lcm-%s;", username),
-		setProfileMembershipScript(username, "") + ";",
-		"fi",
-	}, " ")
+// readSecretLine liest das Passwort, bevor ein anderes Kommando stdin
+// verbraucht. IFS= und -r lassen Leerzeichen und Backslashes stehen.
+const readSecretLine = "IFS= read -r LCM_LINE || exit 1\n"
+
+// setPasswordStep setzt das Passwort aus readSecretLine und entsperrt das Konto.
+// printf ist in der Shell eingebaut und erscheint nicht in der Prozessliste.
+// Ein Fehler bricht nicht ab, damit die Rechte danach trotzdem stimmen;
+// passwordSetCheck meldet ihn am Ende.
+func setPasswordStep(username string) string {
+	return fmt.Sprintf("if printf '%%s:%%s\\n' %[1]s \"$LCM_LINE\" | chpasswd; then LCM_PW_SET=1; "+
+		"usermod -U %[1]s 2>/dev/null || true; else LCM_PW_SET=0; fi", username)
+}
+
+const passwordSetCheck = `{ [ "$LCM_PW_SET" = 1 ] || { echo 'LCM: Das Passwort ließ sich nicht setzen.' >&2; exit 1; }; }`
+
+// passwordRejected erkennt an der Ausgabe von chpasswd, dass das Passwort nicht
+// gesetzt ist: Der LCM-Helper meldet auch dann Erfolg. BusyBox bestätigt auch das
+// gelungene Setzen in einer Zeile ("password for 'x' changed").
+func passwordRejected(out string) bool {
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "chpasswd: ") && !strings.HasSuffix(line, "' changed") {
+			return true
+		}
+	}
+	return false
+}
+
+// rootStdinCmd führt ein Skript mit Root-Rechten aus und reicht ihm stdin
+// durch. privRunStdin deckt nur den eingeschränkten Modus ab; privRun schließt
+// stdin.
+func rootStdinCmd(server *domain.Server, script, stdin string) string {
+	switch {
+	case server.RestrictedSudo || stdin == "":
+		return privRunStdin(server, script, stdin)
+	case server.ServiceUser == "root":
+		return "sh -c " + shellQuote(script)
+	}
+	return "sudo sh -c " + shellQuote(script)
+}
+
+// lockUserScript sperrt einen deaktivierten Benutzer auf dem Zielsystem (siehe
+// lcm_lock_account). Konto und Home bleiben - Deaktivierung ist umkehrbar;
+// endgültiges Entfernen ist die getrennte Deprovisionierung. Idempotent; ein
+// fehlendes Konto ist kein Fehler (der Benutzer war dort nie provisioniert).
+func lockUserScript(username, serviceUser string) string {
+	return accountScript(fmt.Sprintf(
+		"if id -u %[1]s >/dev/null 2>&1; then lcm_lock_account %[1]s %[2]s || exit 1; "+
+			"else rm -f /etc/sudoers.d/lcm-%[1]s; fi",
+		username, shellQuote(serviceUser)))
 }
 
 // accountUnexpireFragment hebt das Ablaufdatum auf, das LCM beim Deaktivieren
@@ -384,23 +470,11 @@ func accountUnexpireFragment(nameExpr string) string {
 		`usermod -e '' %[1]s 2>/dev/null || chage -E -1 %[1]s 2>/dev/null || true`, nameExpr)
 }
 
-// removeUserScript entfernt einen Benutzer ENDGÜLTIG vom Zielsystem -
-// distributionsbewusst und ehrlich: BusyBox hat kein userdel (nur deluser);
-// die alte Fassung unterdrückte den Fehlschlag doppelt und meldete
-// „entfernt", während das Konto samt Schlüsseln weiter nutzbar war
-// (R2-040). Deshalb: Werkzeug nach Verfügbarkeit wählen und am Ende
-// NACHWEISEN, dass das Konto weg ist - sonst exit != 0.
-func removeUserScript(username string) string {
-	return strings.Join([]string{
-		fmt.Sprintf("if id -u %s >/dev/null 2>&1; then", username),
-		fmt.Sprintf("if command -v userdel >/dev/null 2>&1; then userdel -r %s;", username),
-		fmt.Sprintf("elif command -v deluser >/dev/null 2>&1; then deluser --remove-home %s;", username),
-		"else echo 'weder userdel noch deluser vorhanden' >&2; exit 1; fi;",
-		"fi;",
-		fmt.Sprintf("if id -u %s >/dev/null 2>&1; then echo 'konto %s besteht weiterhin - entfernen fehlgeschlagen' >&2; exit 1; fi;",
-			username, username),
-		fmt.Sprintf("rm -f /etc/sudoers.d/lcm-%s", username),
-	}, " ")
+// removeUserScript entfernt einen Benutzer ENDGÜLTIG vom Zielsystem (siehe
+// lcm_remove_account): erst sperren, Prozesse beenden, dann löschen - und am
+// Ende NACHWEISEN, dass das Konto weg ist, sonst exit != 0.
+func removeUserScript(username, serviceUser string) string {
+	return accountScript(fmt.Sprintf("lcm_remove_account %s %s", username, shellQuote(serviceUser)))
 }
 
 // escapeSed maskiert einen Kommentar-Marker für die sed-Adressierung.
@@ -421,7 +495,10 @@ func itoaKeys(n int) string {
 // AssignLinuxUserToServer ordnet einen Linux-Benutzer einem Server zu und
 // löst sofort die Verteilung aus (best effort - die Zuordnung bleibt bei
 // Verbindungsfehler bestehen und wird beim nächsten Sync erneut versucht).
-func (s *ProvisioningService) AssignLinuxUserToServer(server *domain.Server, linuxUserID uint, actor string) error {
+//
+// Mit der Zuordnung landen Schlüssel und Passwort des Benutzers auf dem Server.
+// scope begrenzt deshalb, wen der Aufrufer holen darf (FindReleased).
+func (s *ProvisioningService) AssignLinuxUserToServer(scope repositories.AccessScope, server *domain.Server, linuxUserID uint, actor string) error {
 	// Auf Proxmox-Systemen ist die Benutzer-Provisionierung gesperrt -
 	// gar nicht erst zuordnen (klare Meldung statt stiller Skip).
 	if server.IsProxmox() {
@@ -434,13 +511,14 @@ func (s *ProvisioningService) AssignLinuxUserToServer(server *domain.Server, lin
 	// schlug der rohe Datenbankfehler bis zur API durch und der Anwender sah
 	// "interner Serverfehler" - das sieht nach einem Programmfehler aus,
 	// obwohl bloß eine ID falsch war (BUG-017).
-	if _, err := s.linux.FindByID(linuxUserID); err != nil {
+	user, err := s.linux.FindReleased(scope, linuxUserID)
+	if err != nil {
 		return err
 	}
 	if err := s.linux.AssignToServer(linuxUserID, server.ID); err != nil {
 		return err
 	}
-	s.logAudit(actor, "server.assign-user", "server", server.ID, "")
+	s.logAudit(actor, "server.assign-user", "server", server.ID, user.Username)
 	return s.syncUsersOnly(server, actor)
 }
 
@@ -453,8 +531,16 @@ func (s *ProvisioningService) RemoveLinuxUserFromServer(server *domain.Server, l
 	if err := s.linux.RemoveFromServer(linuxUserID, server.ID); err != nil {
 		return err
 	}
-	s.logAudit(actor, "server.remove-user", "server", server.ID, "")
+	s.logAudit(actor, "server.remove-user", "server", server.ID, s.linuxUserName(linuxUserID))
 	return s.ReconcileServerNow(server, before, actor)
+}
+
+// linuxUserName benennt das Konto fürs Audit-Log.
+func (s *ProvisioningService) linuxUserName(id uint) string {
+	if user, err := s.linux.FindByID(id); err == nil {
+		return user.Username
+	}
+	return fmt.Sprintf("linux-benutzer %d", id)
 }
 
 // DeprovisionUser entfernt einen Linux-Benutzer AKTIV vom Zielserver:
@@ -481,7 +567,7 @@ func (s *ProvisioningService) DeprovisionUser(server *domain.Server, username, a
 // BusyBox doppelt und meldete „entfernt", während der Zugang bestehen blieb
 // (R2-040).
 func (s *ProvisioningService) removeUserOnConn(conn sshx.Conn, server *domain.Server, username string) (string, error) {
-	script := removeUserScript(username)
+	script := removeUserScript(username, server.ServiceUser)
 	if server.RestrictedSudo {
 		script = helperCmd("user-remove", username)
 	}

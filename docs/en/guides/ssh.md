@@ -24,7 +24,8 @@ dialog has three steps:
    - **Name** (display name in LCM),
    - **Host name or IP** (inside LCM's Docker container `localhost` is not
      allowed, it would be the container itself - use the network address of the
-     host),
+     host. Only an administrator may enter addresses that point to the LCM host
+     itself, such as `localhost` or `127.0.0.1`),
    - **SSH port** (default 22),
    - **Login user** (default `root`),
    - **Sign-in:** **Password** or **System SSH key**,
@@ -53,6 +54,13 @@ dialog has three steps:
 3. **Add.** LCM shows what it will do on the server (*What LCM does on … now*) and
    starts with **"Add server now"**. The full output is in the server's job
    afterwards. If the onboarding fails, the log is part of the error message.
+
+LCM recognises a machine it already manages by its host key, even under another
+name. If that entry is not part of a group manager's groups, the manager only
+reads that the login is not possible. Administrators may add the machine (a
+clone with the same key, for example) and find a note in the job. If you add
+servers through the API, send the checked fingerprint as
+`confirmed_fingerprint`; without it LCM does not log in.
 
 LCM uses the **login password** only for this one setup. It is not stored and
 never goes through the command line but through stdin, so it does not appear in
@@ -183,6 +191,10 @@ log.
 If the server has turned password sign-in off (for example after **Harden SSH**),
 LCM reports that the server does not offer password sign-in. Choose **System SSH
 key** then.
+
+Only **administrators** can use the system SSH key, both when adding a server and
+when reconnecting it: it opens every server that was prepared for it. Everyone else
+signs in with a password.
 
 ## What LCM sets up on the server
 

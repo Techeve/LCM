@@ -54,9 +54,9 @@ TODAY=$(( $(date +%s) / 86400 ))
   [ -f "$home/.google_authenticator" ] && tfa=yes
   ll=""
   if command -v lastlog2 >/dev/null 2>&1; then
-    ll=$(LANG=C lastlog2 -u "$name" 2>/dev/null | sed -n 2p)
+    ll=$(LC_ALL=C lastlog2 -u "$name" 2>/dev/null | sed -n 2p)
   elif command -v lastlog >/dev/null 2>&1; then
-    ll=$(LANG=C lastlog -u "$name" 2>/dev/null | sed -n 2p)
+    ll=$(LC_ALL=C lastlog -u "$name" 2>/dev/null | sed -n 2p)
   fi
   case "$ll" in *Never*) ll="" ;; esac
   echo "LCMUSER|$name|$uid|$shell|$pst|$keys|$tfa|$dis|$ll"
@@ -68,10 +68,10 @@ if command -v last >/dev/null 2>&1; then
   # ISO-Format bevorzugen: es enthaelt den Zeitzonen-Offset, der Zeitpunkt ist
   # damit eindeutig. Aeltere last-Fassungen kennen die Option nicht - dann
   # -F, dessen Wanduhrzeit ohne Zone auskommen muss.
-  if LANG=C last --time-format iso -w -n 1 >/dev/null 2>&1; then
-    LASTOUT=$(LANG=C last --time-format iso -w -n 300 2>/dev/null)
+  if LC_ALL=C last --time-format iso -w -n 1 >/dev/null 2>&1; then
+    LASTOUT=$(LC_ALL=C last --time-format iso -w -n 300 2>/dev/null)
   else
-    LASTOUT=$(LANG=C last -F -w -n 300 2>/dev/null)
+    LASTOUT=$(LC_ALL=C last -F -w -n 300 2>/dev/null)
   fi
   printf '%s\n' "$LASTOUT" | while IFS= read -r zeile; do
     case "$zeile" in
@@ -90,7 +90,7 @@ fi`
 const sshKeyCountCmd = `grep -v -E '^[[:space:]]*#' "$ak" 2>/dev/null | grep -c -E '(^|[[:space:]])(ssh-|ecdsa-|sk-)[^[:space:]]+[[:space:]]+AAAA'`
 
 // lastLoginLayouts sind die Datumsformate von lastlog (shadow-utils) und
-// lastlog2 (util-linux), jeweils LANG=C: Wochentag, Monat, Tag, Zeit,
+// lastlog2 (util-linux), jeweils LC_ALL=C: Wochentag, Monat, Tag, Zeit,
 // optional Zeitzonen-Offset, Jahr.
 var lastLoginLayouts = []string{
 	"Mon Jan 2 15:04:05 -0700 2006",

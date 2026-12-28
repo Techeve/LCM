@@ -69,6 +69,11 @@ export class LcmLuUserActivation extends LitElement {
     return nothing;
   }
 
+  #mailMeaning(email: string): string {
+    if (!this.user.active) return t('linuxUsers.activation.blocked');
+    return email ? t('linuxUsers.activation.mail.meaning', { email }) : t('linuxUsers.activation.mail.noEmail');
+  }
+
   #dialog() {
     const link = this._link;
     return html`<lcm-dialog
@@ -97,18 +102,19 @@ export class LcmLuUserActivation extends LitElement {
               <lcm-lu-action
                 label=${t('linuxUsers.activation.create.label')}
                 help=${t('linuxUsers.activation.create.help')}
-                meaning=${t('linuxUsers.activation.create.meaning', { hours: ACTIVATION_TTL_HOURS })}
+                meaning=${this.user.active ? t('linuxUsers.activation.create.meaning', { hours: ACTIVATION_TTL_HOURS }) : t('linuxUsers.activation.blocked')}
                 icon="key"
                 no-confirm
+                ?disabled=${!this.user.active}
                 .run=${() => this.#generate(false)}
                 @lcm-done=${(e: CustomEvent<ActivationLink>) => (this._link = e.detail)}
               ></lcm-lu-action>
               <lcm-lu-action
                 label=${t('linuxUsers.activation.mail.label')}
                 help=${t('linuxUsers.activation.mail.help')}
-                meaning=${email ? t('linuxUsers.activation.mail.meaning', { email }) : t('linuxUsers.activation.mail.noEmail')}
+                meaning=${this.#mailMeaning(email)}
                 icon="bell"
-                ?disabled=${!email}
+                ?disabled=${!email || !this.user.active}
                 confirm-heading=${t('linuxUsers.activation.mail.heading', { email })}
                 confirm-label=${t('linuxUsers.activation.mail.confirm')}
                 .impacts=${[

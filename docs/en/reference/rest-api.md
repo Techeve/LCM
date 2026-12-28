@@ -27,6 +27,7 @@ bearer token, see [MCP interface](/en/guides/mcp/).)
 **Browser session:** how the web interface carries the session is set by the
 operator under *Settings → General → Sign-in in the browser*. More in the
 [Security Model](/en/reference/security-model/#sign-in-in-the-browser).
+Login accepts `Content-Type: application/json` only.
 `POST /auth/login` returns the session value in the response body
 (`session_token`) in the default variant, which the interface sends as
 `X-LCM-Session`; in the cookie variant it sets the cookie `__Host-lcm_session`
@@ -36,6 +37,8 @@ instead. If 2FA is enabled for the account, `/auth/login` returns a challenge;
 **Creating an API key** (under *Settings → API keys*, requires
 `apikeys:manage`): the plaintext key is shown **only once** in the response -
 keep it safe, a lost key cannot be shown again, only revoked and re-created.
+Creating and revoking works **only with a browser session**, not with an API key
+(`apikey.needs_session`).
 
 ```sh
 curl -s https://lcm.example.com/api/v1/servers \

@@ -32,6 +32,7 @@ type RouterOSRequest struct {
 	AuthMethod           string // "password" (Default) oder "key"
 	ConfirmedFingerprint string // vom Admin in der UI bestätigt
 	Actor                string
+	Scope                repositories.AccessScope // Sichtbereich des Aufrufers
 }
 
 // RouterOSResult ist das Ergebnis des Onboardings. PublicKey ist nur im
@@ -46,6 +47,9 @@ type RouterOSResult struct {
 func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResult, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	req.Host = strings.TrimSpace(req.Host)
+	if err := ensureAddressAllowed(req.Scope, req.Host); err != nil {
+		return nil, err
+	}
 	req.LoginUser = strings.TrimSpace(req.LoginUser)
 	if req.Name == "" || req.Host == "" || req.LoginUser == "" {
 		return nil, errors.New("name, host und benutzer sind erforderlich")
@@ -75,10 +79,9 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 	} else if !errors.Is(err, repositories.ErrNotFound) {
 		return nil, err
 	}
-	if taken, err := s.servers.HostExists(req.Host, req.Port, 0); err != nil {
+	foreign, err := s.checkAddress(req.Scope, req.Host, req.Port, 0)
+	if err != nil {
 		return nil, err
-	} else if taken {
-		return nil, ErrServerHostTaken
 	}
 
 	// Host-Key-Fingerprint absichern (MitM-Schutz, Trust-on-First-Use).
@@ -86,8 +89,14 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 	if err != nil {
 		return nil, fmt.Errorf("host-key auslesen: %w", err)
 	}
-	if req.ConfirmedFingerprint != "" && fp != req.ConfirmedFingerprint {
-		return nil, ErrFingerprintMismatch
+	if err := confirmFingerprint(req.ConfirmedFingerprint, fp); err != nil {
+		return nil, err
+	}
+	if _, err := s.admitMachine(req.Scope, fp, 0); err != nil {
+		return nil, err
+	}
+	if foreign {
+		return nil, ErrJoinRejected
 	}
 
 	server := &domain.Server{
@@ -136,7 +145,7 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 
 	rawConn, err := s.dialer.DialPassword(req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
 	if err != nil {
-		return nil, fmt.Errorf("login fehlgeschlagen: %w", err)
+		return nil, loginError(req.Scope, err)
 	}
 	conn := s.recorder.Record(rawConn, SessionContext{
 		Actor: req.Actor, Purpose: "join:" + req.Name, Host: req.Host, User: req.LoginUser,

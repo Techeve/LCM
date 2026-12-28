@@ -303,7 +303,7 @@ func (e *activationEnv) createUser(t *testing.T, username, email string, active 
 
 func TestMailInvitation(t *testing.T) {
 	env := newActivationEnv(t)
-	user := env.createUser(t, "neuer.user", "neu@example.com", false)
+	user := env.createUser(t, "neuer.user", "neu@example.com", true)
 
 	token, link, err := env.activation.Generate(user.ID, 0, "admin")
 	if err != nil {
@@ -320,7 +320,7 @@ func TestMailInvitation(t *testing.T) {
 	}
 
 	// Ohne E-Mail-Adresse: klare Fehlermeldung.
-	noMail := env.createUser(t, "ohne.mail", "", false)
+	noMail := env.createUser(t, "ohne.mail", "", true)
 	token2, link2, _ := env.activation.Generate(noMail.ID, 0, "admin")
 	if err := env.activation.MailInvitation(noMail.ID, token2, link2.ExpiresAt); !errors.Is(err, services.ErrUserNoEmail) {
 		t.Fatalf("erwartetes ErrUserNoEmail, bekam %v", err)

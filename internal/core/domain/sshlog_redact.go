@@ -21,3 +21,17 @@ var reHelperUserPassword = regexp.MustCompile(
 func RedactHelperUserPassword(cmd string) string {
 	return reHelperUserPassword.ReplaceAllString(cmd, "${1}"+helperUserPasswordRedacted+"${2}")
 }
+
+// reLapiPasswordMarker trifft das Passwort, das die Einrichtung der
+// CrowdSec-LAPI ausgibt. Im Skript selbst steht dort eine Shell-Variable, die
+// lesbar bleibt.
+var reLapiPasswordMarker = regexp.MustCompile(`(LCM-LAPI-PW:[ \t]*)[^\s$"'][^\s]*`)
+
+// RedactLapiPassword schwärzt das erzeugte LAPI-Passwort in einer Ausgabe.
+func RedactLapiPassword(s string) string {
+	return reLapiPasswordMarker.ReplaceAllString(s, "${1}"+helperUserPasswordRedacted)
+}
+
+// SSHOutputWithheld steht im SSH-Protokoll statt einer Ausgabe, die
+// Geheimnisse enthält.
+const SSHOutputWithheld = "(Ausgabe nicht protokolliert: sie enthält Geheimnisse)"

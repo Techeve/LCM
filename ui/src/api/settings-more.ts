@@ -273,6 +273,8 @@ export interface ScheduleEntry {
   group_id: number | null;
   next_run: string;
   enabled: boolean;
+  /** Der Ausdruck ist unlesbar, der Zeitplan läuft nie. */
+  invalid?: boolean;
   rules: ScheduleRule[];
 }
 
@@ -286,6 +288,7 @@ export function normaliseSchedules(raw: unknown): ScheduleEntry[] {
     group_id: idOrNull(s.group_id),
     next_run: text(s.next_run),
     enabled: flag(s.enabled),
+    invalid: flag(s.invalid),
     rules: items(s.rules).map((r) => ({ id: count(r.id), name: text(r.name), type: text(r.type), enabled: r.enabled !== false })),
   }));
 }

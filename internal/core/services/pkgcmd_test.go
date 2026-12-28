@@ -180,11 +180,11 @@ i | nginx | package | 1.20.1-1.5    | x86_64 | repo-oss
 }
 
 func TestApplyDnfUpgradesAndZypperUpdates(t *testing.T) {
-	pkgs := []domain.Package{{Name: "nginx", Version: "1.20.1-14.el9"}, {Name: "curl", Version: "7.76.1-23.el9"}}
+	pkgs := []domain.Package{{Name: "nginx", Version: "1:1.20.1-14.el9"}, {Name: "curl", Version: "7.76.1-23.el9"}}
 	applyDnfUpgrades(pkgs, `Last metadata expiration…
 nginx.x86_64   1:1.22.1-1.el9   appstream`)
-	if pkgs[0].CandidateVersion != "1.22.1-1.el9" || !pkgs[0].Outdated() {
-		t.Errorf("dnf-upgrade nicht übernommen (epoch entfernt?): %+v", pkgs[0])
+	if pkgs[0].CandidateVersion != "1:1.22.1-1.el9" || !pkgs[0].Outdated() {
+		t.Errorf("dnf-upgrade nicht übernommen (Epoche muss bleiben): %+v", pkgs[0])
 	}
 	if pkgs[1].CandidateVersion != "" {
 		t.Errorf("curl sollte kein update haben: %+v", pkgs[1])

@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -145,25 +144,27 @@ func volumeMountsMissingFromBinds(hostConfig map[string]json.RawMessage, mounts 
 // wieder. Das überholte Image löscht `docker image rm` ohne -f: Ist es noch
 // von einem anderen Container genutzt oder noch getaggt, bleibt es stehen.
 //
+// Die Create-Anfrage liest das Skript von stdin: Sie enthält die Umgebung des
+// Containers, und die gehört in keine Befehlszeile. Die Schritte davor lesen
+// deshalb aus /dev/null.
+//
 // Das Create geht per curl an den Docker-Socket. Das braucht Root-Zugriff auf den
 // Socket und läuft deshalb nicht im eingeschränkten Modus: curl steht dort nicht
 // auf der sudo-Whitelist (siehe restrictedAllowsRule). `docker system dial-stdio`
 // als Ersatz taugt nicht: Schließt stdin nach der Anfrage, bricht der Daemon sie
 // ab (HTTP 500 ohne Inhalt), und der Kanal müsste bis zur Antwort offen bleiben.
-func recreateScript(name, ref, oldImageID string, body []byte) string {
+func recreateScript(name, ref, oldImageID string) string {
 	n := shellQuote(name)
 	old := shellQuote(name + ".lcm-old")
-	payload := base64.StdEncoding.EncodeToString(body)
-	create := "printf %s " + shellQuote(payload) + " | base64 -d | " +
-		"curl -sS --fail --unix-socket /var/run/docker.sock -H 'Content-Type: application/json' " +
+	create := "curl -sS --fail --unix-socket /var/run/docker.sock -H 'Content-Type: application/json' " +
 		"-X POST --data-binary @- " + shellQuote("http://localhost/containers/create?name="+name) + " >/dev/null"
 	cleanup := "docker rm " + old + " >/dev/null"
 	if oldImageID != "" {
 		cleanup += "; docker image rm " + shellQuote(oldImageID) + " >/dev/null 2>&1 || true"
 	}
 	return strings.Join([]string{
-		"docker pull " + shellQuote(ref) + " >/dev/null || exit 1",
-		"docker stop " + n + " >/dev/null && docker rename " + n + " " + old + " || exit 1",
+		"docker pull " + shellQuote(ref) + " >/dev/null </dev/null || exit 1",
+		"docker stop " + n + " >/dev/null </dev/null && docker rename " + n + " " + old + " </dev/null || exit 1",
 		"if " + create + " && docker start " + n + " >/dev/null; then " + cleanup + ";" +
 			" else docker rm -f " + n + " >/dev/null 2>&1; docker rename " + old + " " + n + " >/dev/null;" +
 			" docker start " + n + " >/dev/null 2>&1; exit 1; fi",

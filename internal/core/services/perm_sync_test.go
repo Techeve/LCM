@@ -52,11 +52,11 @@ func TestRechteSollVergleichtVollstaendig(t *testing.T) {
 		want string
 	}{
 		{"stimmt", pathState{mode: 0o700, group: "app"}, ""},
-		{"gruppe geöffnet", pathState{mode: 0o770, group: "app"}, "chgrp -h 'app' '/srv/daten' && chmod 00700 '/srv/daten'"},
+		{"gruppe geöffnet", pathState{mode: 0o770, group: "app"}, "chgrp 'app' /proc/self/fd/9 && chmod 00700 /proc/self/fd/9"},
 		{"welt geöffnet", pathState{mode: 0o705, group: "app"}, "chmod 00700"},
 		{"setgid dazu", pathState{mode: 0o2700, group: "app"}, "chmod 00700"},
 		{"zu eng", pathState{mode: 0o500, group: "app"}, "chmod 00700"},
-		{"gruppe gewechselt", pathState{mode: 0o700, group: "users"}, "chgrp -h 'app' '/srv/daten'"},
+		{"gruppe gewechselt", pathState{mode: 0o700, group: "users"}, "chgrp 'app' /proc/self/fd/9"},
 	} {
 		got := strings.Join(hardenedFix(soll, &tc.is), " && ")
 		if tc.want == "" && got != "" {
@@ -71,7 +71,7 @@ func TestRechteSollVergleichtVollstaendig(t *testing.T) {
 	if got := hardenedFix(legacy, &pathState{mode: 0o750, group: "x"}); got != nil {
 		t.Errorf("ohne soll-modus ist 750 in ordnung: %v", got)
 	}
-	if got := hardenedFix(legacy, &pathState{mode: 0o755, group: "x"}); len(got) != 1 || got[0] != "chmod 00750 '/srv/alt'" {
+	if got := hardenedFix(legacy, &pathState{mode: 0o755, group: "x"}); len(got) != 1 || got[0] != "chmod 00750 /proc/self/fd/9" {
 		t.Errorf("ohne soll-modus fallen nur die welt-bits: %v", got)
 	}
 }
@@ -90,7 +90,7 @@ func TestRechteSollLaesstProfilMaskeStehen(t *testing.T) {
 	// die Maske bleibt beim chmod unangetastet (Gruppen-Ziffer 7).
 	widened := &pathState{mode: 0o770, group: "app", groupEntry: "rwx", mask: "rwx"}
 	got := strings.Join(hardenedFix(soll, widened), " && ")
-	if !strings.Contains(got, "chmod 00770 '/srv/daten' && setfacl -m g::r-x '/srv/daten'") {
+	if !strings.Contains(got, "chmod 00770 /proc/self/fd/9 && setfacl -m g::r-x /proc/self/fd/9") {
 		t.Errorf("gruppen-eintrag wird nicht zurückgenommen: %s", got)
 	}
 	// Welt-Bits auf einem Pfad mit ACL.

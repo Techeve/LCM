@@ -264,6 +264,20 @@ Demo mode can only be enabled via this flag (it is not a config.json field) and
 only takes effect when seeding a fresh database. A regular installation starts
 empty.
 
+For a **public** demo, where everyone signs in with a known administrator
+account, there is `--demo-public` (implies `--demo`). Visitors try out server
+management on the demo servers there, but change nothing on LCM itself.
+Blocked are:
+
+- accounts, passwords, second factors and API keys,
+- everything on the instance: settings, network ranges, certificates and Let's
+  Encrypt, mail, notification channels, backups, update, license, log level,
+  CVE database and the host LCM runs on,
+- connections to targets a visitor enters: adding or probing servers, port
+  scan, creating or changing applications (LCM fetches their version source).
+
+The server rejects every attempt with `demo.disabled`.
+
 ## Command-line options
 
 The binary knows only a few flags. Start-up and operating parameters live in

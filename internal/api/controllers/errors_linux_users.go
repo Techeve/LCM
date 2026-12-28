@@ -20,6 +20,7 @@ var (
 	errServerUserProtected   = apierr.Define(409, "server_user.protected", "this account is protected and cannot be changed in the user overview")
 	errServerUserManaged     = apierr.Define(409, "server_user.managed", "this account is distributed by LCM, remove it through the linux user management")
 	errServerUsernameInvalid = apierr.Define(400, "server_user.invalid_username", "invalid user name")
+	errServerUserUnknown     = apierr.Define(404, "server_user.unknown", "this account is not listed in the user overview of the server")
 )
 
 // linuxUserErrors ordnet die Fehler der Linux-Benutzer-Verwaltung zu.
@@ -47,6 +48,7 @@ var provisioningErrors = concat(
 		{services.ErrServerUserProtected, errServerUserProtected},
 		{services.ErrServerUserManaged, errServerUserManaged},
 		{services.ErrInvalidServerUsername, errServerUsernameInvalid},
+		{services.ErrServerUserUnknown, errServerUserUnknown},
 	},
 	activationErrors,
 )

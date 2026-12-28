@@ -35,7 +35,7 @@ func joinDockerServerWith(t *testing.T, env *testEnv, name string, extra map[str
 		env.Dialer.Responses[k] = v
 	}
 	// Eindeutiger Host je Name (Duplikat-Host-Prüfung im Join).
-	server, err := env.Servers.Join(services.JoinRequest{
+	server, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: name, Host: name + ".test", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})

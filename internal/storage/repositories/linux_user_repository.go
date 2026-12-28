@@ -28,6 +28,28 @@ func (r *LinuxUserRepository) Update(u *domain.LinuxUser) error {
 	return r.db.Save(u).Error
 }
 
+// UpdateRevokingLinks speichert wie Update und zieht in derselben Transaktion
+// die offenen Aktivierungslinks zurück.
+func (r *LinuxUserRepository) UpdateRevokingLinks(u *domain.LinuxUser) error {
+	return r.revoking(u.ID, func(tx *gorm.DB) error { return tx.Save(u).Error })
+}
+
+// revoking führt write aus und zieht in derselben Transaktion die offenen
+// Aktivierungslinks des Benutzers zurück.
+func (r *LinuxUserRepository) revoking(linuxUserID uint, write func(*gorm.DB) error) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := revokeOpenLinuxLinks(tx, linuxUserID); err != nil {
+			return err
+		}
+		return write(tx)
+	})
+}
+
+// revokeOpenLinuxLinks zieht alle noch nicht eingelösten Links zurück.
+func revokeOpenLinuxLinks(tx *gorm.DB, linuxUserID uint) error {
+	return tx.Where("linux_user_id = ? AND consumed_at IS NULL", linuxUserID).Delete(&domain.LinuxUserActivation{}).Error
+}
+
 func (r *LinuxUserRepository) FindByID(id uint) (*domain.LinuxUser, error) {
 	var u domain.LinuxUser
 	if err := r.db.Preload("SSHKeys").Preload("Servers").Preload("Groups").First(&u, id).Error; err != nil {
@@ -104,15 +126,19 @@ func (r *LinuxUserRepository) FindSSHKeyOwner(keyID uint) (uint, error) {
 	return key.LinuxUserID, nil
 }
 
-func (r *LinuxUserRepository) DeleteSSHKey(id uint) error {
-	res := r.db.Delete(&domain.LinuxUserSSHKey{}, id)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+// DeleteSSHKey entzieht einen Schlüssel. Offene Links des Besitzers verfallen
+// mit: Über sie ließe sich sofort wieder ein Zugang hinterlegen.
+func (r *LinuxUserRepository) DeleteSSHKey(id, owner uint) error {
+	return r.revoking(owner, func(tx *gorm.DB) error {
+		res := tx.Delete(&domain.LinuxUserSSHKey{}, id)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // ---- Zuordnung zu Servern / Gruppen -----------------------------------------
@@ -120,6 +146,25 @@ func (r *LinuxUserRepository) DeleteSSHKey(id uint) error {
 func (r *LinuxUserRepository) AssignToServer(linuxUserID, serverID uint) error {
 	lu := domain.LinuxUser{ID: linuxUserID}
 	return r.db.Model(&lu).Association("Servers").Append(&domain.Server{ID: serverID})
+}
+
+// FindReleased liefert den Benutzer, wenn der Aufrufer ihn auf seine Server
+// holen darf. Ein Gruppenverwalter darf das nur, wenn ein Admin den Benutzer
+// einer Servergruppe zugeordnet hat, die er verwaltet - direkte
+// Server-Zuordnungen geben nichts frei. Sonst ErrNotFound wie bei einer
+// unbekannten ID, damit sich der Katalog nicht abzählen lässt.
+func (r *LinuxUserRepository) FindReleased(scope AccessScope, id uint) (*domain.LinuxUser, error) {
+	q := r.db
+	if !scope.All {
+		q = q.Where("linux_users.id IN (SELECT glu.linux_user_id FROM server_group_linux_users glu"+
+			" JOIN server_group_managers sgm ON sgm.server_group_id = glu.server_group_id"+
+			" WHERE sgm.user_id = ?)", scope.UserID)
+	}
+	var u domain.LinuxUser
+	if err := q.First(&u, id).Error; err != nil {
+		return nil, translate(err)
+	}
+	return &u, nil
 }
 
 // DirectlyAssigned meldet, ob der Benutzer dem Server DIREKT zugeordnet
@@ -133,8 +178,10 @@ func (r *LinuxUserRepository) DirectlyAssigned(linuxUserID, serverID uint) (bool
 }
 
 func (r *LinuxUserRepository) RemoveFromServer(linuxUserID, serverID uint) error {
-	lu := domain.LinuxUser{ID: linuxUserID}
-	return r.db.Model(&lu).Association("Servers").Delete(&domain.Server{ID: serverID})
+	return r.revoking(linuxUserID, func(tx *gorm.DB) error {
+		lu := domain.LinuxUser{ID: linuxUserID}
+		return tx.Model(&lu).Association("Servers").Delete(&domain.Server{ID: serverID})
+	})
 }
 
 func (r *LinuxUserRepository) AssignToGroup(linuxUserID, groupID uint) error {
@@ -143,8 +190,15 @@ func (r *LinuxUserRepository) AssignToGroup(linuxUserID, groupID uint) error {
 }
 
 func (r *LinuxUserRepository) RemoveFromGroup(linuxUserID, groupID uint) error {
-	lu := domain.LinuxUser{ID: linuxUserID}
-	return r.db.Model(&lu).Association("Groups").Delete(&domain.ServerGroup{ID: groupID})
+	return r.revoking(linuxUserID, func(tx *gorm.DB) error {
+		lu := domain.LinuxUser{ID: linuxUserID}
+		return tx.Model(&lu).Association("Groups").Delete(&domain.ServerGroup{ID: groupID})
+	})
+}
+
+// RevokeActivations zieht die offenen Links eines Benutzers zurück.
+func (r *LinuxUserRepository) RevokeActivations(linuxUserID uint) error {
+	return revokeOpenLinuxLinks(r.db, linuxUserID)
 }
 
 // ForServer liefert alle aktiven LinuxUser (inkl. SSH-Keys), die auf dem
@@ -209,8 +263,9 @@ func (r *LinuxUserRepository) ClearAssignments(linuxUserID uint) error {
 
 // ---- Aktivierungslinks -------------------------------------------------------
 
-func (r *LinuxUserRepository) CreateActivation(a *domain.LinuxUserActivation) error {
-	return r.db.Create(a).Error
+// ReissueActivation legt einen neuen Link an und zieht die offenen zurück.
+func (r *LinuxUserRepository) ReissueActivation(a *domain.LinuxUserActivation) error {
+	return r.revoking(a.LinuxUserID, func(tx *gorm.DB) error { return tx.Create(a).Error })
 }
 
 func (r *LinuxUserRepository) FindActivationByTokenHash(hash string) (*domain.LinuxUserActivation, error) {
@@ -221,12 +276,40 @@ func (r *LinuxUserRepository) FindActivationByTokenHash(hash string) (*domain.Li
 	return &a, nil
 }
 
-func (r *LinuxUserRepository) MarkActivationConsumed(a *domain.LinuxUserActivation) error {
-	return r.db.Save(a).Error
+// RedeemActivation beansprucht den Link und speichert die Zugangsdaten in
+// EINER Transaktion. Ein leeres passwordEnc und ein nil-key lassen den
+// jeweiligen Teil unberührt. Der Benutzer wird darin neu gelesen: Eine Sperre
+// seit der ersten Prüfung gilt. Weitere offene Links verfallen.
+func (r *LinuxUserRepository) RedeemActivation(a *domain.LinuxUserActivation, passwordEnc string, key *domain.LinuxUserSSHKey) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := claim(tx, &domain.LinuxUserActivation{}, a.ID); err != nil {
+			return err
+		}
+		var owner domain.LinuxUser
+		if err := tx.Select("id", "active").First(&owner, a.LinuxUserID).Error; err != nil {
+			return translate(err)
+		}
+		if !owner.Active {
+			return ErrLinkSpent
+		}
+		if err := revokeOpenLinuxLinks(tx, a.LinuxUserID); err != nil {
+			return err
+		}
+		if passwordEnc != "" {
+			err := tx.Model(&domain.LinuxUser{}).Where("id = ?", a.LinuxUserID).
+				Updates(map[string]any{"password_enc": passwordEnc}).Error
+			if err != nil {
+				return err
+			}
+		}
+		if key == nil {
+			return nil
+		}
+		return tx.Create(key).Error
+	})
 }
 
-// UpdateFields aktualisiert einzelne Spalten (z.B. password_enc beim
-// Einlösen des Aktivierungslinks).
+// UpdateFields aktualisiert einzelne Spalten eines Linux-Benutzers.
 func (r *LinuxUserRepository) UpdateFields(id uint, fields map[string]any) error {
 	return r.db.Model(&domain.LinuxUser{}).Where("id = ?", id).Updates(fields).Error
 }

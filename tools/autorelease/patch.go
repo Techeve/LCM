@@ -17,7 +17,7 @@ const patchBranchPrefix = "hotfix/auto-"
 func (a *app) patchRelease(line string) error {
 	a.logf("== Patch-Release für %s ==", line)
 
-	open, found, err := a.openMergeRequestFrom(line, patchBranchPrefix)
+	open, found, err := a.openMergeRequestFrom(line, withPrefix(patchBranchPrefix))
 	if err != nil {
 		return err
 	}

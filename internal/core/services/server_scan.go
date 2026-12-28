@@ -9,6 +9,10 @@ import (
 	"LCM/internal/storage/repositories"
 )
 
+// memoryScanCmd: free übersetzt „Mem:“, auf einem deutschen Server steht dort
+// „Speicher:“.
+const memoryScanCmd = `LC_ALL=C free -m | awk '/^Mem:/{print $2" "$3}'`
+
 // diskUsageCmd liest Gesamt- und belegten Speicher des Root-Dateisystems in MB
 // ("total used"). Wird sowohl vom vollen System-Scan als auch vom stündlichen
 // Speicher-Snapshot des Health-Checks genutzt (parsebar via parseTwoInts).
@@ -179,7 +183,7 @@ func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResu
 	hw := scanHardware(strings.TrimSpace(run("cpu", "sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1")), run)
 	res.HardwareModel, res.CPUModel = hw.Model, hw.CPU
 	res.CPUCores, _ = strconv.Atoi(strings.TrimSpace(run("cores", "nproc")))
-	res.MemTotalMB, res.MemUsedMB = parseTwoInts(run("mem", "free -m | awk '/^Mem:/{print $2\" \"$3}'"))
+	res.MemTotalMB, res.MemUsedMB = parseTwoInts(run("mem", memoryScanCmd))
 	res.DiskTotalMB, res.DiskUsedMB = parseTwoInts(run("disk", diskUsageCmd))
 	res.DiskVolumes = parseDiskVolumes(run("volumes", diskVolumesCmd))
 	// Braucht Root: btrfs device stats und lvs verweigern sich dem
@@ -325,6 +329,11 @@ func zypperRepoProblem(out string) string {
 	return ""
 }
 
+// rpmInstalledCommand: Die Epoche steht wie bei dpkg vor der Version, nur wenn
+// das Paket eine hat („1:3.0.7-24.el9“, so schreibt auch dnf). Ohne sie gälte
+// jedes Paket mit Epoche gegen die Fix-Version als veraltet.
+const rpmInstalledCommand = `rpm -qa --qf '%{NAME} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE} %{ARCH} %{SOURCERPM}\n'`
+
 // scanPackagesAndRepos liest installierte Pakete (mit Update-Kandidaten) und
 // Paketquellen passend zur erkannten Paketverwaltung. Der dritte Wert nennt
 // den Fehler der Update-Prüfung, wenn der Update-Stand deshalb unbekannt ist.
@@ -333,12 +342,12 @@ func scanPackagesAndRepos(mgr string, run func(label, cmd string) string) ([]dom
 	var problem string
 	switch pkgFamily(mgr) {
 	case pkgDnf:
-		pkgs = parseRPMList(run("packages", "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n'"))
+		pkgs = parseRPMList(run("packages", rpmInstalledCommand))
 		var list string
 		list, problem = upgradeList(run, dnfBin(mgr)+" -q list --upgrades")
 		applyDnfUpgrades(pkgs, list)
 	case pkgZypper:
-		pkgs = parseRPMList(run("packages", "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n'"))
+		pkgs = parseRPMList(run("packages", rpmInstalledCommand))
 		var list string
 		list, problem = upgradeList(run, "zypper --non-interactive list-updates")
 		if problem == "" {
@@ -657,21 +666,35 @@ func unescapeMountpoint(s string) string {
 // auch entfernte Pakete, von denen nur die Konfiguration blieb (Status „rc"),
 // samt letzter Version. Als Bestand ergäbe das CVEs für Pakete, die es auf dem
 // Server nicht mehr gibt, und zu denen apt folgerichtig kein Update meldet.
-const dpkgInstalledFilter = `awk '$1 !~ /^.[cn]/ {print $2" "$3}'`
+const dpkgInstalledFilter = `awk '$1 !~ /^.[cn]/ {print $2" "$3" "$4" "$5}'`
 
-const dpkgInstalledCommand = `dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 2>/dev/null | ` + dpkgInstalledFilter
+const dpkgInstalledCommand = `dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version} ${source:Package} ${source:Version}\n' 2>/dev/null | ` + dpkgInstalledFilter
 
-// parseDpkgList parst "paket version"-Zeilen von dpkg-query.
+// parseDpkgList parst "paket version [quellpaket quellversion]"-Zeilen von
+// dpkg-query. pacman -Q nutzt dasselbe Format ohne die hinteren Spalten. Die
+// Angaben zur Quelle bleiben leer, wo sie denen des Pakets gleichen.
 func parseDpkgList(out string) []domain.Package {
 	var pkgs []domain.Package
 	for _, line := range strings.Split(out, "\n") {
-		name, version, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || name == "" {
+		f := strings.Fields(line)
+		if len(f) < 2 {
 			continue
 		}
-		pkgs = append(pkgs, domain.Package{Name: name, Version: version})
+		pkg := domain.Package{Name: f[0], Version: f[1]}
+		if len(f) >= 4 {
+			pkg.SourceName, pkg.SourceVersion = unlessEqual(f[2], pkg.Name), unlessEqual(f[3], pkg.Version)
+		}
+		pkgs = append(pkgs, pkg)
 	}
 	return dedupePackages(pkgs)
+}
+
+// unlessEqual liefert value, oder nichts, wenn es other gleicht.
+func unlessEqual(value, other string) string {
+	if value == other {
+		return ""
+	}
+	return value
 }
 
 // dedupePackages behält je Paketnamen den ersten Eintrag. Sicherheitsnetz für
@@ -691,8 +714,8 @@ func dedupePackages(pkgs []domain.Package) []domain.Package {
 	return out
 }
 
-// parseRPMList parst "name version-release"-Zeilen von `rpm -qa` (gleiches
-// Format wie dpkg: Name, Leerzeichen, Version) - für dnf/yum und zypper.
+// parseRPMList parst "name version-release architektur quellpaket"-Zeilen von
+// `rpm -qa` - für dnf/yum und zypper.
 //
 // Sonderfall gpg-pubkey: RPM führt JEDEN importierten Repository-Signatur-
 // schlüssel als Pseudo-Paket unter genau diesem Namen. Ein System mit mehreren
@@ -701,7 +724,30 @@ func dedupePackages(pkgs []domain.Package) []domain.Package {
 // gehören nicht in den Bestand; ungefiltert kollidieren sie am Unique-Index
 // (server_id, name) und ließen die gesamte Bestandsaufnahme scheitern.
 func parseRPMList(out string) []domain.Package {
-	return filterOutRPMPseudoPackages(parseDpkgList(out))
+	var pkgs []domain.Package
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		pkg := domain.Package{Name: f[0], Version: f[1]}
+		if len(f) >= 4 {
+			pkg.Arch, pkg.SourceName = f[2], unlessEqual(rpmSourceName(f[3]), pkg.Name)
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return filterOutRPMPseudoPackages(dedupePackages(pkgs))
+}
+
+// rpmSourceName liest den Namen aus dem Dateinamen des Quellpakets
+// ("openssl-3-3.1.4-1.1.src.rpm" → "openssl-3"): Hinter ihm stehen Version und
+// Release. Leer heißt: nicht bekannt.
+func rpmSourceName(sourceRPM string) string {
+	name := sourceRPM
+	for range 2 {
+		name = name[:max(strings.LastIndexByte(name, '-'), 0)]
+	}
+	return name
 }
 
 // rpmPseudoPackages sind Einträge, die `rpm -qa` listet, die aber keine
@@ -732,8 +778,7 @@ func stripRPMArch(nameArch string) string {
 	return nameArch
 }
 
-// stripEpoch entfernt ein führendes "N:" (RPM-Epoch), damit die Kandidaten-
-// version mit der (epochlosen) installierten Version vergleichbar bleibt.
+// stripEpoch entfernt ein führendes "N:" (Epoche).
 func stripEpoch(v string) string {
 	if i := strings.IndexByte(v, ':'); i >= 0 {
 		return v[i+1:]
@@ -742,7 +787,8 @@ func stripEpoch(v string) string {
 }
 
 // applyDnfUpgrades ergänzt Update-Kandidaten aus `dnf list --upgrades`.
-// Zeilenformat: "name.arch  [epoch:]version-release  repo".
+// Zeilenformat: "name.arch  [epoch:]version-release  repo". Die Epoche bleibt:
+// Die installierte Version trägt sie genauso (rpmInstalledCommand).
 func applyDnfUpgrades(pkgs []domain.Package, out string) {
 	byName := make(map[string]*domain.Package, len(pkgs))
 	for i := range pkgs {
@@ -755,7 +801,7 @@ func applyDnfUpgrades(pkgs []domain.Package, out string) {
 		}
 		name := stripRPMArch(fields[0])
 		if p, ok := byName[name]; ok {
-			p.CandidateVersion = stripEpoch(fields[1])
+			p.CandidateVersion = fields[1]
 		}
 	}
 }
@@ -978,10 +1024,17 @@ func applyUpgradable(pkgs []domain.Package, out string) {
 	}
 }
 
+// snap übersetzt die Kopfzeile seiner Listen, sie geriete sonst als Paket in den
+// Bestand.
+const (
+	snapListCmd        = "LC_ALL=C snap list 2>/dev/null || true"
+	snapRefreshListCmd = "LC_ALL=C snap refresh --list 2>/dev/null || true"
+)
+
 // scanSnaps liest die installierten Snaps samt verfügbarer Updates.
 func scanSnaps(run func(label, cmd string) string) []domain.SnapPackage {
-	snaps := parseSnapList(run("snaps", "snap list 2>/dev/null || true"))
-	applySnapRefresh(snaps, run("snap-refresh", "snap refresh --list 2>/dev/null || true"))
+	snaps := parseSnapList(run("snaps", snapListCmd))
+	applySnapRefresh(snaps, run("snap-refresh", snapRefreshListCmd))
 	return snaps
 }
 

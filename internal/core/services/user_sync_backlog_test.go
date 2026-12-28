@@ -114,7 +114,7 @@ func TestEntzogeneGruppenZuordnungEntferntKonto(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.settle()
-	env.requireRan(t, "userdel -r leaver")
+	env.requireRan(t, "lcm_remove_account leaver ")
 }
 
 // Wer über eine zweite Zuordnung weiterhin berechtigt ist, darf sein Konto
@@ -126,7 +126,7 @@ func TestWeiterhinBerechtigterBenutzerBehaeltKonto(t *testing.T) {
 	if err := env.LinuxUsers.AssignToGroup(repositories.ScopeAll(), userID, group.ID, nil, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, userID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, userID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	env.settle()
@@ -140,7 +140,7 @@ func TestWeiterhinBerechtigterBenutzerBehaeltKonto(t *testing.T) {
 	if len(env.recordedCommands()) == 0 {
 		t.Fatal("kein Abgleich nach dem Lösen der Gruppe")
 	}
-	if env.ranCommand("userdel -r bleiber") {
+	if env.ranCommand("lcm_remove_account bleiber ") {
 		t.Errorf("Konto entfernt, obwohl direkt zugeordnet: %v", env.recordedCommands())
 	}
 }
@@ -161,7 +161,7 @@ func TestServerVerlaesstGruppeUndVerliertKonto(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.settle()
-	env.requireRan(t, "userdel -r gastuser")
+	env.requireRan(t, "lcm_remove_account gastuser ")
 }
 
 // Der Kern des Rückstands: Ein Server, der im Moment der Änderung nicht
@@ -250,7 +250,7 @@ func TestEntzogenerZugangBleibtImRueckstand(t *testing.T) {
 	if _, err := env.Prov.DrainServer(server, "test"); err != nil {
 		t.Fatalf("Nachholen fehlgeschlagen: %v", err)
 	}
-	if !env.ranCommand("userdel -r weguser") {
+	if !env.ranCommand("lcm_remove_account weguser ") {
 		t.Errorf("Konto nicht nachträglich entfernt: %v", env.recordedCommands())
 	}
 }
@@ -307,5 +307,79 @@ func TestErneutEingestellterAuftragUeberlebtDieLaufendeAbarbeitung(t *testing.T)
 	}
 	if left, _ = env.Pending.ForServer(serverID); len(left) != 0 {
 		t.Errorf("unveränderter Auftrag nicht gelöscht: %+v", left)
+	}
+}
+
+// TestGruppeAufloesenEntferntKonten: Mit der Gruppe entfällt die Berechtigung -
+// die Konten müssen vom Server verschwinden.
+func TestGruppeAufloesenEntferntKonten(t *testing.T) {
+	env := newTestEnv(t)
+	_, group, userID := setupGroupUser(t, env, "web10", "projekt")
+	if err := env.LinuxUsers.AssignToGroup(repositories.ScopeAll(), userID, group.ID, nil, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+
+	env.Dialer.Reset()
+	if err := env.Groups.Disband(repositories.ScopeAll(), group.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	env.requireRan(t, "lcm_remove_account projekt ")
+}
+
+// TestEntzugBeiAbgeschaltetemSyncBleibtVorgemerkt: Der Server wird nicht
+// angefasst, der Entzug läuft aber, sobald der Sync wieder an ist.
+func TestEntzugBeiAbgeschaltetemSyncBleibtVorgemerkt(t *testing.T) {
+	env := newTestEnv(t)
+	server, group, userID := setupGroupUser(t, env, "web11", "weg")
+	if err := env.LinuxUsers.AssignToGroup(repositories.ScopeAll(), userID, group.ID, nil, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	setServerFields(t, env, server.ID, map[string]any{"user_sync_disabled": true})
+
+	env.Dialer.Reset()
+	if err := env.LinuxUsers.RemoveFromGroup(repositories.ScopeAll(), userID, group.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if got := env.recordedCommands(); len(got) != 0 {
+		t.Fatalf("server angefasst: %v", got)
+	}
+
+	setServerFields(t, env, server.ID, map[string]any{"user_sync_disabled": false})
+	enabled, err := env.Servers.Get(repositories.ScopeAll(), server.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := env.Prov.SyncUsers(enabled, "admin"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	env.requireRan(t, "lcm_remove_account weg ")
+}
+
+// TestVorgemerkterEntzugEntfaelltNachNeuerZuordnung: Wer inzwischen wieder
+// zugeordnet ist, behält sein Konto.
+func TestVorgemerkterEntzugEntfaelltNachNeuerZuordnung(t *testing.T) {
+	env := newTestEnv(t)
+	server, group, userID := setupGroupUser(t, env, "web12", "zurueck")
+	if err := env.LinuxUsers.AssignToGroup(repositories.ScopeAll(), userID, group.ID, nil, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if err := env.Pending.Queue(server.ID, "zurueck"); err != nil {
+		t.Fatal(err)
+	}
+
+	env.Dialer.Reset()
+	if _, err := env.Prov.SyncUsers(server, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if env.ranCommand("lcm_remove_account zurueck ") {
+		t.Errorf("zugeordnetes konto entfernt: %v", env.recordedCommands())
+	}
+	if entries, _ := env.Pending.ForServer(server.ID); len(entries) != 0 {
+		t.Errorf("auftrag liegt noch: %+v", entries)
 	}
 }

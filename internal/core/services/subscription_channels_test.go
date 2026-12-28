@@ -61,7 +61,7 @@ func newChannelEnv(t *testing.T, current string) (*SubscriptionService, *reposit
 		t.Fatal(err)
 	}
 	started := 0
-	svc.WithLcmHostRunner(func(name, script, actor string, after func(ok bool)) (*domain.Job, error) {
+	svc.WithLcmHostRunner(func(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error) {
 		started++
 		return &domain.Job{}, nil
 	})

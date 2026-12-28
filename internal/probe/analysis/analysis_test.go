@@ -132,6 +132,23 @@ func TestHTMLBerichtIstEineDateiOhneNetz(t *testing.T) {
 	}
 }
 
+// Der Hostname kommt aus dem Journal, und das kann von einem anderen Rechner
+// stammen: Er ist in der Seite Text, kein Markup.
+func TestHTMLBerichtMaskiertDenHostnamen(t *testing.T) {
+	d, r := loadExample(t)
+	d.Starts = append(d.Starts, journal.StartLine{Hostname: `</title><b id="x">host`})
+	var buf bytes.Buffer
+	if err := WriteHTML(&buf, r, d); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), `<b id="x">`) {
+		t.Error("der Hostname steht als Markup in der Seite")
+	}
+	if !strings.Contains(buf.String(), "&lt;/title&gt;&lt;b id=&#34;x&#34;&gt;host") {
+		t.Error("der Hostname fehlt in der Seite")
+	}
+}
+
 func TestQueryCSV(t *testing.T) {
 	from := time.Date(2026, 11, 7, 4, 2, 50, 0, time.Local)
 	to := time.Date(2026, 11, 7, 4, 3, 0, 0, time.Local)

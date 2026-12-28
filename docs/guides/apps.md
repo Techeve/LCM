@@ -58,9 +58,17 @@ Nextcloud als `php-fpm` - als alleiniges Kennzeichen wäre das wertlos.
 
 **Versionskommando** - `{path}` wird durch den Fundort ersetzt. Auch eine
 Versionsdatei ist damit abgedeckt: `cat {path}/VERSION`. Das Kommando läuft
-beim Scan als root auf jedem Server, auf dem ein Merkmal greift, und ist auf
+beim Scan auf jedem Server, auf dem ein Merkmal greift, und ist auf
 15 Sekunden begrenzt. Bleibt das Feld leer, meldet LCM nur, *dass* die
 Anwendung da ist.
+
+**Unter welchem Konto es läuft:** als root nur dann, wenn ausschließlich root
+die beteiligten Dateien ändern kann (Fundort samt dem, was direkt darin liegt,
+die Verzeichnisse darüber und die aufgerufenen Programme). Gehört davon etwas
+einem anderen Konto - `/opt/odoo` dem Benutzer `odoo`, die Nextcloud im
+Webroot `www-data` -, läuft das Kommando unter diesem Konto. Ist etwas für
+Gruppe oder alle beschreibbar, läuft es als `nobody`. Ein eigenes Kommando muss
+also mit den Rechten dieses Kontos auskommen.
 
 **Versions-Muster** - ein regulärer Ausdruck; die erste Klammergruppe ist die
 Version. `AdGuard Home, version v0.107.52` wird mit
@@ -136,7 +144,10 @@ Wer dauerhaft andere Erkennungsregeln braucht, legt einen eigenen Eintrag an.
   Katalog-Erkennung über Pfade und Programme läuft weiter.
 - **Im eingeschränkten Modus** läuft die Erkennung ohne root. Die Merkmale
   beantwortet das System auch so; ein Versionskommando, das root braucht,
-  bleibt ohne Antwort. Der Weg über den LCM-Helper stünde offen, hieße aber,
+  bleibt ohne Antwort. Weil sich das Konto dort nicht wechseln lässt, läuft
+  über Dateien eines anderen Kontos nur, was bloß liest (`cat`, `sed`, `ls`,
+  `grep`, `head`, `tail`, `sort`, `cut`, `tr`) - ein Programm der Anwendung
+  führt LCM dann nicht aus, und die Version bleibt leer. Der Weg über den LCM-Helper stünde offen, hieße aber,
   beliebige Kommandos durch dessen Whitelist zu lassen - genau das, was der
   eingeschränkte Modus verhindert.
 - **Sicherung und Update im eingeschränkten Modus**: Eigene Aktionen brauchen

@@ -339,6 +339,8 @@ paths:
       description: |-
         The plaintext key is contained ONLY in this response.
 
+        Browser session only: with an API key the call answers 400 `apikey.needs_session`.
+
         Required permission: `apikeys:manage`.
       requestBody:
         required: true
@@ -355,7 +357,6 @@ paths:
                   type: integer
       security:
       - sessionAuth: []
-      - apiKeyAuth: []
       responses:
         '200':
           description: Successful.
@@ -377,9 +378,10 @@ paths:
           type: string
       security:
       - sessionAuth: []
-      - apiKeyAuth: []
       description: |-
         Two-step: the first call REVOKES the key (immediately invalid, the entry stays visible with revoked=true as history); a second call on the already revoked key removes it permanently.
+
+        Browser session only: with an API key the call answers 400 `apikey.needs_session`.
 
         Required permission: `apikeys:manage`.
       responses:
@@ -640,6 +642,16 @@ paths:
       - Auth
       summary: Setup T O T P
       operationId: authCtrl_SetupTOTP
+      description: Requires the current password of the signed-in user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                current_password:
+                  type: string
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -681,6 +693,8 @@ paths:
           description: Not signed in.
         '403':
           description: No permission.
+        '503':
+          description: Too many password checks at the same time (`auth.password_busy`); does not count as a failed attempt.
   /api/v1/auth/login/2fa:
     post:
       tags:
@@ -3935,6 +3949,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Required: the checked host key fingerprint from the probe. Without it LCM answers 400 (server.fingerprint_required) with the fingerprint it found in params.fingerprint and does not log in."
                 restricted_access:
                   type: boolean
       security:
@@ -4013,7 +4028,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
-                  description: The certificate fingerprint (SHA-256) confirmed in the UI.
+                  description: "Required: the checked certificate fingerprint (SHA-256) from the probe. Without it LCM answers 400 (server.fingerprint_required)."
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -4059,6 +4074,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Required: the checked host key fingerprint from the probe. Without it LCM answers 400 (server.fingerprint_required) with the fingerprint it found in params.fingerprint and does not log in."
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -5099,7 +5115,7 @@ paths:
       summary: Start a port scan from LCM.
       operationId: portScanCtrl_Start
       description: |-
-        Starts the port scan as a job: TCP connect to a fixed list of common ports (plus the server's SSH and DSM port) at the addresses of the stored server - never at an address from the request; no body is read. At most four connections at a time, two seconds per port. Blocked in the public demo, demo servers are never contacted.
+        Starts the port scan as a job: TCP connect to a fixed list of common ports (plus the server's SSH and DSM port) at the addresses of the stored server - never at an address from the request; no body is read. An IPv6 address reported by the server is skipped if it belongs to another server or to LCM, private ones are only used for a host in a private network. At most four connections at a time, two seconds per port. Blocked in the public demo, demo servers are never contacted.
 
 
         Required permission: `servers:write`.
@@ -6928,6 +6944,7 @@ paths:
                   type: string
                 confirmed_fingerprint:
                   type: string
+                  description: "Required if the host key has changed; an unchanged key needs no confirmation. Without it LCM answers 400 (server.fingerprint_required)."
                 restricted_access:
                   type: boolean
       security:
@@ -7226,6 +7243,9 @@ paths:
 
         The setup interferes with services and system configuration; in restricted mode (sudo whitelist) it runs through the LCM helper. For operating an already installed tool, see /security-tool/manage.
 
+        Central credentials: without `settings:manage`, `remote` works only while
+        exactly one LAPI is stored, and `console` not at all.
+
         Required permission: `servers:write`.
       parameters:
       - name: id
@@ -7289,7 +7309,7 @@ paths:
         '401':
           description: Not signed in.
         '403':
-          description: No permission.
+          description: No permission - also for `console`, or for `remote` with several LAPIs, without `settings:manage`.
         '409':
           description: RouterOS device, or CrowdSec is not available on this distribution (pacman).
   /api/v1/servers/{id}/security-tool/bans:
@@ -8762,6 +8782,7 @@ paths:
       operationId: opsCtrl_CrowdSecLapiPicker
       description: |-
         CrowdSec LAPIs as a selection for the "Security tools" action (remote mode).
+        Without `settings:manage` the list is empty as soon as more than one LAPI is stored.
 
         Required permission: `servers:read`.
       security:
@@ -8780,7 +8801,7 @@ paths:
       - Servers
       summary: APT caches as a selection for the "Attach APT cache" rule and the server action (read view).
       operationId: opsCtrl_AptCachePicker
-      description: 'Required permission: `servers:read`.'
+      description: 'Required permission: `servers:read`. Without `settings:manage` the addresses come without credentials.'
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -9071,6 +9092,8 @@ paths:
           description: Not signed in.
         '403':
           description: No permission.
+        '404':
+          description: Log not found, also if the session belongs to no visible server.
   /api/v1/system/backups:
     get:
       tags:
@@ -9258,6 +9281,56 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
+          description: Successful.
+        '401':
+          description: Not signed in.
+        '403':
+          description: No permission.
+  /api/v1/system/backups/staged-restore:
+    get:
+      tags:
+      - System
+      summary: Shows the staged restore
+      operationId: opsCtrl_StagedRestore
+      description: 'Tells whether a restore will be applied on the next start, with the time it was staged and when it expires. A staged restore is valid for 24 hours.
+
+        Required permission: `backups:manage`.'
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          description: Successful.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  staged:
+                    type: boolean
+                  staged_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          description: Not signed in.
+        '403':
+          description: No permission.
+    delete:
+      tags:
+      - System
+      summary: Discards the staged restore
+      operationId: opsCtrl_DiscardStagedRestore
+      description: 'The staged restore will no longer be applied.
+
+        Required permission: `backups:manage`.'
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
           description: Successful.
         '401':
           description: Not signed in.
@@ -9940,7 +10013,8 @@ paths:
         return it, and removes it again. It runs within the request and needs
         no CA. The body may contain `names`, `dns_provider`, `dns_values` and
         `dns_check_nameservers` as in `PUT /system/acme`; whatever is missing
-        (a secret too) comes from the stored settings. Without a body the
+        (a secret too) comes from the stored settings. A stored secret is only used
+        with the unchanged address (`api_url`, `endpoint`). Without a body the
         stored settings apply.
 
 
@@ -10339,7 +10413,7 @@ paths:
       security:
       - sessionAuth: []
       - apiKeyAuth: []
-      description: 'Required permission: `users:write`.'
+      description: 'Required permission: `users:write`, plus `roles:write` when passing roles.'
       responses:
         '200':
           description: Successful.

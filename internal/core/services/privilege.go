@@ -219,7 +219,6 @@ func RestrictedProvisionScript(svcUser string) (string, error) {
 // eingeschränkten Modus zusätzlich zum User die sudoers-Whitelist und die
 // Shim-Wrapper anlegen. Ersetzt die NOPASSWD:ALL-Zeile des Voll-Modus.
 func restrictedProvisionScript(svcUser string) []string {
-	shim := sudoShimDir(svcUser)
 	steps := []string{
 		// Zielverzeichnis des Helpers sicherstellen: Alpine liefert
 		// /usr/local/sbin nicht mit, dort brach das Einschränken bisher mit
@@ -240,12 +239,19 @@ func restrictedProvisionScript(svcUser string) []string {
 		fmt.Sprintf("visudo -cf /etc/sudoers.d/%s.tmp >/dev/null", svcUser),
 		fmt.Sprintf("chmod 440 /etc/sudoers.d/%s.tmp", svcUser),
 		fmt.Sprintf("mv /etc/sudoers.d/%s.tmp /etc/sudoers.d/%s", svcUser, svcUser),
-		// Shim-Verzeichnis (gehört dem Service-User).
-		fmt.Sprintf("install -d -m 755 -o %s -g %s %s", svcUser, svcUser, shim),
 	}
+	return append(steps, shimSteps(svcUser)...)
+}
+
+// shimSteps legt Shim-Verzeichnis und Wrapper mit den Rechten des
+// Service-Users an: Er bestimmt über sein Home, als root folgte das Schreiben
+// jedem Link, den er dort hinlegt.
+func shimSteps(svcUser string) []string {
+	shim := sudoShimDir(svcUser)
+	parent := path.Dir(shim)
 	// Je erlaubtem Binary ein Wrapper `<shim>/<name>` → `sudo -n <name> "$@"`.
+	writes := []string{"mkdir -p " + shim, "cd " + shim}
 	for _, b := range allowedSudoBinaries {
-		wrapper := shim + "/" + b.name
 		// Der Helper wird von LCM selbst installiert, sein Pfad steht also
 		// fest - ihn absolut aufzurufen macht den wichtigsten Wrapper von der
 		// sudo-Pfadsuche unabhängig (zweite Absicherung neben secure_path,
@@ -256,13 +262,37 @@ func restrictedProvisionScript(svcUser string) []string {
 			target = lcmHelperPath
 		}
 		content := "#!/bin/sh\nexec sudo -n " + target + " \"$@\"\n"
-		steps = append(steps,
-			writeFileB64(content, wrapper),
-			fmt.Sprintf("chmod 755 %s", wrapper),
-			fmt.Sprintf("chown %s:%s %s", svcUser, svcUser, wrapper),
-		)
+		writes = append(writes, writeFileB64(content, b.name), "chmod 755 "+b.name)
 	}
-	return steps
+	return []string{
+		// Frühere Stände ließen das Verzeichnis darüber root gehören.
+		// -h ändert einen untergeschobenen Link selbst, nicht sein Ziel.
+		chownDirStep(svcUser, parent),
+		asServiceUser(svcUser, strings.Join(writes, " && ")),
+	}
+}
+
+// chownDirStep gibt dem Service-User ein vorhandenes Verzeichnis in seinem
+// Home zurück. -h ändert einen untergeschobenen Link selbst, nicht sein Ziel.
+func chownDirStep(svcUser, dir string) string {
+	return fmt.Sprintf("{ [ ! -d %[1]s ] || chown -h %[2]s:%[2]s %[1]s; }", dir, svcUser)
+}
+
+// serviceKeySteps hinterlegt den LCM-Schlüssel beim Service-User - mit dessen
+// Rechten: Er bestimmt über sein Home.
+func serviceKeySteps(svcUser, pubLine string) []string {
+	dir := "/home/" + svcUser + "/.ssh"
+	file := dir + "/authorized_keys"
+	script := fmt.Sprintf("umask 077 && mkdir -p %[1]s && chmod 700 %[1]s && rm -f %[2]s && "+
+		"printf '%%s\\n' %[3]s > %[2]s && chmod 600 %[2]s", dir, file, shellQuote(pubLine))
+	return []string{chownDirStep(svcUser, dir), asServiceUser(svcUser, script)}
+}
+
+// asServiceUser führt script als Service-User aus (BusyBox hat nur su).
+func asServiceUser(svcUser, script string) string {
+	q := shellQuote(script)
+	return fmt.Sprintf("{ if command -v runuser >/dev/null 2>&1; then runuser -u %[1]s -- /bin/sh -c %[2]s; "+
+		"else su -s /bin/sh %[1]s -c %[2]s; fi; }", svcUser, q)
 }
 
 // realBinaryExists baut den Shell-Test „das ECHTE Binary <name> ist
@@ -322,7 +352,7 @@ func restrictedRollbackScript(svcUser string) string {
 		fmt.Sprintf("printf '%%s ALL=(ALL) NOPASSWD:ALL\\n' %s > /etc/sudoers.d/%s", svcUser, svcUser),
 		fmt.Sprintf("chmod 440 /etc/sudoers.d/%s", svcUser),
 		fmt.Sprintf("rm -f /etc/sudoers.d/%s.tmp", svcUser),
-		fmt.Sprintf("rm -rf %s", sudoShimDir(svcUser)),
+		asServiceUser(svcUser, "rm -rf "+sudoShimDir(svcUser)),
 	}, "; ")
 }
 
@@ -342,6 +372,24 @@ func privRunStdin(server *domain.Server, cmd, stdin string) string {
 		return privRun(server, cmd)
 	}
 	return restrictedPathPrelude(server.ServiceUser) + " sh -c " + shellQuote(cmd)
+}
+
+// rootSecretCmd führt ein Skript mit Root-Rechten aus, das genau ein Geheimnis
+// braucht: Es kommt als erste Zeile von stdin und steht dem Skript als
+// $LCM_LINE zur Verfügung - nicht in den Prozessargumenten, nicht im sudo-Log
+// und nicht im SSH-Protokoll. Ohne Geheimnis ist es privRun.
+func rootSecretCmd(server *domain.Server, script, secret string) (cmd, stdin string) {
+	if secret == "" {
+		return privRun(server, script), ""
+	}
+	stdin = secret + "\n"
+	return rootStdinCmd(server, readSecretLine+detachBackgroundFDs(script), stdin), stdin
+}
+
+// pipeSecret reicht $LCM_LINE an ein Helper-Kommando weiter. printf ist in der
+// Shell eingebaut und erscheint nicht in der Prozessliste.
+func pipeSecret(cmd string) string {
+	return `printf '%s\n' "$LCM_LINE" | ` + cmd
 }
 
 // restrictedSkipNote begründet im Job, warum ein Regeltyp im eingeschränkten

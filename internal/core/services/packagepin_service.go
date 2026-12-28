@@ -268,10 +268,14 @@ func (s *ServerService) PinKernelPreset(scope repositories.AccessScope, id uint,
 // serverspezifisch). Ohne verdrahteten Speicher: leer, damit alle
 // paketbezogenen Jobs auch in schlanken Tests laufen.
 func (s *ServerService) effectivePins(server *domain.Server) []domain.PackagePin {
-	if s.pins == nil || server.IsProxmox() {
+	return effectivePinsOf(s.pins, server)
+}
+
+func effectivePinsOf(repo *repositories.PackagePinRepository, server *domain.Server) []domain.PackagePin {
+	if repo == nil || server.IsProxmox() {
 		return nil
 	}
-	pins, err := s.pins.ListForServer(server.ID)
+	pins, err := repo.ListForServer(server.ID)
 	if err != nil {
 		return nil
 	}

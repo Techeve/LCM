@@ -79,19 +79,23 @@ file; `/etc/fail2ban` remains if it still holds foreign configuration.
 CrowdSec is installed via the official packagecloud.io repo (or the Alpine
 community repo).
 
-:::caution[Not every distribution release is available there]
-The repo script enters the running distribution release and reports success
-even when no packages exist for it - on **Debian 13 (trixie)** that is the
-case, the suite answers with 404. What then gets installed is the
-distribution's own version, which can be several years old. LCM therefore
-reports the **installed version** in the job and warns when the package does
-not come from the vendor repo. If you need a current release, set up the repo
-manually following the CrowdSec instructions.
+:::note[Not every distribution release is available there]
+For some releases the vendor has no packages in its repo: **Debian 13** and
+**Ubuntu 26.04** have no suite, **EL 10**, **Fedora** and **openSUSE** have an
+empty repo. LCM detects this and uses the vendor's generic repo with the same
+packages instead. The job reports the **installed version**.
+
+If an earlier run left a broken package source on such a server that made
+every `apt-get update` fail, running the setup again repairs it. This also
+covers the switch from the older distribution package; LCM reinstalls the
+enabled rules.
 :::
 
 LCM then configures, depending on your choice:
 
-- the selected **collections** (`cscli collections install crowdsecurity/sshd …`),
+- the selected **collections** (`cscli collections install crowdsecurity/sshd …`);
+  if a collection or the bouncer cannot be installed, the job ends as failed
+  and names the part,
 - the optional **firewall bouncer** - automatically
   `crowdsec-firewall-bouncer-nftables` if `nft` is present, otherwise
   `crowdsec-firewall-bouncer-iptables`,
@@ -112,9 +116,11 @@ LCM then configures, depending on your choice:
       - "198.51.100.0/24"
   ```
 
-Secrets (LAPI password, console key) are **transferred base64-encoded** and only
-decoded on the target; they land in `/etc/crowdsec/local_api_credentials.yaml`
-with `chmod 600`.
+Secrets (LAPI password, console key) reach the server on **standard input** and
+appear in no command, neither in the process list nor in the SSH log. The LAPI
+password ends up in `/etc/crowdsec/local_api_credentials.yaml` with `chmod 600`.
+`cscli console enroll` accepts the console key only as an argument, so it is
+visible on the server during that one call.
 
 ## The three LAPI modes
 
@@ -127,6 +133,11 @@ three bindings:
 | **Local** (`local`) | Each server runs its own LAPI (standalone). Ideal for single, isolated hosts. | none |
 | **Central LAPI** (`remote`) | Servers report to a shared LAPI - shared ban lists for all connected to it. With several LAPIs, one is chosen. | at least one LAPI under *Settings → CrowdSec*; the machine must be registered there (`cscli machines add`) |
 | **CrowdSec Console** (`console`) | Additionally connect to CrowdSec's cloud console (`cscli console enroll`). | enrollment key under *Settings → CrowdSec* |
+
+The central credentials apply to the whole instance. Users who may not manage
+the settings (role *Manager*) can connect a server to the central LAPI as long
+as exactly one is stored. With several LAPIs, and for the console, an
+administrator sets up the connection.
 
 If you pick *remote* or *console* without stored credentials, LCM aborts the
 action **before** the job starts with a clear message - no half-configured server
@@ -166,8 +177,16 @@ Step by step:
 4. From now on, managed servers can enroll in **remote mode** with no further
    input: just *Actions → Security tools → CrowdSec → Central LAPI*.
 
-The plaintext password is replaced by `LCM-LAPI-PW: ********` in the job log - it
-then exists only encrypted in the settings. (LCM host only, Debian/Ubuntu/apt only.)
+The plain-text password is blacked out in the job log and in the SSH log - afterwards
+it exists only encrypted in the settings. (LCM host only, Debian/Ubuntu/apt only.)
+
+:::caution[The LAPI speaks http]
+LCM sets up the LAPI without TLS. The machine password and the reports of the
+servers cross the network unencrypted. Use it only inside a trusted network or
+VPN. For https, configure a certificate in CrowdSec that the servers trust and
+change the address under *Settings → CrowdSec* to `https://…`. Then connect the
+servers again.
+:::
 
 :::caution[Make the LAPI port reachable]
 In remote mode servers connect to **port 8080** of the LCM host. Open the port in

@@ -192,9 +192,27 @@ func (r *DBRefresher) storeDigest(digest string) {
 	if digest == "" {
 		return
 	}
-	if err := os.WriteFile(r.path(dbDigestName), []byte(digest+"\n"), 0o644); err != nil { //nolint:gosec // kein Geheimnis, liegt neben der Datenbank
+	if err := replaceFile(r.path(dbDigestName), []byte(digest+"\n")); err != nil {
 		slog.Warn("trivy db: digest nicht gespeichert", "error", err)
 	}
+}
+
+// replaceFile schreibt über eine neue Datei und rename. Im Cache darf auch
+// der eingesperrte Scanner schreiben, LCM dagegen überall: Ein direktes
+// Schreiben folgte einem dort untergeschobenen Link nach draußen, rename
+// ersetzt den Link selbst.
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // nach dem rename gibt es sie nicht mehr
+	// Kein Geheimnis, liegt neben der Datenbank und ist wie sie lesbar.
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Chmod(0o644), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (r *DBRefresher) path(name string) string { return filepath.Join(r.cacheDir, name) }

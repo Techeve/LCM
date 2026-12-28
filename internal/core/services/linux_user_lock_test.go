@@ -30,7 +30,7 @@ func lockTestSetup(t *testing.T) (*testEnv, uint, *domain.LinuxUser) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(server, u.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), server, u.ID, "admin"); err != nil {
 		t.Fatalf("zuordnen: %v", err)
 	}
 	return env, serverID, u
@@ -68,7 +68,7 @@ func TestDeaktivierterBenutzerWirdGesperrt(t *testing.T) {
 	}
 	// Das ausgeführte Kommando muss die drei Sperr-Schritte enthalten.
 	joined := strings.Join(env.Dialer.Commands, "\n")
-	for _, must := range []string{"usermod -L", "passwd -l", "authorized_keys", "rm -f /etc/sudoers.d/lcm-" + u.Username} {
+	for _, must := range []string{"lcm_lock_account " + u.Username + " ", "authorized_keys"} {
 		if !strings.Contains(joined, must) {
 			t.Errorf("Sperr-Kommando ohne %q:\n%s", must, joined)
 		}
@@ -96,7 +96,7 @@ func TestDeaktivierterBenutzerLaeuftAbUndVerliertProfilgruppen(t *testing.T) {
 		t.Fatalf("sync (deaktiviert): %v", err)
 	}
 	locked := strings.Join(env.Dialer.Commands, "\n")
-	for _, must := range []string{"usermod -e 1 " + u.Username, "gpasswd -d " + u.Username} {
+	for _, must := range []string{"lcm_lock_account " + u.Username + " "} {
 		if !strings.Contains(locked, must) {
 			t.Errorf("Sperr-Kommando ohne %q:\n%s", must, locked)
 		}
@@ -123,7 +123,7 @@ func TestDeprovisionEhrlichBeiFehlschlag(t *testing.T) {
 
 	// Das Zielsystem lässt das Entfernen scheitern (wie Alpine ohne userdel:
 	// das Skript endet dank Nachweis-Prüfung mit exit 1).
-	env.Dialer.Responses["if id -u "+u.Username] = sshx.FakeResponse{
+	env.Dialer.Responses["lcm_remove_account "+u.Username] = sshx.FakeResponse{
 		Output: "konto " + u.Username + " besteht weiterhin - entfernen fehlgeschlagen", ExitCode: 1,
 	}
 
@@ -181,7 +181,7 @@ func TestRemoveFromServersTeilmenge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Prov.AssignLinuxUserToServer(srvB, u.ID, "admin"); err != nil {
+	if err := env.Prov.AssignLinuxUserToServer(repositories.ScopeAll(), srvB, u.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 

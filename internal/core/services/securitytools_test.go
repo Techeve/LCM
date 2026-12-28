@@ -76,12 +76,12 @@ func TestFail2banInstallScript(t *testing.T) {
 
 func TestCrowdsecInstallScript(t *testing.T) {
 	// pacman: nicht unterstützt.
-	if _, err := crowdsecInstallScript(false, pkgPacman, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", Collections: []string{"crowdsecurity/sshd"}, LapiMode: "local"}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecUnsupported) {
+	if _, _, err := crowdsecInstallScript(false, pkgPacman, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", Collections: []string{"crowdsecurity/sshd"}, LapiMode: "local"}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecUnsupported) {
 		t.Fatalf("pacman sollte ErrCrowdSecUnsupported liefern, bekam %v", err)
 	}
 	// apt, Bouncer + Collection + lokale LAPI + Allowlist.
 	in := SecurityToolInput{Tool: "crowdsec", Bouncer: true, Collections: []string{"crowdsecurity/sshd"}, LapiMode: "local"}
-	s, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, in, CrowdSecConfig{})
+	s, _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, in, CrowdSecConfig{})
 	if err != nil {
 		t.Fatalf("crowdsec apt: %v", err)
 	}
@@ -91,19 +91,19 @@ func TestCrowdsecInstallScript(t *testing.T) {
 		}
 	}
 	// remote-LAPI ohne Zugang → Fehler.
-	if _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecLapiMissing) {
+	if _, _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecLapiMissing) {
 		t.Fatalf("remote ohne Zugang sollte ErrCrowdSecLapiMissing liefern, bekam %v", err)
 	}
 	// remote-LAPI mit Zugang → schreibt credentials.
-	s2, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: "secret"})
+	s2, _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "remote", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: "secret"})
 	if err != nil {
 		t.Fatalf("remote mit Zugang: %v", err)
 	}
-	if !strings.Contains(s2, "local_api_credentials.yaml") || !strings.Contains(s2, "base64 -d") {
+	if !strings.Contains(s2, "local_api_credentials.yaml") || !strings.Contains(s2, `"$LCM_LINE"`) || strings.Contains(s2, "secret") {
 		t.Fatalf("remote-LAPI-Skript unvollständig:\n%s", s2)
 	}
 	// console ohne Key → Fehler.
-	if _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "console", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecConsoleMissing) {
+	if _, _, err := crowdsecInstallScript(false, pkgApt, "10.0.0.5", nil, SecurityToolInput{Tool: "crowdsec", LapiMode: "console", Collections: []string{"crowdsecurity/sshd"}}, CrowdSecConfig{}); !errors.Is(err, ErrCrowdSecConsoleMissing) {
 		t.Fatalf("console ohne Key sollte ErrCrowdSecConsoleMissing liefern, bekam %v", err)
 	}
 }
@@ -151,11 +151,61 @@ whitelist:
 
 // TestCrowdSecConfigureChecksBeforeRestart: Eine ungültige Konfiguration muss
 // den Job scheitern lassen, statt „eingerichtet" zu melden und den laufenden
-// Dienst zu stoppen.
+// Dienst zu stoppen. Die Prüfung läuft auch mit dem CrowdSec der Distribution
+// (Debian: 1.4.6), das außer -c und -t kaum einen Schalter kennt.
 func TestCrowdSecConfigureChecksBeforeRestart(t *testing.T) {
-	check := strings.Index(crowdsecConfigureBody, "crowdsec -c /etc/crowdsec/config.yaml -t -error")
-	reload := strings.Index(crowdsecConfigureBody, "systemctl reload crowdsec")
-	if check < 0 || reload < check {
-		t.Fatalf("Prüfung fehlt oder steht hinter dem Neustart:\n%s", crowdsecConfigureBody)
+	const oldCrowdsec = `#!/bin/sh
+[ "$1 $3" = "-c -t" ] && [ $# = 3 ] || { echo "flag provided but not defined: $4" >&2; exit 2; }
+echo "Meldung der Prüfung" >&2
+exit "$CROWDSEC_EXIT"
+`
+	for exit, wantRestart := range map[string]bool{"0": true, "1": false} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"crowdsec":   oldCrowdsec,
+			"cscli":      "#!/bin/sh\n",
+			"systemctl":  "#!/bin/sh\necho \"$@\" >>\"" + dir + "/dienst\"\n",
+			"rc-service": "#!/bin/sh\n",
+		} {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh", "-c", shellVars("LAPI_MODE", "", "IPS", "10.0.0.5")+
+			strings.ReplaceAll(crowdsecConfigureBody, "/etc/crowdsec", dir))
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CROWDSEC_EXIT="+exit)
+		out, err := cmd.CombinedOutput()
+		_, statErr := os.Stat(filepath.Join(dir, "dienst"))
+		if restarted := statErr == nil; restarted != wantRestart || (err == nil) != wantRestart {
+			t.Errorf("prüfung endet mit %s: fehler %v, dienst angefasst %v\n%s", exit, err, restarted, out)
+		}
+		if showsReason := strings.Contains(string(out), "Meldung der Prüfung"); showsReason == wantRestart {
+			t.Errorf("prüfung endet mit %s: meldung gezeigt %v\n%s", exit, showsReason, out)
+		}
+	}
+}
+
+// Ein Modus bekommt nur die Zugangsdaten, die er braucht: Auf den Server
+// gelangt nichts, was er für die gewählte Anbindung nicht verwendet.
+func TestCrowdsecSkriptEnthaeltNurDieZugangsdatenDesModus(t *testing.T) {
+	cfg := CrowdSecConfig{LapiURL: "http://lapi.example:8080", LapiLogin: "srv1", LapiPassword: "lapi-geheim", ConsoleKey: "konsolenschluessel123"}
+	fremd := []string{cfg.LapiPassword, helperB64(cfg.LapiPassword), cfg.ConsoleKey, cfg.LapiURL}
+	for _, mode := range []string{"", "local"} {
+		for _, restricted := range []bool{false, true} {
+			script, _, err := crowdsecInstallScript(restricted, pkgApt, "10.0.0.5", nil,
+				SecurityToolInput{Tool: "crowdsec", LapiMode: mode, Collections: []string{"crowdsecurity/sshd"}}, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, wert := range fremd {
+				if strings.Contains(script, wert) {
+					t.Errorf("modus %q (eingeschränkt %v): skript enthält %q", mode, restricted, wert)
+				}
+			}
+		}
 	}
 }

@@ -20,6 +20,9 @@ var (
 	ErrActivationExpired = errors.New("aktivierungslink ist abgelaufen oder bereits verwendet")
 	// ErrUserNoEmail: für den Mail-Versand fehlt die E-Mail-Adresse am User.
 	ErrUserNoEmail = errors.New("der benutzer hat keine e-mail-adresse hinterlegt")
+	// ErrActivationAccountBlocked: Gesperrte und Systemkonten könnten den Link
+	// nicht einlösen.
+	ErrActivationAccountBlocked = errors.New("für gesperrte konten und systemkonten gibt es keinen aktivierungslink")
 )
 
 // ActivationService erstellt und löst zeitlich begrenzte Aktivierungslinks
@@ -92,11 +95,19 @@ func clampActivationTTL(ttl time.Duration) time.Duration {
 // bewusst kurz, der Link kommt per Mail.
 const PasswordResetTTL = time.Hour
 
+// Wer die Adresse kennt, darf das Postfach nicht beliebig füllen: So viele
+// offene Links bekommt ein Konto je PasswordResetTTL höchstens.
+const maxOpenResetLinks = 3
+
 // Generate erstellt einen Aktivierungslink für einen User und liefert das
 // Klartext-Token (einmalig - nur der Hash wird gespeichert).
 func (s *ActivationService) Generate(userID uint, ttl time.Duration, actor string) (string, *domain.ActivationLink, error) {
-	if _, err := s.users.FindByID(userID); err != nil {
+	user, err := s.users.FindByID(userID)
+	if err != nil {
 		return "", nil, err
+	}
+	if !user.Active || user.IsSystem {
+		return "", nil, ErrActivationAccountBlocked
 	}
 	// TTL begrenzen: 0/negativ → Standard; über der Obergrenze → Obergrenze.
 	// Vorher gab es KEINE Obergrenze - ein Link mit Ablauf im Jahr 2140 war
@@ -108,34 +119,27 @@ func (s *ActivationService) Generate(userID uint, ttl time.Duration, actor strin
 		TokenHash: hashToken(token),
 		ExpiresAt: time.Now().Add(ttl),
 	}
-	if err := s.links.Create(link); err != nil {
+	// Ein neu ausgestellter Link ersetzt die bisherigen. Der öffentliche
+	// Passwort-Reset tut das bewusst NICHT: Sonst könnte jeder, der die
+	// Adresse kennt, eine offene Einladung entwerten.
+	if err := s.links.Reissue(link); err != nil {
 		return "", nil, err
 	}
 	s.audit.Log(actor, "user.activation-link", "user", userID, "")
 	return token, link, nil
 }
 
-// Consume löst einen Aktivierungslink ein: setzt das Passwort des Users
-// und aktiviert ihn. Öffentlicher Endpunkt (kein Login nötig).
+// Consume löst einen Aktivierungslink ein und setzt das Passwort des Users.
+// Öffentlicher Endpunkt (kein Login nötig). Ein Link entsperrt kein Konto.
 func (s *ActivationService) Consume(token, newPassword string) (*domain.User, error) {
-	link, err := s.links.FindByTokenHash(hashToken(token))
+	link, owner, err := s.redeemable(token)
 	if err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, ErrActivationInvalid
-		}
 		return nil, err
-	}
-	if !link.Usable(time.Now()) {
-		return nil, ErrActivationExpired
 	}
 	// Policy erst NACH der Token-Prüfung: sonst verriete die Fehlermeldung,
 	// ob ein Token gültig ist, ohne dass der Aufrufer eines besitzt.
 	// Der Kontoinhaber ist über den Link bekannt - damit greifen auch die
 	// personenbezogenen Prüfungen (kein eigener Name im Passwort).
-	owner, err := s.users.FindByID(link.UserID)
-	if err != nil {
-		return nil, err
-	}
 	if err := EnforcePasswordPolicy(newPassword, PasswordIdentity{
 		Username: owner.Username, Email: owner.Email,
 		FirstName: owner.FirstName, LastName: owner.LastName,
@@ -146,24 +150,41 @@ func (s *ActivationService) Consume(token, newPassword string) (*domain.User, er
 	if err != nil {
 		return nil, err
 	}
-	if err := s.users.UpdateFields(link.UserID, map[string]any{
+	err = s.links.Redeem(link, map[string]any{
 		"password_hash":        hash,
-		"active":               true,
 		"must_change_password": false,
 		// KRITISCH: entwertet alle bestehenden Sessions und API-Keys. Fehlte
 		// dieser Zeitstempel, überlebte ein gestohlenes Token genau den
 		// Vorgang, der die Kompromittierung beenden soll.
 		"password_changed_at": time.Now(),
-	}); err != nil {
-		return nil, err
+	})
+	if errors.Is(err, repositories.ErrLinkSpent) {
+		return nil, ErrActivationExpired
 	}
-	now := time.Now()
-	link.ConsumedAt = &now
-	if err := s.links.MarkConsumed(link); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	s.audit.Log("self-service", "user.activate", "user", link.UserID, "")
 	return s.users.FindByID(link.UserID)
+}
+
+// redeemable liefert Link und Konto, wenn der Link jetzt einlösbar ist.
+func (s *ActivationService) redeemable(token string) (*domain.ActivationLink, *domain.User, error) {
+	link, err := s.links.FindByTokenHash(hashToken(token))
+	if errors.Is(err, repositories.ErrNotFound) {
+		return nil, nil, ErrActivationInvalid
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	owner, err := s.users.FindByID(link.UserID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !link.Usable(time.Now()) || !link.Opens(owner) {
+		return nil, nil, ErrActivationExpired
+	}
+	return link, owner, nil
 }
 
 func hashToken(token string) string {
@@ -237,7 +258,10 @@ func (s *ActivationService) RequestPasswordReset(email string) error {
 		TokenHash: hashToken(token),
 		ExpiresAt: time.Now().Add(PasswordResetTTL),
 	}
-	if err := s.links.Create(link); err != nil {
+	// Über der Grenze still wie bei unbekannter Adresse; die schon
+	// verschickten Links gelten weiter.
+	created, err := s.links.CreateUnlessFlooded(link, time.Now().Add(-PasswordResetTTL), maxOpenResetLinks)
+	if err != nil || !created {
 		return err
 	}
 	body := fmt.Sprintf(`Hallo %s,

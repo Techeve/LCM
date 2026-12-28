@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strconv"
@@ -214,6 +215,7 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 			// (R2-013).
 			fields["firewall_active"] = false
 			fields["firewall_allowed_ports"] = ""
+			fields["firewall_found"] = ""
 		}
 		if tool != "" {
 			be := firewallBackendOf(server, tool)
@@ -229,6 +231,14 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 				// Zeile für immer stehen (R2-013, zweite Hälfte).
 				if !active {
 					fields["firewall_allowed_ports"] = ""
+					fields["firewall_found"] = ""
+				}
+				// nftables: alles, was eingehend freigegeben ist, auch ohne
+				// LCM-Tabelle - das sperrte LCM beim Anwenden sonst aus.
+				if tool == domain.FirewallToolNftables {
+					rules := parseNftRuleset(out, cmp.Or(server.SSHPort, 22))
+					fields["firewall_allowed_ports"] = firewallRulesPortsCSV(rules)
+					fields["firewall_found"] = firewallRulesJSON(rules)
 				}
 				// Nur ufw: die Legacy-Portliste aus dem Status rekonstruieren
 				// (Freigaben ohne den immer offenen SSH-Port, als CSV). Ist ufw
@@ -250,6 +260,16 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 						})
 					}
 					fields["firewall_allowed_ports"] = strings.Join(extra, ",")
+					ports := make([]int, 0, len(extra))
+					for _, p := range extra {
+						if n, err := strconv.Atoi(p); err == nil {
+							ports = append(ports, n)
+						}
+					}
+					fields["firewall_found"] = ""
+					if active {
+						fields["firewall_found"] = firewallRulesJSON(ufwFound(out, ports))
+					}
 				}
 			}
 		}

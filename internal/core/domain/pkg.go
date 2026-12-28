@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"time"
 
 	"gorm.io/gorm"
@@ -20,6 +21,16 @@ type Package struct {
 	ServerRef string `gorm:"not null;index:idx_pkg_server_name,unique" json:"-"`
 	Name      string `gorm:"not null;index:idx_pkg_server_name,unique" json:"name"`
 	Version   string `gorm:"not null" json:"version"`
+	// Arch ist die Architektur (x86_64, noarch). Erfasst wird sie bei RPM, weil
+	// Trivy die Meldungen von Rocky und AlmaLinux je Architektur führt. Leer
+	// heißt: nicht bekannt.
+	Arch string `gorm:"not null;default:''" json:"arch"`
+	// SourceName ist das Quellpaket, wenn es anders heißt. Die Meldungen von
+	// Debian, Ubuntu und openSUSE nennen nur dieses.
+	SourceName string `json:"source_name"`
+	// SourceVersion ist die Version des Quellpakets, wenn sie abweicht (dpkg, etwa
+	// bei einem Neubau ohne neue Quelle).
+	SourceVersion string `json:"source_version"`
 	// CandidateVersion: verfügbare neuere Version ("" = aktuell).
 	CandidateVersion string `json:"candidate_version"`
 	// Security markiert Updates aus Security-Quellen (z.B. debian-security).
@@ -29,6 +40,9 @@ type Package struct {
 	// überfällig, siehe services/aptheld.go.
 	HeldReason string `json:"held_reason"`
 }
+
+// Source nennt das Quellpaket.
+func (p *Package) Source() string { return cmp.Or(p.SourceName, p.Name) }
 
 // Gründe, aus denen apt ein Update zurückhält (Package.HeldReason).
 const (

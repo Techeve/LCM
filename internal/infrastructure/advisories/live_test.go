@@ -34,7 +34,7 @@ func TestLiveMirror(t *testing.T) {
 	skipUnlessLive(t)
 
 	local := NewLocalOSV(t.TempDir(), "")
-	summary, err := local.Refresh(context.Background(), []string{"Debian:12"})
+	summary, err := local.Refresh(context.Background(), debian12)
 	if err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
@@ -95,4 +95,34 @@ func TestLiveOSVQuery(t *testing.T) {
 		t.Fatal("erwartet: Meldungen zu einer veralteten openssl-Version")
 	}
 	t.Logf("%d Meldungen online gefunden", len(got[purl]))
+}
+
+// TestLiveOSVRPM prüft die Online-Abfrage der RPM-Distributionen: Eine alte
+// Version muss Meldungen bringen, eine neuere als jede Fix-Version keine.
+func TestLiveOSVRPM(t *testing.T) {
+	skipUnlessLive(t)
+
+	cases := []struct{ distro, namespace, name, old string }{
+		{"rocky-9", "rocky", "openssl-libs", "1:3.0.7-24.el9"},
+		{"almalinux-9", "almalinux", "openssl-libs", "1:3.0.7-24.el9"},
+		{"rhel-8", "rhel", "openssl-libs", "1:1.1.1k-7.el8_6"},
+		{"rhel-9", "rhel", "openssl-libs", "1:3.0.7-24.el9"},
+		{"rhel-10", "rhel", "openssl-libs", "1:3.2.2-1.el10"},
+		{"opensuse.leap-15.6", "opensuse.leap", "openssl-3", "3.1.4-1.1"},
+		{"opensuse.leap-16.0", "opensuse.leap", "openssl-3", "3.1.4-1.1"},
+	}
+	for _, c := range cases {
+		purl := func(v string) string {
+			return "pkg:rpm/" + c.namespace + "/" + c.name + "@" + v + "?distro=" + c.distro
+		}
+		old, newer := purl(c.old), purl("9:99.0-1")
+		got, err := NewOSV("").Query(context.Background(), []string{old, newer})
+		if err != nil {
+			t.Fatalf("%s: %v", c.distro, err)
+		}
+		t.Logf("%s: %d Meldungen", c.distro, len(got[old]))
+		if len(got[old]) == 0 || len(got[newer]) != 0 {
+			t.Errorf("%s: alt %d, neuer als jede Fix-Version %d Meldungen", c.distro, len(got[old]), len(got[newer]))
+		}
+	}
 }

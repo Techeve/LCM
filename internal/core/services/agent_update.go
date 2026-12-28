@@ -125,7 +125,7 @@ func agentVersionsScript(refresh bool) string {
 	}
 	lines = append(lines,
 		`echo `+agentMarkInstalled+`$(dpkg-query -W -f='${Version}' `+agentPackage+` 2>/dev/null)`,
-		// Die ältere Fassung von setup-enterprise.sh sperrte lcm-agent neben lcm
+		// Das abgeschaffte Skript setup-enterprise.sh sperrte lcm-agent neben lcm
 		// auf dem LCM-Host; ein Agent auf diesem Host bekäme dort kein Update.
 		`grep -qs `+agentPackage+` /etc/apt/preferences.d/lcm-enterprise.pref && echo `+agentMarkEntPin,
 		`echo `+agentMarkVersions,

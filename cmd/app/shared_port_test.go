@@ -159,10 +159,10 @@ func newTestPool(t *testing.T) *tlsx.Pool {
 func newSharedFixture(t *testing.T) *sharedFixture {
 	t.Helper()
 	f := &sharedFixture{addr: freeAddr(t), pool: newTestPool(t), addresses: testAddresses}
-	f.port = newSharedPort(f.pool, f.currentAddresses)
+	f.port = newSharedPort(f.pool, f.currentAddresses, nil)
 	t.Cleanup(f.port.Close)
 
-	mcpServer := mcp.NewServer(mcp.NewHandler(noServers{}, func(string) bool { return true }, "LCM", "test"),
+	mcpServer := mcp.NewServer(mcp.NewHandler(func(string) (mcp.Provider, error) { return noServers{}, nil }, "LCM", "test"),
 		slog.New(slog.DiscardHandler))
 	f.port.AttachMCP(mcpServer)
 	_ = mcpServer.Apply(true, "127.0.0.1", mustPort(t, freeAddr(t)), false)
@@ -325,7 +325,7 @@ func TestSharedPortZuordnungFolgtGeaendertenAdressenOhneNeustart(t *testing.T) {
 // Dieselbe App bedient ihren eigenen Port und den gemeinsamen zugleich.
 func TestSharedPortNebenDemEigenenPortDerApp(t *testing.T) {
 	f := &sharedFixture{addr: freeAddr(t), pool: newTestPool(t), addresses: testAddresses}
-	f.port = newSharedPort(f.pool, f.currentAddresses)
+	f.port = newSharedPort(f.pool, f.currentAddresses, nil)
 	t.Cleanup(f.port.Close)
 	ui := whoAmI(targetUI)
 	t.Cleanup(func() { _ = ui.Shutdown() })
@@ -390,7 +390,7 @@ func TestSharedPortBelegterPortStoertNicht(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = taken.Close() }()
-	p := newSharedPort(newTestPool(t), func() publicAddresses { return testAddresses })
+	p := newSharedPort(newTestPool(t), func() publicAddresses { return testAddresses }, nil)
 	defer p.Close()
 
 	p.SetApps(whoAmI(targetUI), nil)

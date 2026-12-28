@@ -48,20 +48,23 @@ func (a *app) propagate(s step) (stepResult, error) {
 		return stepDone, nil
 	}
 
-	for _, prefix := range []string{s.src, "merge/" + s.src + "-"} {
-		mr, found, err := a.openMergeRequestFrom(s.dst, prefix)
-		if err != nil {
-			return stepDone, err
-		}
-		if found {
-			a.logf("Offener MR %s - nichts Neues anzulegen.", mr.WebURL)
-			a.healAutoMerge(mr)
-			return stepPending, nil
-		}
+	// Der direkte MR kommt aus der Quelle selbst, der mit Konfliktlösung aus
+	// einem eigenen Branch.
+	fromSource := func(source string) bool {
+		return source == s.src || strings.HasPrefix(source, "merge/"+s.src+"-")
+	}
+	mr, found, err := a.openMergeRequestFrom(s.dst, fromSource)
+	if err != nil {
+		return stepDone, err
+	}
+	if found {
+		a.logf("Offener MR %s - nichts Neues anzulegen.", mr.WebURL)
+		a.healAutoMerge(mr)
+		return stepPending, nil
 	}
 
 	result := stepDone
-	err := a.withWorktree(dstRef, func(dir string) error {
+	err = a.withWorktree(dstRef, func(dir string) error {
 		var err error
 		result, err = a.mergeInto(dir, s)
 		return err

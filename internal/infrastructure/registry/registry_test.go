@@ -1,15 +1,21 @@
 package registry
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/netguard"
 )
 
 func TestParseImageRef(t *testing.T) {
@@ -29,6 +35,11 @@ func TestParseImageRef(t *testing.T) {
 		{ref: "redis:7@sha256:abcdef", host: "docker.io", repo: "library/redis", tag: "7"},
 		{ref: "", wantErr: true},
 		{ref: "@sha256:abc", wantErr: true},
+		{ref: "[fd00::5]:5000/a:t", host: "[fd00::5]:5000", repo: "a", tag: "t"},
+		{ref: "reg.example/a?x=1#:t", wantErr: true},
+		{ref: "reg.example/a/../../admin:t", wantErr: true},
+		{ref: "reg.example/a b:t", wantErr: true},
+		{ref: "reg.example/a:t/../x", wantErr: true},
 	}
 	for _, c := range cases {
 		host, repo, tag, err := ParseImageRef(c.ref)
@@ -161,6 +172,88 @@ func TestCheckDigestNotFound(t *testing.T) {
 	res := testClient(srv).CheckDigest(context.Background(), "gibtsnicht:latest")
 	if res.Status != domain.DockerCheckNotFound {
 		t.Fatalf("erwartete not_found, bekam %+v", res)
+	}
+}
+
+// Eine Registry, die ein Server nennt, bestimmt mit ihrer Antwort den
+// Token-Endpunkt: nie der LCM-Rechner, ins eigene Netz nur, wenn er zur
+// Registry gehört.
+func TestTokenRealmFolgtDerNetzregel(t *testing.T) {
+	var realm string
+	tokenCalls := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			tokenCalls++
+			fmt.Fprint(w, `{"token":"tok"}`)
+		case r.Header.Get("Authorization") == "":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+realm+`"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.Header().Set("Docker-Content-Digest", "sha256:ab")
+		}
+	}))
+	defer srv.Close()
+	// Das Zertifikat des Testservers gilt für example.com.
+	names := map[string]string{"example.com": "203.0.113.9"}
+
+	cases := []struct {
+		name, registry, registryIP, realm string
+		status                            string
+		calls                             int
+	}{
+		{"öffentliche Registry", "example.com", "203.0.113.9", "https://example.com/token", domain.DockerCheckOK, 1},
+		{"private Registry, gleicher Host", "example.com", "10.0.0.5", "https://example.com/token", domain.DockerCheckOK, 1},
+		{"Realm auf Loopback", "example.com", "203.0.113.9", "https://127.0.0.1/token", domain.DockerCheckUnauthorized, 0},
+		{"Realm auf Metadaten-Dienst", "example.com", "203.0.113.9", "https://169.254.169.254/token", domain.DockerCheckUnauthorized, 0},
+		{"Realm auf fremdes internes Ziel", "example.com", "10.0.0.5", "https://10.0.0.9/token", domain.DockerCheckUnauthorized, 0},
+		{"Realm ohne https", "example.com", "203.0.113.9", "http://example.com/token", domain.DockerCheckUnauthorized, 0},
+		{"Registry auf dem LCM-Rechner", "example.com", "127.0.0.1", "https://example.com/token", domain.DockerCheckError, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			realm, tokenCalls, names[tc.registry] = tc.realm, 0, tc.registryIP
+			c := newClient(netguard.Guard{
+				Lookup: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr(names[host])}, nil
+				},
+				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, network, srv.Listener.Addr().String())
+				},
+				RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
+			})
+			res := c.CheckDigest(context.Background(), tc.registry+"/a/b:1")
+			if res.Status != tc.status || tokenCalls != tc.calls {
+				t.Errorf("status %s/%s, token-abrufe %d/%d (%s)", res.Status, tc.status, tokenCalls, tc.calls, res.Err)
+			}
+		})
+	}
+}
+
+// Die Token-Antwort wird begrenzt gelesen, auch gepackt.
+func TestTokenAntwortIstBegrenzt(t *testing.T) {
+	var packed bytes.Buffer
+	zw := gzip.NewWriter(&packed)
+	_, _ = zw.Write([]byte(`{"token":"` + strings.Repeat("a", 4<<20) + `"}`))
+	_ = zw.Close()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(packed.Bytes())
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="`+srv.URL+`/token"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	c := testClient(srv)
+	c.http = &http.Client{}
+	res := c.CheckDigest(context.Background(), "nginx")
+	if res.Status != domain.DockerCheckUnauthorized || len(c.tokens) != 0 {
+		t.Errorf("übergroßes token angenommen: %s, %d im cache", res.Status, len(c.tokens))
 	}
 }
 

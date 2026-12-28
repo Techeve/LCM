@@ -50,6 +50,22 @@ networks. Empty = reachable from anywhere. The address LCM reaches the server
 from is offered as a template - if it is missing from the list, the editor
 warns, because that would lock LCM itself out.
 
+### LCM's own ports on the LCM host
+
+On its own host LCM keeps the ports open that it is listening on when applying:
+web interface, agent and MCP only while they are switched on, the shared port
+when in use, and port 80 for Let's Encrypt (HTTP-01). You do not have to add
+them. A rule of your own for one of these ports, e.g. from your network only,
+takes precedence. If you switch a service on later, apply the rules again.
+
+### What the server already allows
+
+On refresh LCM reads what **ufw** and **nftables** allow inbound. As long as no
+rules are stored, these releases are pre-filled in the editor, for nftables from
+all tables including protocol, sources and note. Check the list before applying
+for the first time. Port ranges of 33 ports or more and ports named only by a
+named set are not taken over.
+
 ### Suggestions from the port scan
 
 The hardware scan inventories the server's **listening services**

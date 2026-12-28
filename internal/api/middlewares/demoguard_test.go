@@ -7,9 +7,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
-// TestDemoBlocked prüft die Sperrliste der öffentlichen Demo: Zugangs-
-// Manipulation, Daten-Abfluss und ausgehende Verbindungen sind gesperrt,
-// der normale Demo-Betrieb (Server-Aktionen, Lesen) bleibt frei.
+// TestDemoBlocked prüft die Sperrliste der öffentlichen Demo: Zugänge, die
+// Instanz und ausgehende Verbindungen sind gesperrt, der normale Demo-Betrieb
+// (Server-Aktionen, Lesen) bleibt frei.
 func TestDemoBlocked(t *testing.T) {
 	tests := []struct {
 		method, path string
@@ -43,17 +43,56 @@ func TestDemoBlocked(t *testing.T) {
 		{"PATCH", "/api/v1/settings/global", true},
 		{"GET", "/api/v1/settings/global", false},
 
+		// Die Instanz: Netzbereiche, Zertifikate, Let's Encrypt, Protokoll,
+		// System-Zeitpläne, Update-Prüfung, Einstellungen, Scanner-Datenbank,
+		// Host von LCM.
+		{"PUT", "/api/v1/system/network/ui", true},
+		{"GET", "/api/v1/system/network", false},
+		{"POST", "/api/v1/system/tls/certificates", true},
+		{"DELETE", "/api/v1/system/tls/certificates/3", true},
+		{"POST", "/api/v1/system/tls/reload", true},
+		{"PUT", "/api/v1/system/acme", true},
+		{"POST", "/api/v1/system/acme/issue", true},
+		{"POST", "/api/v1/system/acme/dns-test", true},
+		{"POST", "/api/v1/system/logs/level", true},
+		{"POST", "/api/v1/system/update-check", true},
+		{"POST", "/api/v1/system/schedules/kind/backup/trigger-now", true},
+		{"PATCH", "/api/v1/system/backups/settings", true},
+		{"DELETE", "/api/v1/system/self-update", true},
+		{"POST", "/api/v1/System/Update-Check/", true},
+		{"PUT", "/api/v1/settings/mcp", true},
+		{"POST", "/api/v1/security/scanner/update-db", true},
+		{"POST", "/api/v1/security/advisories/mirror", true},
+		{"POST", "/api/v1/servers/1/lcm-host/install-trivy", true},
+		{"POST", "/api/v1/servers/1/LCM-Host/install-apt-cacher/", true},
+		{"GET", "/api/v1/servers/1/lcm-host/status", false},
+		{"POST", "/api/v1/subscription/activate", true},
+
+		// Ziele, die der Besucher frei wählt.
+		{"POST", "/api/v1/servers/dsm", true},
+		{"POST", "/api/v1/servers/routeros", true},
+		{"POST", "/api/v1/Servers/RouterOS/", true},
+		// latest_source: Diese Adresse ruft LCM selbst ab.
+		{"POST", "/api/v1/apps/", true},
+		{"PUT", "/api/v1/apps/3", true},
+		{"PUT", "/api/v1/Apps/3/", true},
+		{"DELETE", "/api/v1/apps/3", false},
+		{"GET", "/api/v1/apps", false},
+
 		// Demo-Betrieb bleibt erlaubt.
 		{"POST", "/api/v1/servers/7/update", false},
 		{"POST", "/api/v1/servers/7/reboot", false},
+		{"POST", "/api/v1/servers/7/apps/nginx/update", false},
 		{"POST", "/api/v1/groups/", false},
+		{"POST", "/api/v1/security/advisories/poll", false},
+		{"POST", "/api/v1/system/release-notes/seen", false},
 
 		// Nicht-API-Pfade (SPA-Auslieferung) bleiben unberührt.
 		{"GET", "/index.html", false},
 	}
 	for _, tt := range tests {
-		if got := demoBlocked(tt.method, tt.path); got != tt.blocked {
-			t.Errorf("demoBlocked(%s %s) = %v, erwartet %v", tt.method, tt.path, got, tt.blocked)
+		if got := DemoBlocked(tt.method, tt.path); got != tt.blocked {
+			t.Errorf("DemoBlocked(%s %s) = %v, erwartet %v", tt.method, tt.path, got, tt.blocked)
 		}
 	}
 }

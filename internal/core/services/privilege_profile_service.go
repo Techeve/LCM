@@ -27,8 +27,20 @@ var (
 
 // PrivilegeProfileService verwaltet die Berechtigungsprofile.
 type PrivilegeProfileService struct {
-	repo  *repositories.PrivilegeProfileRepository
-	audit *AuditService
+	repo       *repositories.PrivilegeProfileRepository
+	audit      *AuditService
+	reconciler profileReconciler
+}
+
+// profileReconciler bringt geänderte Profile auf die Server.
+type profileReconciler interface {
+	ReconcileProfiles(profileIDs []uint, actor string)
+}
+
+// WithReconciler verdrahtet den Abgleich nach Profiländerungen.
+func (s *PrivilegeProfileService) WithReconciler(r profileReconciler) *PrivilegeProfileService {
+	s.reconciler = r
+	return s
 }
 
 func NewPrivilegeProfileService(repo *repositories.PrivilegeProfileRepository, audit *AuditService) *PrivilegeProfileService {
@@ -95,6 +107,9 @@ func (s *PrivilegeProfileService) Update(id uint, in ProfileInput, actor string)
 		return nil, err
 	}
 	s.audit.Log(actor, "privilege-profile.update", "privilege-profile", id, auditProfileSummary(profile))
+	if s.reconciler != nil {
+		s.reconciler.ReconcileProfiles([]uint{id}, actor)
+	}
 	return s.repo.FindByID(id)
 }
 

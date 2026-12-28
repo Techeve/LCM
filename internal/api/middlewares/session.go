@@ -71,8 +71,19 @@ func requestIsHTTPS(c fiber.Ctx, trust netfilter.ProxyTrust) bool {
 	if err != nil || !trust.Trusts(peer.Unmap()) {
 		return false
 	}
-	proto, _, _ := strings.Cut(c.Get("X-Forwarded-Proto"), ",")
-	return strings.EqualFold(strings.TrimSpace(proto), "https")
+	return strings.EqualFold(nearestForwardedProto(c), "https")
+}
+
+// nearestForwardedProto liest den letzten Wert aller X-Forwarded-Proto-Zeilen:
+// Ihn hat der vertraute Proxy selbst geschrieben, was davor steht, kann der
+// Client mitgeschickt haben (wie bei X-Forwarded-For).
+func nearestForwardedProto(c fiber.Ctx) string {
+	lines := c.Request().Header.PeekAll("X-Forwarded-Proto")
+	if len(lines) == 0 {
+		return ""
+	}
+	last := string(lines[len(lines)-1])
+	return strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
 }
 
 // SetSessionCookies setzt Sitzungs- und CSRF-Cookie. Immer Secure: Die Cookie-

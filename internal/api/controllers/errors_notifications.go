@@ -12,6 +12,7 @@ var (
 	errChannelName      = apierr.Define(422, "notification.name_required", "the channel needs a name")
 	errChannelType      = apierr.Define(422, "notification.invalid_type", "unknown notification channel type")
 	errChannelConfig    = apierr.Define(422, "notification.invalid_config", "invalid channel configuration")
+	errChannelSecret    = apierr.Define(422, "notification.secret_renew", "enter the password or URL again after changing type or mail server")
 	errChannelNameTaken = apierr.Define(409, "notification.name_taken", "a notification channel with this name already exists")
 	errChannelInUse     = apierr.Define(409, "notification.in_use", "the channel is used by at least one alert rule and cannot be deleted")
 	errChannelManaged   = apierr.Define(409, "notification.managed", "the system email channel is managed in the general settings")
@@ -33,6 +34,8 @@ var notificationErrors = concat(
 		{services.ErrChannelNameRequired, errChannelName},
 		{services.ErrChannelTypeInvalid, errChannelType},
 		{notify.ErrUnknownChannelType, errChannelType},
+		// Vor ErrChannelConfigInvalid, den er umhüllt.
+		{services.ErrChannelSecretRenew, errChannelSecret},
 		{services.ErrChannelConfigInvalid, errChannelConfig},
 		{services.ErrChannelNameTaken, errChannelNameTaken},
 		{services.ErrChannelInUse, errChannelInUse},

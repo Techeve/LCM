@@ -123,3 +123,76 @@ func rewriteHost(srv *httptest.Server) http.RoundTripper {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// TestBeschreibungLoestInGitLabNichtsAus: GitLab führt Zeilen mit "/" als
+// Kommando aus und benachrichtigt Erwähnte. Fremder Text darf beides nicht:
+// Er steht als eingerückter Codeblock da.
+func TestBeschreibungLoestInGitLabNichtsAus(t *testing.T) {
+	gh := githubIssue{HTMLURL: "https://github.com/Techeve/LCM/issues/5",
+		Body: "Hallo @all\r\n/confidential\r```\n/assign @chef\n```\n\n/close"}
+	gh.User.Login = "melder"
+
+	head, body, found := strings.Cut(gitlabDescription(gh), "\n---\n\n")
+	if !found {
+		t.Fatal("der Text fehlt")
+	}
+	if strings.Contains(head, " @melder") {
+		t.Errorf("der Melder wird erwähnt: %q", head)
+	}
+	if strings.Contains(body, "\r") {
+		t.Errorf("Wagenrücklauf trennt für GitLab Zeilen: %q", body)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
+		if !strings.HasPrefix(line, "    ") {
+			t.Errorf("Zeile nicht eingerückt: %q", line)
+		}
+	}
+}
+
+func TestTitelWirdGekuerzt(t *testing.T) {
+	if got := gitlabTitle(strings.Repeat("ä", 300)); len([]rune(got)) != 255 {
+		t.Errorf("Länge %d, erwartet 255", len([]rune(got)))
+	}
+	if got := gitlabTitle("kurz"); got != "kurz" {
+		t.Errorf("Titel verändert: %q", got)
+	}
+}
+
+// TestEinFehlerHaeltDenAbgleichNichtAuf: Ein Issue, das GitLab ablehnt, darf
+// die folgenden nicht dauerhaft blockieren.
+func TestEinFehlerHaeltDenAbgleichNichtAuf(t *testing.T) {
+	var created []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			var p map[string]any
+			json.NewDecoder(r.Body).Decode(&p)
+			if p["title"] == "abgelehnt" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			created = append(created, p["title"].(string))
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"iid": 1}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/"):
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"number": 1, "title": "abgelehnt", "state": "open", "html_url": "https://github.com/Techeve/LCM/issues/1"},
+				{"number": 2, "title": "danach", "state": "open", "html_url": "https://github.com/Techeve/LCM/issues/2"},
+			})
+		default:
+			w.Write([]byte("[]"))
+		}
+	}))
+	defer srv.Close()
+	orig := httpClient.Transport
+	httpClient.Transport = rewriteHost(srv)
+	defer func() { httpClient.Transport = orig }()
+
+	sum, err := sync(config{GitHubRepo: "Techeve/LCM", GitLabAPI: srv.URL + "/api/v4", GitLabProject: "techeve/lcm", Token: "test"})
+	if err == nil || !strings.Contains(err.Error(), "#1") {
+		t.Errorf("Fehler = %v, erwartet für #1", err)
+	}
+	if sum.Created != 1 || len(created) != 1 || created[0] != "danach" {
+		t.Errorf("angelegt: %v (%+v), erwartet \"danach\"", created, sum)
+	}
+}

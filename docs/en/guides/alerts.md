@@ -34,6 +34,10 @@ by alert rules and is protected against deletion as long as a rule uses it.
   configuration of its own, recipients are the admin addresses configured
   there. Toggle it under *Settings → General*.
 
+If you change a channel's type, the SMTP server (host, port, encryption) or the
+SMTP user, enter the password or URL again. That way the stored secret never
+goes to a different destination.
+
 ### Webhook target on your own network
 
 A public service like Teams brings its own certificate - for a receiver on
@@ -106,7 +110,7 @@ one selected group is still evaluated only once.
 | **CrowdSec LAPI unreachable** | one of the central CrowdSec LAPIs does not respond or rejects the stored machine login; the message names each affected one. Applies only to the LCM host and stays silent while no LAPI is stored under *Settings → CrowdSec* |
 | **CVE database outdated** | the vulnerability database of the CVE scanner is older than 48&nbsp;hours or was never downloaded. This matters because an old database reports no error but returns outdated results - from the outside that looks like “no vulnerabilities”. Applies only to the LCM host |
 | **System backup overdue** | automatic backups are enabled, but the newest backup is older than **twice the interval** - or none exists at all. Deliberately measures the outcome instead of individual failed attempts: however the backup went missing, the missing state is what gets reported. Applies only to the LCM host |
-| **Early warning: new findings** | open findings of [early warning](/en/guides/security-cve/#early-warning-osv) from the configured minimum severity. Malicious packages always fire; findings acknowledged under *Security* no longer fire |
+| **Early warning: new findings** | open findings of [early warning](/en/guides/security-cve/#early-warning-osv) from the configured minimum severity. Malicious packages always fire; findings acknowledged under *Security* no longer fire until they reappear after being fixed, are rated higher or become known as exploited |
 | **Certificate renewal failed** | the last run that issues or renews a [certificate at Let's Encrypt](/en/guides/zertifikate/#lets-encrypt-acme) failed. The message names the reason, the alert stays until a run succeeds, and LCM retries hourly. A plain yes/no criterion without a threshold. Applies on the LCM host only |
 | **Action failed** | LCM can no longer act on a server: updates fail, the connection is lost, rules or the CVE scan fail, or package runs silently stopped (stand-still). Fires **immediately** when a capability category fails, reports the return to normal as an **all-clear** (severity *info*) and sends a reminder once the cooldown has passed while the failure persists. Each category is debounced on its own. A busy dpkg lock only counts from the second consecutive failure. The stand-still alerts on the red level only (Settings → General); the yellow level stays a traffic-light hint. The message names category, error class and hint, **never the raw output** of the server |
 

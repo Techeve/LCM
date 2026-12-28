@@ -17,6 +17,12 @@ per server, a CycloneDX SBOM is generated from the package records and scanned
 locally on the LCM host with `trivy sbom`. The managed servers are
 **not** contacted again for this.
 
+- **Searched by source package:** Debian and Ubuntu list vulnerabilities under the
+  source package, while the packages built from it are installed. `libssl3` thus
+  gets the findings of `openssl`.
+- **Kernel:** findings are attached to the newest installed kernel package, and only
+  those with a fix. If an older kernel is still running, LCM reports the pending
+  restart.
 - **Schedule:** cron configurable (*Settings → Security*, card
   "CVE scan"), default daily 02:30.
 - **After package updates:** whenever LCM updates packages (all/security/targeted
@@ -62,8 +68,8 @@ Everything else - `app.db`, `lcm.key`, `/etc/lcm`, the home directories - simply
 not with "permission denied".
 
 On top of that comes network separation: the **SBOM scan only evaluates the
-local database and runs without any network at all**. Even a tampered scanner
-would have no way out. Only the database download and the image scan get a
+local database and runs without any network at all**. With bubblewrap, even a
+tampered scanner would have no way out. Only the database download and the image scan get a
 connection, because they cannot work without one.
 
 This is implemented with **bubblewrap** (its own mount and network namespace,
@@ -72,11 +78,15 @@ provided the kernel has it enabled - careful: many kernels ship Landlock but do
 not list it among the active LSMs (`/sys/kernel/security/lsm`); the Proxmox
 kernel, for instance, does not without an `lsm=` boot parameter.
 
+Landlock is the weaker barrier: it protects the files, but of the network it
+blocks **TCP connections only**, and only from kernel 6.7. UDP (including DNS)
+and local Unix sockets stay reachable. For full network separation, install
+bubblewrap.
+
 Both ways give the process its own minimal environment: `PATH`, an empty
 `HOME` and, if set, proxy settings and custom certificates (`HTTPS_PROXY`,
 `NO_PROXY`, `SSL_CERT_FILE` …). Everything else from LCM's environment stays
-out, including an `LCM_ENCRYPTION_KEY` set there. Bubblewrap needs version 0.5
-or newer for this; an older one falls back to Landlock.
+out, including an `LCM_ENCRYPTION_KEY` set there.
 
 The notice tells two cases apart: "the bubblewrap package is missing" and
 "bubblewrap is installed but does not start". In the second case bubblewrap's
@@ -252,6 +262,11 @@ the package inventory of all servers every 15 minutes with the online source
 and it also knows advisories about **malicious packages** that the Trivy
 database does not carry at all.
 
+Several packages from the same source package result in one finding. The kernel of
+Debian and Ubuntu is only covered by the CVE scan. There are advisories for Debian, Ubuntu, Alpine, Rocky Linux, AlmaLinux, Red Hat
+Enterprise Linux 8 and later and openSUSE Leap. On other systems, such as Fedora,
+Arch, SLES and openSUSE Tumbleweed, early warning finds nothing.
+
 Early warning is off by default and is switched on under *Settings → Security*
 (card "Early warning"):
 
@@ -261,7 +276,9 @@ Early warning is off by default and is switched on under *Settings → Security*
 - **Local copy instead of online query** - LCM mirrors the OSV data (at night)
   and checks against the copy. The package inventory then stays in-house, but
   advisories arrive about a day later. *Update copy now* downloads the data
-  again right away (a few megabytes, a few minutes).
+  again right away (up to 100 MB per
+  distribution, around 1 GB for Ubuntu). Only advisories for packages in the
+  inventory are kept; a newly installed package is included from the next run on.
 - **Cache in minutes** - 0 turns it off, at most 30. While a result is valid,
   LCM does not ask again for that package.
 

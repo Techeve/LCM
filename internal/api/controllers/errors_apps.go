@@ -27,7 +27,7 @@ var (
 	errCustomNameMissing = apierr.Define(422, "custom_action.name_required", "the custom action needs a name")
 	errCustomEmpty       = apierr.Define(422, "custom_action.empty", "the custom action contains no command")
 	errCustomNameTaken   = apierr.Define(409, "custom_action.name_taken", "a custom action with this name already exists")
-	errCustomInUse       = apierr.Define(409, "custom_action.in_use", "the custom action is used by at least one rule and cannot be deleted")
+	errCustomInUse       = apierr.Define(409, "custom_action.in_use", "the custom action is used by a rule or an application and cannot be deleted")
 )
 
 // appErrors ordnet die Fehler des Anwendungskatalogs zu.

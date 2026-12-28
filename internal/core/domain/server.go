@@ -2,6 +2,9 @@ package domain
 
 import (
 	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -449,6 +452,10 @@ type Server struct {
 	// FirewallRule (Port, TCP/UDP, Bind-Adresse, IP-Version). Leer = nur die
 	// Legacy-Portliste (FirewallAllowedPorts) bekannt.
 	FirewallRules string `gorm:"serializer:aesgcm" json:"firewall_rules"`
+	// FirewallFound ist, was der Server eingehend freigibt, als JSON-Array von
+	// FirewallRule: beim Aktualisieren ausgelesen (ufw, nftables) oder zuletzt
+	// angewendet. Solange keine Regeln gespeichert sind, dient es als Vorbelegung.
+	FirewallFound string `gorm:"serializer:aesgcm" json:"firewall_found"`
 	// FirewallSSHSources schränkt die SSH-Freigabe auf bestimmte QUELLEN ein
 	// (JSON von FirewallSSHSources: benannte Allowlists und/oder eigene
 	// IPs/CIDRs). Leer = von überall erreichbar. Die Bind-Adresse oben ist
@@ -693,6 +700,11 @@ func ActiveServers(servers []Server) []Server {
 // Loopback). Für ihn zeigt die UI das LCM-Logo und bietet host-spezifische
 // Aktionen (Trivy- und apt-cacher-ng-Einrichtung) an.
 func (s *Server) IsLcmHost() bool {
+	// Einen Agent-Server erreicht LCM über dessen Verbindung, nie über die
+	// eingetragene Adresse - sie sagt also nicht, auf welchem Rechner er läuft.
+	if s.IsAgent() {
+		return false
+	}
 	// Nur Loopback UND Standard-SSH-Port zählen als LCM-Host: über
 	// 127.0.0.1:<hoher Port> gejointe Systeme sind typischerweise
 	// Port-Forwards auf ANDERE Maschinen (NAT, Container) - die dürfen die
@@ -714,6 +726,63 @@ func IsLoopbackHost(host string) bool {
 	default:
 		return false
 	}
+}
+
+// ownMachineNames sind die üblichen Namen für den eigenen Rechner in
+// /etc/hosts neben "localhost".
+var ownMachineNames = []string{
+	"localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4",
+	"localhost6", "localhost6.localdomain6", "ip6-localhost", "ip6-loopback",
+}
+
+// PointsToOwnMachine ist bewusst weiter gefasst als IsLoopbackHost: Es erfasst
+// auch Schreibweisen, die nicht als LCM-Host gelten, eine Verbindung aber
+// trotzdem auf dem eigenen Rechner landen lassen (127.0.0.2, 0.0.0.0, [::1],
+// "localhost." ...). Namen werden nicht aufgelöst.
+func PointsToOwnMachine(host string) bool {
+	name := strings.ToLower(strings.TrimSpace(host))
+	name = strings.TrimSuffix(strings.TrimPrefix(name, "["), "]")
+	name, _, _ = strings.Cut(name, "%") // IPv6-Zone
+	name = strings.TrimSuffix(name, ".")
+	if addr, err := netip.ParseAddr(name); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsUnspecified()
+	}
+	return slices.Contains(ownMachineNames, name) || strings.HasSuffix(name, ".localhost") ||
+		isNumericAddress(name)
+}
+
+// isNumericAddress erkennt Zahlen-Schreibweisen, die netip nicht liest, der
+// C-Resolver aber schon (127.1, 0x7f000001). Wohin sie führen, lässt sich hier
+// nicht sagen - ein Hostname sind sie jedenfalls nicht.
+func isNumericAddress(name string) bool {
+	for _, part := range strings.Split(name, ".") {
+		if _, err := strconv.ParseUint(part, 0, 32); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// FindLcmHost liefert den LCM-Host aus dem Bestand - nur, wenn genau ein
+// Eintrag dafür in Frage kommt. Bei mehreren entschiede die Sortierung nach
+// Namen, wohin Dienste, Zugangsdaten und Selbstupdate gehen. Übergeben werden
+// muss deshalb der GANZE Bestand, nicht der Ausschnitt eines Verwalters.
+func FindLcmHost(servers []Server) *Server {
+	var found *Server
+	var names []string
+	for i := range servers {
+		if servers[i].IsLcmHost() {
+			found = &servers[i]
+			names = append(names, servers[i].Name)
+		}
+	}
+	if len(names) > 1 {
+		slog.Warn("security", "event", "selfhost.ambiguous", "servers", strings.Join(names, ", "),
+			"detail", "several entries point to the LCM host itself - no host action runs until only one is left")
+		return nil
+	}
+	return found
 }
 
 // DiskUsagePercent liefert die Festplattenbelegung in Prozent (0 wenn unbekannt).

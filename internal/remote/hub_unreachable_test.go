@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mochi-mqtt/server/v2/packets"
-
 	"LCM/internal/remote/wire"
 )
 
@@ -139,8 +137,16 @@ func TestInventarLaesstUnbekannteAufrufeSofortScheitern(t *testing.T) {
 	// Ein Aufruf von nach dem Verbindungsaufbau kann den Agent schon erreicht haben,
 	// bevor dieser sein Inventar zusammenstellte.
 	fresh, _ := call("frisch")
-	a.hub.handleInventory(nil, packets.Subscription{},
-		packets.Packet{TopicName: wire.TopicInv(a.id), Payload: inventoryJSON([]string{knownCmd.ID})})
+	a.sendInventory(inventoryJSON([]string{knownCmd.ID}))
+	requirePending(t, fresh, 200*time.Millisecond)
+
+	// Das Inventar einer schon abgelösten Verbindung sagt über Aufrufe von
+	// davor nichts aus.
+	overtaken := a.cl
+	a.connectWith(inventoryJSON(nil))
+	a.cl, overtaken = overtaken, a.cl
+	a.sendInventory(inventoryJSON([]string{knownCmd.ID}))
+	a.cl = overtaken
 	requirePending(t, fresh, 200*time.Millisecond)
 
 	a.send(t, wire.Result{ID: knownCmd.ID, Output: "ok"})

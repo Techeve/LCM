@@ -129,9 +129,17 @@ func (s *ACMEService) dnsSettings(st *domain.GlobalSettings, in ACMEUpdate) (map
 	return map[string]any{"acme_dns_provider": in.DNSProvider, "acme_dns_config_enc": enc, "acme_dns_nameservers": nameservers}, nil
 }
 
+// sameDNSTarget: Die Adresse, an die der Anbieter seine Geheimnisse schickt,
+// ist unverändert. (rfc2136 signiert nur mit dem Geheimnis und schickt es
+// nicht mit; dort bleibt es auch für einen anderen Nameserver.)
+func sameDNSTarget(values, stored map[string]string) bool {
+	return values["api_url"] == stored["api_url"] && values["endpoint"] == stored["endpoint"]
+}
+
 // dnsValues bringt die Werte aus der Anfrage und die gespeicherten
 // Geheimnisse zusammen und prüft sie. Ein Geheimnis, das die Anfrage nicht
-// nennt, bleibt (nur beim selben Anbieter); ein leeres wird gelöscht. Fehlende
+// nennt, bleibt (nur beim selben Anbieter und Ziel); ein leeres wird gelöscht.
+// Fehlende
 // Pflichtfelder rügt nur, wer ACME einschaltet.
 func (s *ACMEService) dnsValues(st *domain.GlobalSettings, id string, sent map[string]string, enabled bool) (map[string]string, error) {
 	p, err := s.selectableProvider(id)
@@ -144,8 +152,7 @@ func (s *ACMEService) dnsValues(st *domain.GlobalSettings, id string, sent map[s
 			values[name] = value
 		}
 	}
-	if st.ACMEDNSProvider == id {
-		stored := s.storedDNSValues(st)
+	if stored := s.storedDNSValues(st); st.ACMEDNSProvider == id && sameDNSTarget(values, stored) {
 		for _, name := range p.SecretFields() {
 			if _, given := sent[name]; !given && stored[name] != "" {
 				values[name] = stored[name]

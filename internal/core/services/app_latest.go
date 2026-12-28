@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/netguard"
 )
 
 // Abgleich mit der neuesten Version.
@@ -33,8 +34,10 @@ type LatestChecker struct {
 	http *http.Client
 }
 
+// NewLatestChecker fragt nur über HTTPS und nie den LCM-Rechner; private
+// Netze nur für den in der Quelle genannten Host.
 func NewLatestChecker() *LatestChecker {
-	return &LatestChecker{http: &http.Client{Timeout: appLatestTimeout}}
+	return &LatestChecker{http: netguard.Guard{}.Client(appLatestTimeout)}
 }
 
 // Check liefert die neueste Version zu einer Quellenangabe.
@@ -110,6 +113,9 @@ func (c *LatestChecker) get(ctx context.Context, url string, header map[string]s
 	if err != nil {
 		return nil, err
 	}
+	// Die Quelle hat ein Verwalter eingetragen: Ihr Host darf im eigenen Netz
+	// liegen, ein Weiterleitungsziel nur, wenn es zu ihm gehört.
+	req = req.WithContext(netguard.Named(req.Context(), req.URL.Hostname()))
 	req.Header.Set("User-Agent", "LCM")
 	for k, v := range header {
 		req.Header.Set(k, v)

@@ -36,7 +36,7 @@ func TestJoinCollectsDockerInventory(t *testing.T) {
 	for k, v := range dockerResponses() {
 		env.Dialer.Responses[k] = v
 	}
-	server, err := env.Servers.Join(services.JoinRequest{
+	server, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "docker01", Host: "10.0.0.9", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})
@@ -129,7 +129,7 @@ func TestDeleteServerRemovesDockerInventory(t *testing.T) {
 	for k, v := range dockerResponses() {
 		env.Dialer.Responses[k] = v
 	}
-	server, err := env.Servers.Join(services.JoinRequest{
+	server, err := env.Servers.Join(services.JoinRequest{Scope: repositories.ScopeAll(),
 		Name: "docker02", Host: "10.0.0.10", Port: 22, LoginUser: "root",
 		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
 	})

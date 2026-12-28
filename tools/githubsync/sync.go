@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,13 +78,34 @@ func markerURL(description string) string {
 }
 
 // gitlabDescription baut die Beschreibung des GitLab-Zwillings: Zuordnung und
-// Herkunft zuerst, dann der GitHub-Text unverändert (beides ist Markdown).
+// Herkunft zuerst, dann der GitHub-Text. Der ist fremd und steht deshalb als
+// Codeblock da: GitLab führte sonst Zeilen mit "/" als Kommandos aus und
+// benachrichtigte Erwähnte - beides mit den Rechten des Sync-Tokens. Aus
+// demselben Grund steht der Melder ohne "@" da.
 func gitlabDescription(gh githubIssue) string {
-	head := markerLine(gh.HTMLURL) + "\n\n_Von @" + gh.User.Login + " auf GitHub gemeldet - Diskussion bitte dort._\n"
+	head := markerLine(gh.HTMLURL) + "\n\n_Von `" + gh.User.Login + "` auf GitHub gemeldet - Diskussion bitte dort._\n"
 	if strings.TrimSpace(gh.Body) == "" {
 		return head
 	}
-	return head + "\n---\n\n" + gh.Body
+	return head + "\n---\n\n" + codeBlock(gh.Body)
+}
+
+// codeBlock rückt jede Zeile ein. Anders als ein Zaun aus ``` lässt sich das
+// aus dem Text heraus nicht beenden.
+func codeBlock(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+	return "    " + strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n    ") + "\n"
+}
+
+// maxTitleRunes ist GitLabs Grenze für Titel; längere lehnt es ab.
+const maxTitleRunes = 255
+
+func gitlabTitle(title string) string {
+	runes := []rune(title)
+	if len(runes) <= maxTitleRunes {
+		return title
+	}
+	return string(runes[:maxTitleRunes])
 }
 
 func sync(cfg config) (summary, error) {
@@ -97,33 +119,43 @@ func sync(cfg config) (summary, error) {
 		return sum, err
 	}
 
+	var failed []error
 	for _, gh := range ghIssues {
 		if gh.PullRequest != nil {
 			continue // Pull Requests sind keine Issues
 		}
 		sum.Seen++
-		twin, exists := known[gh.HTMLURL]
-		switch {
-		case !exists:
-			if err := createGitLabIssue(cfg, gh); err != nil {
-				return sum, fmt.Errorf("issue #%d anlegen: %w", gh.Number, err)
-			}
-			sum.Created++
-		case gh.State == "closed" && twin.State == "opened":
-			if err := setGitLabIssueState(cfg, twin.IID, "close"); err != nil {
-				return sum, fmt.Errorf("issue #%d schließen: %w", gh.Number, err)
-			}
-			sum.Closed++
-		case gh.State == "open" && twin.State == "closed":
-			if err := setGitLabIssueState(cfg, twin.IID, "reopen"); err != nil {
-				return sum, fmt.Errorf("issue #%d wieder öffnen: %w", gh.Number, err)
-			}
-			sum.Reopened++
-		default:
-			sum.Unchanged++
+		// Ein einzelnes Issue darf die folgenden nicht aufhalten.
+		if err := syncIssue(cfg, gh, known, &sum); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	return sum, nil
+	return sum, errors.Join(failed...)
+}
+
+// syncIssue gleicht ein GitHub-Issue mit seinem Zwilling ab und zählt mit.
+func syncIssue(cfg config, gh githubIssue, known map[string]gitlabIssue, sum *summary) error {
+	twin, exists := known[gh.HTMLURL]
+	switch {
+	case !exists:
+		if err := createGitLabIssue(cfg, gh); err != nil {
+			return fmt.Errorf("issue #%d anlegen: %w", gh.Number, err)
+		}
+		sum.Created++
+	case gh.State == "closed" && twin.State == "opened":
+		if err := setGitLabIssueState(cfg, twin.IID, "close"); err != nil {
+			return fmt.Errorf("issue #%d schließen: %w", gh.Number, err)
+		}
+		sum.Closed++
+	case gh.State == "open" && twin.State == "closed":
+		if err := setGitLabIssueState(cfg, twin.IID, "reopen"); err != nil {
+			return fmt.Errorf("issue #%d wieder öffnen: %w", gh.Number, err)
+		}
+		sum.Reopened++
+	default:
+		sum.Unchanged++
+	}
+	return nil
 }
 
 var httpClient = &http.Client{Timeout: 30 * time.Second}
@@ -172,7 +204,7 @@ func fetchSyncedGitLabIssues(cfg config) (map[string]gitlabIssue, error) {
 
 func createGitLabIssue(cfg config, gh githubIssue) error {
 	payload := map[string]any{
-		"title":       gh.Title,
+		"title":       gitlabTitle(gh.Title),
 		"description": gitlabDescription(gh),
 		"labels":      "github",
 	}

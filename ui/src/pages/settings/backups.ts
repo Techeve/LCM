@@ -12,7 +12,7 @@ import '../../components/lcm-status';
 import type { Column, Row } from '../../components/lcm-data-table';
 import type { Impact } from '../../components/lcm-dialog';
 import { toast } from '../../components/lcm-toaster';
-import { BACKUPS_URL, readBackups, settingsApi, type Backup, type BackupRecipientPair, type GlobalSettings, type StagedRestore } from '../../api/settings';
+import { BACKUPS_URL, STAGED_RESTORE_URL, readBackups, readPendingRestore, settingsApi, type Backup, type BackupRecipientPair, type GlobalSettings, type PendingRestore, type StagedRestore } from '../../api/settings';
 import { auth } from '../../lib/auth';
 import { saveBlob } from '../../lib/download';
 import { formatBytes, formatDateTime } from '../../lib/format';
@@ -82,6 +82,7 @@ export class SettingsBackups extends SettingsForm {
 
   protected readonly fields: FieldSpec[] = BACKUP_FIELDS;
   readonly #backups = new LiveData<Backup[]>(this, { url: () => BACKUPS_URL, transform: readBackups });
+  readonly #pending = new LiveData<PendingRestore>(this, { url: () => STAGED_RESTORE_URL, transform: readPendingRestore });
   #generating = false;
   #logoutTimer = 0;
 
@@ -184,6 +185,16 @@ export class SettingsBackups extends SettingsForm {
   #staged(result: StagedRestore): void {
     this._staged = result;
     if (result.restart === 'auto') this.#logoutTimer = window.setTimeout(() => void auth.logout(), RESTART_LOGOUT_MS);
+  }
+
+  async #discard(): Promise<void> {
+    try {
+      await settingsApi.discardStagedRestore();
+      this._staged = undefined;
+      toast({ tone: 'ok', title: t('settings.backups.staged.discarded') });
+    } catch (error) {
+      toast({ tone: 'crit', title: errorText(error) });
+    }
   }
 
   #pickFile(event: Event): void {
@@ -308,11 +319,15 @@ export class SettingsBackups extends SettingsForm {
     </lcm-card>`;
   }
 
+  /** Direkt nach dem Vormerken mit automatischem Neustart; sonst, solange der Server eine Vormerkung meldet. */
   #stagedNote(): TemplateResult | typeof nothing {
-    const staged = this._staged;
-    if (!staged) return nothing;
-    return html`<lcm-notice tone="ok" heading=${t('settings.backups.staged.title')}
-      >${staged.restart === 'auto' ? t('settings.backups.staged.auto') : t('settings.backups.staged.manual')}</lcm-notice
+    if (this._staged?.restart === 'auto') {
+      return html`<lcm-notice tone="ok" heading=${t('settings.backups.staged.title')}>${t('settings.backups.staged.auto')}</lcm-notice>`;
+    }
+    const pending = this.#pending.data;
+    if (!pending?.staged) return nothing;
+    return html`<lcm-notice tone="warn" heading=${t('settings.backups.staged.title')} action-label=${t('settings.backups.staged.discard')} @lcm-action=${() => void this.#discard()}
+      >${t('settings.backups.staged.manual', { until: formatDateTime(pending.expiresAt) })}</lcm-notice
     >`;
   }
 
@@ -336,6 +351,7 @@ export class SettingsBackups extends SettingsForm {
     return [
       { label: t('settings.backups.restore.impactReplaced'), value: t('settings.backups.restore.impactReplacedValue'), tone: 'crit' },
       { label: t('settings.backups.restore.impactLost'), value: t('settings.backups.restore.impactLostValue', { since }), tone: 'crit' },
+      { label: t('settings.backups.restore.impactPassphrase'), value: t('settings.backups.restore.impactPassphraseValue'), tone: 'warn' },
       { label: t('settings.backups.restore.impactRestart'), value: this.#restartText(), tone: 'warn' },
       { label: t('settings.backups.restore.impactSessions'), value: t('settings.backups.restore.impactSessionsValue'), tone: 'warn' },
       { label: t('settings.backups.restore.impactReversible'), value: t('settings.backups.restore.impactReversibleValue'), tone: 'crit' },

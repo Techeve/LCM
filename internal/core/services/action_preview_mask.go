@@ -20,9 +20,6 @@ var (
 	// Optionen mit Leerzeichen statt '=': --password geheim, --token abc.
 	rePreviewFlagSecret = regexp.MustCompile(`(?i)(--(?:password|passwd|token|secret|api-key|apikey|auth-token)\s+)("[^"]*"|'[^']*'|\S+)`)
 
-	// HTTP-Kopfzeilen: Authorization: Bearer …, Authorization: Basic …
-	reAuthorizationHeader = regexp.MustCompile(`(?i)(authorization:\s*(?:bearer|basic|token)\s+)([^\s"']+)`)
-
 	// Passwort über stdin an sudo: echo 'geheim' | sudo -S …
 	reSudoStdin = regexp.MustCompile(`((?:echo|printf)\s+(?:-n\s+)?(?:'%s\\n'\s+)?)("[^"]*"|'[^']*'|\S+)(\s*\|\s*sudo\s+-S\b)`)
 
@@ -37,6 +34,10 @@ var (
 	rePrivateKey = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`)
 )
 
+// MaskSecrets verbirgt Geheimnisse in frei geschriebenen Befehlen vor Lesern,
+// die sie nicht bearbeiten dürfen.
+func MaskSecrets(commands string) string { return maskPreviewSecrets(commands) }
+
 // maskPreviewSecrets ersetzt Passwörter, Tokens, Schlüssel und sudo-Eingaben
 // durch ••••. Es baut auf der Redaction des SSH-Protokolls auf, damit die
 // Vorschau nichts zeigt, was das Protokoll verbirgt.
@@ -44,7 +45,6 @@ func maskPreviewSecrets(s string) string {
 	s = redactSecrets(s)
 	s = rePreviewEnvSecret.ReplaceAllString(s, "${1}"+previewMask)
 	s = rePreviewFlagSecret.ReplaceAllString(s, "${1}"+previewMask)
-	s = reAuthorizationHeader.ReplaceAllString(s, "${1}"+previewMask)
 	s = reSudoStdin.ReplaceAllString(s, "${1}"+previewMask+"${3}")
 	s = reBase64Secret.ReplaceAllString(s, "${1}"+previewMask+"${3}")
 	s = reConsoleEnroll.ReplaceAllString(s, "${1}"+previewMask)

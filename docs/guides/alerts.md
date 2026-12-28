@@ -36,6 +36,10 @@ eine Regel nutzt.
   keine eigene Konfiguration, Empfänger sind die dort hinterlegten
   Admin-Adressen. Ein-/ausschalten unter *Einstellungen → Allgemein*.
 
+Änderst du an einem Kanal den Typ, den SMTP-Server (Host, Port,
+Verschlüsselung) oder den SMTP-Benutzer, gibst du Passwort bzw. URL neu ein. Das
+gespeicherte Geheimnis geht so nie an ein anderes Ziel.
+
 ### Webhook-Ziel im eigenen Netz
 
 Ein öffentlicher Dienst wie Teams bringt sein Zertifikat mit - bei einem
@@ -110,7 +114,7 @@ wird trotzdem nur einmal ausgewertet.
 | **CrowdSec-LAPI nicht erreichbar** | eine der zentralen CrowdSec-LAPIs antwortet nicht oder lehnt den hinterlegten Maschinen-Login ab; die Meldung nennt jede betroffene. Greift nur auf dem LCM-Host und bleibt stumm, solange unter *Einstellungen → CrowdSec* keine LAPI hinterlegt ist |
 | **CVE-Datenbank veraltet** | die Schwachstellen-Datenbank des CVE-Scanners ist älter als 48&nbsp;Stunden oder wurde nie geladen. Wichtig, weil eine alte Datenbank keinen Fehler meldet, sondern veraltete Ergebnisse liefert - nach außen sieht das wie „keine Sicherheitslücken" aus. Greift nur auf dem LCM-Host |
 | **System-Backup überfällig** | automatische Backups sind aktiviert, aber das jüngste Backup ist älter als das **Doppelte des Intervalls** - oder es existiert noch gar keines. Misst bewusst das Ergebnis statt einzelner Fehlversuche: egal, auf welchem Weg das Backup ausblieb, gemeldet wird der fehlende Stand. Greift nur auf dem LCM-Host |
-| **Frühwarnung: neue Befunde** | offene Befunde der [Frühwarnung](/guides/security-cve/#frühwarnung-osv) ab der konfigurierten Mindest-Schwere. Schadpakete lösen immer aus; Befunde, die unter *Sicherheit* zur Kenntnis genommen wurden, lösen nicht mehr aus |
+| **Frühwarnung: neue Befunde** | offene Befunde der [Frühwarnung](/guides/security-cve/#frühwarnung-osv) ab der konfigurierten Mindest-Schwere. Schadpakete lösen immer aus; Befunde, die unter *Sicherheit* zur Kenntnis genommen wurden, lösen nicht mehr aus, bis sie nach der Behebung erneut auftreten, höher eingestuft oder als ausgenutzt bekannt werden |
 | **Zertifikat-Erneuerung fehlgeschlagen** | der letzte Lauf, der ein [Zertifikat bei Let's Encrypt](/guides/zertifikate/#lets-encrypt-acme) ausstellt oder erneuert, ist gescheitert. Die Meldung nennt den Grund, der Alarm bleibt, bis ein Lauf gelingt, und LCM versucht es stündlich wieder. Reines Ja/Nein-Kriterium ohne Schwellenwert. Greift nur auf dem LCM-Host |
 | **Aktion fehlgeschlagen** | LCM kann auf einem Server nicht mehr handeln: Updates scheitern, die Verbindung ist weg, Regeln oder der CVE-Scan schlagen fehl, oder die Paketläufe sind stillschweigend ausgeblieben (Stillstand). Löst **sofort** aus, wenn eine Kategorie der Betriebsfähigkeit ausfällt, meldet die Rückkehr als **Entwarnung** (Schwere *info*) und erinnert nach Ablauf des Cooldowns, solange der Fehler besteht. Jede Kategorie wird für sich entprellt. Eine belegte dpkg-Sperre zählt erst ab dem zweiten Fehlschlag in Folge. Der Stillstand meldet erst auf der roten Stufe (Einstellungen → Allgemein); die gelbe bleibt ein Hinweis in der Ampel. Die Meldung nennt Kategorie, Fehlerklasse und Hinweis, **nie die Rohausgabe** des Servers |
 

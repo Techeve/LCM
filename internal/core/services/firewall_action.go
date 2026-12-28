@@ -142,7 +142,7 @@ func (s *ServerService) runFirewallJob(job *domain.Job, server *domain.Server, e
 
 	// Benannte Allowlists in konkrete Quell-CIDRs auflösen (persistiert werden
 	// die Referenzen, angewendet die aufgelösten Quellen).
-	ssh, applied, warnings, err := expandSSHAndRules(serverSSHRule(server), rules, s.ipAllowlistExpand)
+	ssh, applied, warnings, err := expandServerRules(server, rules, s.ipAllowlistExpand, s.lcmListeners)
 	if err != nil {
 		s.jobs.Complete(job, "", nil, fmt.Errorf("allowlists auflösen: %w", err))
 		return
@@ -169,6 +169,7 @@ func (s *ServerService) runFirewallJob(job *domain.Job, server *domain.Server, e
 		// zählen nicht als offen (R2-071: Anzeige behauptete Ports, die es
 		// auf dem System nie gab).
 		"firewall_allowed_ports": firewallRulesPortsCSV(applied),
+		"firewall_found":         firewallRulesJSON(applied),
 		"firewall_ssh_sources":   server.FirewallSSHSources,
 	})
 	s.jobs.Complete(job, output, ptrInt(0), nil)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/httperr"
 )
 
 // Webhook-Formate: generisches JSON (das rohe Event plus Betreffzeile) oder
@@ -84,7 +85,7 @@ func (p *WebhookProvider) Validate() error {
 	}
 	u, err := url.Parse(p.url)
 	if err != nil {
-		return fmt.Errorf("webhook-url ungültig: %w", err)
+		return fmt.Errorf("webhook-url ungültig: %w", httperr.WithoutURL(err))
 	}
 	switch u.Scheme {
 	case "https":
@@ -119,7 +120,7 @@ func (p *WebhookProvider) Send(event domain.NotificationEvent) error {
 	}
 	resp, err := p.client.Post(p.url, "application/json", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("webhook-versand: %w", err)
+		return fmt.Errorf("webhook-versand: %w", httperr.WithoutURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -150,33 +151,19 @@ func teamsPayload(event domain.NotificationEvent) any {
 		color = "Warning"
 	}
 
-	facts := []map[string]string{
-		{"title": "Dringlichkeit", "value": severityLabel(event.Severity)},
-	}
-	if event.ServerGroup != "" {
-		facts = append(facts, map[string]string{"title": "Servergruppe", "value": event.ServerGroup})
-	}
-	if event.ServerName != "" {
-		facts = append(facts, map[string]string{"title": "Server", "value": event.ServerName})
-	}
-	if event.Code != "" {
-		facts = append(facts, map[string]string{"title": "Code", "value": event.Code})
-	}
 	ts := event.Timestamp
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	facts = append(facts, map[string]string{"title": "Zeitpunkt", "value": ts.Format("2006-01-02 15:04:05 MST")})
-
 	body := []map[string]any{
-		{"type": "TextBlock", "size": "Medium", "weight": "Bolder", "color": color,
-			"text": RenderSubject(event), "wrap": true},
-		{"type": "FactSet", "facts": facts},
-		{"type": "TextBlock", "text": event.Description, "wrap": true},
+		literalText(RenderSubject(event), map[string]any{"size": "Medium", "weight": "Bolder", "color": color}),
+		{"type": "FactSet", "facts": teamsFacts(event, ts)},
+		literalText(event.Description, nil),
 	}
 	if event.Details != "" {
-		body = append(body, map[string]any{"type": "TextBlock", "text": event.Details,
-			"wrap": true, "isSubtle": true, "spacing": "Small"})
+		details := literalText(event.Details, map[string]any{"isSubtle": true})
+		details["spacing"] = "Small"
+		body = append(body, details)
 	}
 
 	return map[string]any{
@@ -192,4 +179,37 @@ func teamsPayload(event domain.NotificationEvent) any {
 			},
 		}},
 	}
+}
+
+// literalText zeigt Text wörtlich. Beschreibung, Details und Namen stammen
+// auch von verwalteten Servern; ein TextBlock läse sie als Markdown und machte
+// daraus Links.
+func literalText(text string, style map[string]any) map[string]any {
+	run := map[string]any{"type": "TextRun", "text": text}
+	for k, v := range style {
+		run[k] = v
+	}
+	return map[string]any{"type": "RichTextBlock", "inlines": []any{run}}
+}
+
+// teamsFacts liefert die Kennzeilen der Karte. Ein FactSet kennt nur Markdown-
+// Text, deshalb wird die Link-Schreibweise getrennt.
+func teamsFacts(event domain.NotificationEvent, ts time.Time) []map[string]string {
+	rows := [][2]string{
+		{"Dringlichkeit", severityLabel(event.Severity)},
+		{"Servergruppe", event.ServerGroup},
+		{"Server", event.ServerName},
+		{"Code", event.Code},
+		{"Zeitpunkt", ts.Format("2006-01-02 15:04:05 MST")},
+	}
+	facts := make([]map[string]string, 0, len(rows))
+	for _, row := range rows {
+		if row[1] == "" {
+			continue
+		}
+		// Ein unsichtbares Zeichen zwischen ] und ( hebt den Link auf.
+		value := strings.ReplaceAll(row[1], "](", "]\u200b(")
+		facts = append(facts, map[string]string{"title": row[0], "value": value})
+	}
+	return facts
 }

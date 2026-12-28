@@ -36,7 +36,7 @@ func runCommand(args []string) error {
 	fs.IntVar(&cfg.keepDays, "keep-days", 90, "Aufbewahrung in Tagen")
 	fs.DurationVar(&cfg.interval, "interval", 2*time.Second, "Takt der Hostwerte")
 	fs.DurationVar(&cfg.dbInterval, "db-interval", time.Minute, "Takt der Datenbank-Momentaufnahme")
-	fs.StringVar(&cfg.url, "url", "", "Adresse von LCM (Vorgabe: Port aus der LCM-Konfiguration auf 127.0.0.1)")
+	fs.StringVar(&cfg.url, "url", "", "Adresse von LCM (Vorgabe: https mit dem Port aus der LCM-Konfiguration auf 127.0.0.1; http:// nur dorthin, für LCM mit --dev)")
 	fs.StringVar(&cfg.keyFile, "key-file", "/etc/lcm-probe/key", "API-Schlüssel für GET /api/v1/system/db")
 	fs.StringVar(&cfg.lcmConfig, "lcm-config", "/etc/lcm/config.json", "Konfiguration von LCM (für den Port)")
 	fs.StringVar(&cfg.lcmData, "lcm-data", "/var/lib/lcm", "Datenverzeichnis von LCM (Zertifikat, freier Platz)")

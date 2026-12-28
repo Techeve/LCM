@@ -22,6 +22,10 @@ func NewAPIKeyController(apiKeys *services.APIKeyService) *APIKeyController {
 	return &APIKeyController{apiKeys: apiKeys}
 }
 
+// Schlüssel stellt und widerruft nur eine Browser-Sitzung: Sonst legte ein
+// abgegriffener Schlüssel einen zweiten an, der seinen Widerruf überlebt.
+var errAPIKeyNeedsSession = apierr.Define(400, "apikey.needs_session", "creating and revoking API keys needs a browser session")
+
 // List - GET /api/v1/apikeys
 func (ctrl *APIKeyController) List(c fiber.Ctx) error {
 	keys, err := ctrl.apiKeys.List()
@@ -47,6 +51,9 @@ type createKeyRequest struct {
 // "expires_at" aus der API-Antwort abschrieb, bekam 201 und einen
 // unbefristeten Admin-Key; das Feld fiel wortlos weg).
 func (ctrl *APIKeyController) Create(c fiber.Ctx) error {
+	if middlewares.CurrentAPIKeyPrefix(c) != "" {
+		return errAPIKeyNeedsSession
+	}
 	var req createKeyRequest
 	dec := json.NewDecoder(bytes.NewReader(c.Body()))
 	dec.DisallowUnknownFields()
@@ -87,6 +94,9 @@ func (ctrl *APIKeyController) Create(c fiber.Ctx) error {
 
 // Revoke - DELETE /api/v1/apikeys/:id
 func (ctrl *APIKeyController) Revoke(c fiber.Ctx) error {
+	if middlewares.CurrentAPIKeyPrefix(c) != "" {
+		return errAPIKeyNeedsSession
+	}
 	id, err := paramID(c)
 	if err != nil {
 		return err

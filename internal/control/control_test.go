@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -189,5 +190,61 @@ func TestCallOhneDienstIstNichtErreichbar(t *testing.T) {
 	err := Call(socketPath(t), "ping", nil)
 	if !errors.Is(err, ErrUnreachable) {
 		t.Errorf("Fehler = %v, erwartet ErrUnreachable", err)
+	}
+}
+
+// Die Buchse allein genügt nicht: Ein eingesperrter Kindprozess (Landlock) kann
+// sich mit ihr verbinden, aber keine Datei im Datenverzeichnis lesen.
+func TestBefehleBrauchenDasToken(t *testing.T) {
+	path := socketPath(t)
+	listen(t, path)
+
+	for name, request := range map[string]string{
+		"ohne Token": `{"cmd":"ping"}`,
+		"falsches":   `{"cmd":"ping","token":"geraten"}`,
+	} {
+		conn, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp Response
+		_, _ = conn.Write([]byte(request + "\n"))
+		if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+		if resp.OK || resp.Result != nil {
+			t.Errorf("%s: angenommen", name)
+		}
+	}
+
+	info, err := os.Stat(filepath.Join(filepath.Dir(path), TokenName))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("Token-Datei: %v, %v", info, err)
+	}
+}
+
+// Jeder Start schreibt ein neues Token; eine vorgefundene Datei wird ersetzt,
+// ohne ihr als Link zu folgen.
+func TestTokenWirdErsetztStattBeschrieben(t *testing.T) {
+	path := socketPath(t)
+	dir := filepath.Dir(path)
+	target := filepath.Join(dir, "ziel")
+	if err := os.WriteFile(target, []byte("unversehrt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, TokenName)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Listen(path, echoHandlers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if raw, _ := os.ReadFile(target); string(raw) != "unversehrt" {
+		t.Errorf("Ziel des Links: %q", raw)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, TokenName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Token nach Close noch da: %v", err)
 	}
 }

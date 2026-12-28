@@ -108,12 +108,6 @@ Endpunkte) werden direkt im Neubau korrigiert und stehen hier nicht.
   sie in `pages/account/password-policy.ts` und muss bei einer Änderung
   nachgezogen werden.
 - MCP-Fehlerdetails nennen kein Feld (`settings_service.go:78`, `:81`).
-- **Hostschlüssel ohne Bestätigung (sicherheitsrelevant, Entscheidung offen):**
-  Ein leeres `confirmed_fingerprint` überspringt die Prüfung
-  (`server_service.go:556`, `:724`, `routeros_service.go:89`,
-  `dsm_service.go:86`), jeder Hostschlüssel wird beim ersten Kontakt
-  vertraut. Die Oberfläche schickt immer einen bestätigten Fingerprint; über
-  API und MCP geht es ohne.
 - `activation_service.go:177`: Passwort-Reset-Mails nutzen denselben
   Aktivierungslink (`/#/aktivierung`); die Seite kann keinen reset-eigenen
   Text zeigen.

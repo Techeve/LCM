@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
 	"LCM/internal/config"
 	"LCM/internal/core/domain"
@@ -211,6 +212,12 @@ func (s *LinuxUserService) Update(id uint, in LinuxUserUpdateInput, actor string
 		u.FullName = *in.FullName
 		changed = append(changed, "full_name")
 	}
+	// Sperre und neue Adresse entwerten offene Aktivierungslinks: Sie gingen an
+	// die bisherige Adresse oder an ein Konto, das nichts mehr setzen soll.
+	save := s.linux.Update
+	if (in.Email != nil && !strings.EqualFold(u.Email, *in.Email)) || (in.Active != nil && !*in.Active) {
+		save = s.linux.UpdateRevokingLinks
+	}
 	if in.Email != nil {
 		u.Email = *in.Email
 		changed = append(changed, "email")
@@ -240,7 +247,7 @@ func (s *LinuxUserService) Update(id uint, in LinuxUserUpdateInput, actor string
 		u.Active = *in.Active
 		changed = append(changed, "active")
 	}
-	if err := s.linux.Update(u); err != nil {
+	if err := save(u); err != nil {
 		return nil, err
 	}
 	s.audit.Log(actor, "linuxuser.update", "linux_user", id, u.Username+" - Felder: "+strings.Join(changed, ", "))
@@ -270,6 +277,11 @@ func (s *LinuxUserService) RemoveFromServers(id uint, serverIDs []uint, actor st
 	}
 	servers, err := s.linux.ServersForUser(id)
 	if err != nil {
+		return nil, err
+	}
+	// Vor dem Entfernen: Offene Links verfallen auch dann, wenn ein Server
+	// gerade nicht mitmacht.
+	if err := s.linux.RevokeActivations(id); err != nil {
 		return nil, err
 	}
 	partial := len(serverIDs) > 0
@@ -432,7 +444,7 @@ func (s *LinuxUserService) RemoveSSHKey(id uint, actor string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.linux.DeleteSSHKey(id); err != nil {
+	if err := s.linux.DeleteSSHKey(id, owner); err != nil {
 		return err
 	}
 	s.audit.Log(actor, "linuxuser.remove-key", "ssh_key", id, "")
@@ -572,8 +584,12 @@ func (s *LinuxUserService) reconcileGroup(groupID uint, before map[uint][]string
 // über den der Mitarbeiter selbst Passwort und/oder SSH-Key setzt. Liefert
 // das Klartext-Token (einmalig - nur der Hash wird gespeichert).
 func (s *LinuxUserService) GenerateActivation(id uint, ttl time.Duration, actor string) (string, *domain.LinuxUserActivation, error) {
-	if _, err := s.linux.FindByID(id); err != nil {
+	user, err := s.linux.FindByID(id)
+	if err != nil {
 		return "", nil, err
+	}
+	if !user.Active {
+		return "", nil, ErrActivationAccountBlocked
 	}
 	// TTL begrenzen: 0/negativ → Standard; über der Obergrenze → Obergrenze.
 	// Vorher gab es KEINE Obergrenze - ein Link mit Ablauf im Jahr 2140 war
@@ -585,7 +601,7 @@ func (s *LinuxUserService) GenerateActivation(id uint, ttl time.Duration, actor 
 		TokenHash:   hashToken(token),
 		ExpiresAt:   time.Now().Add(ttl),
 	}
-	if err := s.linux.CreateActivation(act); err != nil {
+	if err := s.linux.ReissueActivation(act); err != nil {
 		return "", nil, err
 	}
 	s.audit.Log(actor, "linuxuser.activation-link", "linux_user", id, "")
@@ -624,7 +640,11 @@ func (s *LinuxUserService) ConsumeActivation(token string, in LinuxActivationInp
 		}
 		return nil, "", err
 	}
-	if !act.Usable(time.Now()) {
+	owner, err := s.linux.FindByID(act.LinuxUserID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !act.Usable(time.Now()) || !owner.Active {
 		return nil, "", ErrActivationExpired
 	}
 
@@ -636,10 +656,6 @@ func (s *LinuxUserService) ConsumeActivation(token string, in LinuxActivationInp
 	// ist. Der Kontoinhaber ist über die Aktivierung bekannt - so greifen auch
 	// die personenbezogenen Regeln.
 	if in.Password != "" {
-		owner, err := s.linux.FindByID(act.LinuxUserID)
-		if err != nil {
-			return nil, "", err
-		}
 		if err := EnforcePasswordPolicy(in.Password, PasswordIdentity{
 			Username: owner.Username, Email: owner.Email, FirstName: owner.FullName,
 		}); err != nil {
@@ -647,24 +663,39 @@ func (s *LinuxUserService) ConsumeActivation(token string, in LinuxActivationInp
 		}
 	}
 
+	// Verschlüsseln und Schlüssel erzeugen VOR der Transaktion; gespeichert
+	// wird erst, wenn der Link beansprucht ist.
+	passwordEnc := ""
 	if in.Password != "" {
-		enc, err := s.cipher.EncryptString(in.Password)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := s.linux.UpdateFields(act.LinuxUserID, map[string]any{"password_enc": enc}); err != nil {
+		if passwordEnc, err = s.cipher.EncryptString(in.Password); err != nil {
 			return nil, "", err
 		}
 	}
-	name := in.KeyName
-	if name == "" {
-		name = "Aktivierung"
+	key, privateKey, err := s.activationKey(act.LinuxUserID, in)
+	if err != nil {
+		return nil, "", err
 	}
+	err = s.linux.RedeemActivation(act, passwordEnc, key)
+	if errors.Is(err, repositories.ErrLinkSpent) {
+		return nil, "", ErrActivationExpired
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	s.audit.Log("self-service", "linuxuser.activate", "linux_user", act.LinuxUserID, "")
+	s.syncUserEverywhere(act.LinuxUserID, "self-service")
+	u, err := s.Get(act.LinuxUserID)
+	return u, privateKey, err
+}
+
+// activationKey liefert den zu speichernden Schlüssel (nil = keiner) und -
+// nur bei einem hier erzeugten Schlüsselpaar - den privaten Teil.
+func (s *LinuxUserService) activationKey(linuxUserID uint, in LinuxActivationInput) (*domain.LinuxUserSSHKey, string, error) {
 	privateKey := ""
 	if in.GenerateKey {
 		// Schlüsselpaar serverseitig erzeugen; überschreibt einen ggf.
 		// mitgeschickten Public Key (die UI bietet nur eines von beidem an).
-		u, err := s.linux.FindByID(act.LinuxUserID)
+		u, err := s.linux.FindByID(linuxUserID)
 		if err != nil {
 			return nil, "", err
 		}
@@ -675,28 +706,24 @@ func (s *LinuxUserService) ConsumeActivation(token string, in LinuxActivationInp
 		privateKey = privPEM
 		in.PublicKey = pubLine
 	}
-	if in.PublicKey != "" {
-		if err := s.linux.AddSSHKey(&domain.LinuxUserSSHKey{
-			LinuxUserID: act.LinuxUserID, Name: name, PublicKey: in.PublicKey,
-		}); err != nil {
-			return nil, "", err
-		}
+	if in.PublicKey == "" {
+		return nil, "", nil
 	}
-
-	now := time.Now()
-	act.ConsumedAt = &now
-	if err := s.linux.MarkActivationConsumed(act); err != nil {
-		return nil, "", err
+	name := in.KeyName
+	if name == "" {
+		name = "Aktivierung"
 	}
-	s.audit.Log("self-service", "linuxuser.activate", "linux_user", act.LinuxUserID, "")
-	s.syncUserEverywhere(act.LinuxUserID, "self-service")
-	u, err := s.Get(act.LinuxUserID)
-	return u, privateKey, err
+	return &domain.LinuxUserSSHKey{LinuxUserID: linuxUserID, Name: name, PublicKey: in.PublicKey}, privateKey, nil
 }
 
 // validSSHPublicKey prüft grob das OpenSSH-Format (Zero-Bloat, kein
-// vollständiges Parsen): erwartet "ssh-...|ecdsa-...|sk-... base64...".
+// vollständiges Parsen): erwartet "ssh-...|ecdsa-...|sk-... base64...", als
+// genau eine Zeile ohne die Marken des verwalteten Blocks in authorized_keys.
+// Sonst läge ein Teil außerhalb des Blocks und LCM nähme ihn nie mehr zurück.
 func validSSHPublicKey(key string) bool {
+	if !isSingleKeyLine(key) {
+		return false
+	}
 	parts := strings.Fields(key)
 	if len(parts) < 2 {
 		return false
@@ -709,6 +736,13 @@ func validSSHPublicKey(key string) bool {
 	}
 	return false
 }
+
+func isSingleKeyLine(key string) bool {
+	return !strings.ContainsFunc(key, isLineControl) && !strings.Contains(key, managedBegin) && !strings.Contains(key, managedEnd)
+}
+
+// isLineControl meldet Steuerzeichen; der Tabulator trennt nur Felder.
+func isLineControl(r rune) bool { return r != '\t' && unicode.IsControl(r) }
 
 // --- Aktivierungslink per E-Mail ---------------------------------------------
 

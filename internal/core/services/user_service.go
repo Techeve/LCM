@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexedwards/argon2id"
@@ -55,6 +56,10 @@ type UserService struct {
 	// Audit-Spur (R2-048) - für ein System mit Root-Zugriff auf die ganze
 	// Flotte ein Ausschlusskriterium. Optional nil (Tests).
 	audit *AuditService
+	// adminMu hält Prüfung und Schreiben zusammen, wo ein Konto den
+	// Administrator-Zugang verlieren kann: Sonst sähen zwei gleichzeitige
+	// Änderungen jeweils den anderen Administrator als verbleibenden.
+	adminMu sync.Mutex
 }
 
 func NewUserService(users *repositories.UserRepository, roles *repositories.RoleRepository) *UserService {
@@ -155,6 +160,8 @@ func (s *UserService) insertUser(username, email, password, firstName, lastName 
 
 // UpdateUserRoles ersetzt die Rollen eines Users. System-User sind geschützt.
 func (s *UserService) UpdateUserRoles(userID uint, roleNames []string, actor string) (*domain.User, error) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
 	user, err := s.users.FindByID(userID)
 	if err != nil {
 		return nil, err
@@ -203,7 +210,13 @@ func (s *UserService) UpdateProfile(userID uint, email, firstName, lastName stri
 	if err := s.checkEmailFree(email, userID); err != nil {
 		return nil, err
 	}
-	if err := s.users.UpdateFields(userID, map[string]any{
+	// Offene Aktivierungslinks gingen an die bisherige Adresse und verfallen
+	// mit ihr.
+	write := s.users.UpdateFields
+	if !strings.EqualFold(user.Email, email) {
+		write = s.users.UpdateFieldsRevokingLinks
+	}
+	if err := write(userID, map[string]any{
 		"email":      email,
 		"first_name": firstName,
 		"last_name":  lastName,
@@ -275,6 +288,8 @@ func (s *UserService) ResetPassword(userID uint, newPassword string, selfService
 // wer sich selbst oder den letzten Administrator sperrt, sperrt die
 // Verwaltung aus.
 func (s *UserService) SetActive(userID uint, active bool, actor string) (*domain.User, error) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
 	user, err := s.users.FindByID(userID)
 	if err != nil {
 		return nil, err
@@ -308,9 +323,9 @@ func (s *UserService) SetActive(userID uint, active bool, actor string) (*domain
 }
 
 // isLastActiveAdmin meldet, ob user der EINZIGE noch aktive Benutzer mit
-// admin-Rolle ist - dann darf er nicht gesperrt/entrechtet werden.
+// admin-Rolle ist - dann darf er nicht gesperrt/entrechtet/gelöscht werden.
 func (s *UserService) isLastActiveAdmin(user *domain.User) (bool, error) {
-	if !user.HasRole(domain.RoleAdmin) {
+	if !user.Active || !user.HasRole(domain.RoleAdmin) {
 		return false, nil
 	}
 	all, err := s.users.FindAll()
@@ -327,12 +342,19 @@ func (s *UserService) isLastActiveAdmin(user *domain.User) (bool, error) {
 }
 
 func (s *UserService) DeleteUser(userID uint, actor string) error {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
 	user, err := s.users.FindByID(userID)
 	if err != nil {
 		return err
 	}
 	if user.IsSystem || user.Username == domain.AdminUsername {
 		return ErrProtectedUser
+	}
+	if last, err := s.isLastActiveAdmin(user); err != nil {
+		return err
+	} else if last {
+		return ErrLastAdmin
 	}
 	if err := s.users.Delete(userID); err != nil {
 		return err

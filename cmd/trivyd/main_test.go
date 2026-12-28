@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"LCM/internal/infrastructure/trivy"
 )
@@ -252,5 +254,36 @@ func TestDatenbankDownloadBrauchtKeinenScanPlatz(t *testing.T) {
 	}
 	if !strings.Contains(string(args), cacheDir) {
 		t.Errorf("download läuft nicht im eigenen verzeichnis:\n%s", args)
+	}
+}
+
+// Eine Verbindung, die ihre Anfrage nicht zu Ende schickt, hält nicht ewig -
+// ein laufender Scan wird davon aber nicht abgebrochen.
+func TestHTTPServerHatLesefristen(t *testing.T) {
+	srv := newHTTPServer(":0", http.NotFoundHandler())
+	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.IdleTimeout <= 0 || srv.MaxHeaderBytes <= 0 {
+		t.Errorf("Fristen fehlen: %+v", srv)
+	}
+	if srv.WriteTimeout != 0 {
+		t.Error("eine Schreibfrist bräche lange Scans ab")
+	}
+
+	cancelled := make(chan error, 1)
+	ts := httptest.NewUnstartedServer(nil)
+	ts.Config = newHTTPServer("", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		time.Sleep(300 * time.Millisecond)
+		cancelled <- r.Context().Err()
+	}))
+	ts.Config.ReadTimeout = 100 * time.Millisecond
+	ts.Start()
+	defer ts.Close()
+	resp, err := http.Post(ts.URL, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if err := <-cancelled; err != nil {
+		t.Errorf("die Lesefrist hat den Lauf abgebrochen: %v", err)
 	}
 }

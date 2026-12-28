@@ -24,13 +24,28 @@ func (f *fakeProvider) Server(idOrName string) (*ServerView, bool, error) {
 	return nil, false, nil
 }
 
-func testApp(auth AuthFunc) *fiber.App {
-	h := NewHandler(&fakeProvider{views: []ServerView{
+func testApp(allowed func(token string) bool) *fiber.App {
+	provider := &fakeProvider{views: []ServerView{
 		{ID: 1, Name: "web01", OSName: "Ubuntu", Status: "green", Reachable: true, CVECritical: 0},
-	}}, auth, "LCM", "1.2.3")
+	}}
+	h := NewHandler(func(token string) (Provider, error) {
+		if !allowed(token) {
+			return nil, errNoKey
+		}
+		return provider, nil
+	}, "LCM", "1.2.3")
 	app := fiber.New()
 	app.Post("/mcp", h.Fiber())
 	return app
+}
+
+// TestMCPForbidden: gültiger Key, aber der Besitzer darf nicht lesen → 403.
+func TestMCPForbidden(t *testing.T) {
+	app := fiber.New()
+	app.Post("/mcp", NewHandler(func(string) (Provider, error) { return nil, ErrForbidden }, "LCM", "test").Fiber())
+	if code, body := post(t, app, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, "x"); code != 403 {
+		t.Errorf("erwartet 403, bekam %d %s", code, body)
+	}
 }
 
 func post(t *testing.T, app *fiber.App, body, bearer string) (int, string) {

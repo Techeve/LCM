@@ -2,11 +2,15 @@ package advisories
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"LCM/internal/core/domain"
@@ -31,8 +35,11 @@ type OSV struct {
 // osvBaseURL ist der öffentliche Endpunkt.
 const osvBaseURL = "https://api.osv.dev"
 
-// osvBatchSize ist die Zahl der purls je querybatch-Aufruf (API-Grenze 1000).
+// osvBatchSize ist die Zahl der Abfragen je querybatch-Aufruf (API-Grenze 1000).
 const osvBatchSize = 1000
+
+// osvDetailWorkers begrenzt, wie viele Beschreibungen zugleich geholt werden.
+const osvDetailWorkers = 8
 
 // osvTimeout begrenzt einen einzelnen HTTP-Aufruf. Bewusst knapp: Der Poller
 // läuft alle 15 Minuten, ein hängender Aufruf soll den Durchgang nicht
@@ -79,7 +86,7 @@ type osvPackage struct {
 
 type osvBatchResponse struct {
 	// Die Antwort ist positionsgleich zur Anfrage - Ergebnis i gehört zu
-	// purl i. Deshalb darf die Reihenfolge nie umsortiert werden.
+	// Abfrage i. Deshalb darf die Reihenfolge nie umsortiert werden.
 	Results []struct {
 		Vulns []struct {
 			ID       string    `json:"id"`
@@ -96,7 +103,8 @@ type osvVuln struct {
 	Aliases  []string  `json:"aliases"`
 	Affected []struct {
 		Package struct {
-			Name string `json:"name"`
+			Name      string `json:"name"`
+			Ecosystem string `json:"ecosystem"`
 		} `json:"package"`
 		Ranges []struct {
 			Events []struct {
@@ -122,19 +130,22 @@ type osvVuln struct {
 
 // --- Abfragen -----------------------------------------------------------------
 
-// Query fragt die purls in Blöcken ab und liefert je purl die Kennungen.
+// Query stellt die Abfragen in Blöcken und liefert je purl die Kennungen.
 func (o *OSV) Query(ctx context.Context, purls []string) (map[string][]Advisory, error) {
-	out := make(map[string][]Advisory, len(purls))
-	for start := 0; start < len(purls); start += osvBatchSize {
-		end := min(start+osvBatchSize, len(purls))
-		chunk := purls[start:end]
-
-		req := osvBatchRequest{Queries: make([]osvQuery, 0, len(chunk))}
-		for _, p := range chunk {
-			req.Queries = append(req.Queries, queryFor(p))
+	var queries []osvQuery
+	var owners []string // owners[i] ist der purl zu queries[i]
+	for _, p := range purls {
+		for _, q := range queriesFor(p) {
+			queries, owners = append(queries, q), append(owners, p)
 		}
+	}
+	out := make(map[string][]Advisory, len(purls))
+	for start := 0; start < len(queries); start += osvBatchSize {
+		end := min(start+osvBatchSize, len(queries))
+		chunk := queries[start:end]
+
 		var res osvBatchResponse
-		if err := o.post(ctx, "/v1/querybatch", req, &res); err != nil {
+		if err := o.post(ctx, "/v1/querybatch", osvBatchRequest{Queries: chunk}, &res); err != nil {
 			return nil, err
 		}
 		// Positionsgleichheit prüfen statt annehmen: Käme eine kürzere Liste
@@ -144,28 +155,39 @@ func (o *OSV) Query(ctx context.Context, purls []string) (map[string][]Advisory,
 			return nil, fmt.Errorf("osv querybatch: %d antworten auf %d anfragen", len(res.Results), len(chunk))
 		}
 		for i, r := range res.Results {
-			if len(r.Vulns) == 0 {
-				continue
-			}
-			list := make([]Advisory, 0, len(r.Vulns))
+			purl := owners[start+i]
 			for _, v := range r.Vulns {
-				list = append(list, Advisory{ID: v.ID, Modified: v.Modified})
+				out[purl] = appendAdvisory(out[purl], Advisory{ID: v.ID, Modified: v.Modified})
 			}
-			out[chunk[i]] = list
 		}
 	}
 	return out, nil
 }
 
-// queryFor baut die Abfrage zu einem purl. Alpine fragt über Name und
-// Ökosystem ("Alpine:v3.22"): Für einen apk-purl antwortet api.osv.dev mit
-// oder ohne distro-Qualifier mit NULL Treffern (am 09.11.2026 nachgesehen,
-// openssl 3.1.4-r0 - über das Ökosystem kamen 13 Meldungen).
-func queryFor(purl string) osvQuery {
-	if p, ok := parsePurl(purl); ok && p.pkgType == "apk" {
-		return osvQuery{Package: osvPackage{Name: p.name, Ecosystem: p.ecosystem}, Version: p.version}
+// queriesFor baut die Abfragen zu einem purl. Alpine und die RPM-Distributionen
+// fragen über Name und Ökosystem ("Alpine:v3.22", "Rocky Linux:9"). Für einen
+// apk-purl antwortet api.osv.dev mit oder ohne distro-Qualifier mit NULL Treffern
+// (am 09.11.2026 nachgesehen, openssl 3.1.4-r0 - über das Ökosystem kamen 13
+// Meldungen). RPM-Distributionen kennt es im purl teils unter anderen Namen, und es
+// mischt dann die Meldungen ihrer Hauptversionen (am 28.12.2026 nachgesehen).
+func queriesFor(purl string) []osvQuery {
+	p, ok := parsePurl(purl)
+	if !ok || p.pkgType == "deb" {
+		return []osvQuery{{Package: osvPackage{Purl: queryPurl(purl)}}}
 	}
-	return osvQuery{Package: osvPackage{Purl: queryPurl(purl)}}
+	out := make([]osvQuery, 0, len(p.ecosystems))
+	for _, eco := range p.ecosystems {
+		out = append(out, osvQuery{Package: osvPackage{Name: p.name, Ecosystem: eco}, Version: p.version})
+	}
+	return out
+}
+
+// appendAdvisory ergänzt eine Meldung, wenn sie noch nicht in der Liste steht.
+func appendAdvisory(list []Advisory, a Advisory) []Advisory {
+	if slices.ContainsFunc(list, func(have Advisory) bool { return have.ID == a.ID }) {
+		return list
+	}
+	return append(list, a)
 }
 
 // queryPurl bringt einen purl in die Form, die api.osv.dev tatsächlich
@@ -232,21 +254,53 @@ func debianCodename(versionID string) string {
 // Details holt die Beschreibungen einzeln nach (/v1/vulns/{id}). Das ist
 // vertretbar, weil es nur für Kennungen passiert, die der lokale Cache noch
 // nicht kennt - im eingeschwungenen Betrieb sind das null bis eine Handvoll
-// pro Durchgang.
+// pro Durchgang. Der erste braucht Tausende, deshalb laufen mehrere zugleich.
 //
 // Ein Fehler bei einer einzelnen Kennung bricht den Durchgang NICHT ab: Der
 // Befund selbst steht bereits fest, nur seine Beschreibung fehlt dann - und
 // ein Befund ohne Titel ist immer noch besser als kein Befund.
 func (o *OSV) Details(ctx context.Context, ids []string) (map[string]Detail, error) {
 	out := make(map[string]Detail, len(ids))
-	for _, id := range ids {
-		var v osvVuln
-		if err := o.get(ctx, "/v1/vulns/"+id, &v); err != nil {
-			continue
-		}
-		out[id] = detailFrom(v)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	todo := make(chan string)
+	for range osvDetailWorkers {
+		wg.Go(func() {
+			for id := range todo {
+				var v osvVuln
+				if err := o.get(ctx, "/v1/vulns/"+id, &v); err != nil {
+					continue
+				}
+				mu.Lock()
+				out[id] = detailFrom(v)
+				mu.Unlock()
+			}
+		})
 	}
+	for _, id := range ids {
+		todo <- id
+	}
+	close(todo)
+	wg.Wait()
 	return out, nil
+}
+
+// FixedKey ist der Schlüssel in Detail.FixedVersions für die behebende Version
+// eines Pakets in einer Distributionsversion.
+func FixedKey(ecosystem, pkg string) string { return ecosystem + "/" + pkg }
+
+// addFixed trägt die behebende Version je Distributionsversion ein, auch leer: Dann
+// gibt es dort noch keine. Unter dem bloßen Paketnamen steht die erste überhaupt.
+// Erweiterte Ausgaben, die LCM nicht abfragt, blähten nur den Zwischenspeicher auf.
+func addFixed(fixes map[string]string, ecosystem, pkg, fixed string) {
+	if fixed != "" && fixes[pkg] == "" {
+		fixes[pkg] = fixed
+	}
+	if ecosystem == "" || strings.HasPrefix(ecosystem, "Ubuntu:Pro:") || strings.HasPrefix(ecosystem, "SUSE:") {
+		return
+	}
+	key := FixedKey(ecosystem, pkg)
+	fixes[key] = cmp.Or(fixes[key], fixed)
 }
 
 // detailFrom übersetzt einen OSV-Datensatz in die Beschreibung.
@@ -276,17 +330,15 @@ func detailFrom(v osvVuln) Detail {
 		if name == "" {
 			continue
 		}
+		fixed := ""
 		for _, r := range a.Ranges {
 			for _, e := range r.Events {
-				// Die erste behebende Version je Paket genügt: Mehrere
-				// Einträge entstehen durch parallele Zweige, und die
-				// Entscheidung „aktualisieren oder einfrieren" hängt nicht
-				// daran, welcher Zweig zuerst geflickt wurde.
-				if e.Fixed != "" && d.FixedVersions[name] == "" {
-					d.FixedVersions[name] = e.Fixed
-				}
+				// Die erste behebende Version genügt, weitere stammen aus
+				// parallelen Zweigen.
+				fixed = cmp.Or(fixed, e.Fixed)
 			}
 		}
+		addFixed(d.FixedVersions, a.Package.Ecosystem, name, fixed)
 	}
 	return d
 }
@@ -314,6 +366,9 @@ func (o *OSV) get(ctx context.Context, path string, out any) error {
 	return o.do(req, out)
 }
 
+// maxOSVBytes begrenzt eine Antwort (bis zu tausend Pakete je Anfrage).
+const maxOSVBytes = 32 << 20
+
 // do führt den Aufruf aus. Der eigene User-Agent ist kein Schmuck: Anonyme
 // Standard-Agents laufen bei manchen Quellen in Sperren, und wer eine
 // auffällige Last verursacht, soll erkennbar sein.
@@ -328,5 +383,5 @@ func (o *OSV) do(req *http.Request, out any) error {
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("osv-abfrage fehlgeschlagen: http %d", res.StatusCode)
 	}
-	return json.NewDecoder(res.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(res.Body, maxOSVBytes)).Decode(out)
 }

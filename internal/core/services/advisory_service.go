@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -149,26 +150,30 @@ func (s *AdvisoryService) MirrorableEcosystems() []string {
 	var out []string
 	for _, t := range targets {
 		for purl := range t.purlToPkg {
-			eco := advisories.EcosystemForPurl(purl)
-			if eco == "" || seen[eco] {
-				continue
+			for _, eco := range advisories.EcosystemsForPurl(purl) {
+				if !seen[eco] {
+					seen[eco] = true
+					out = append(out, eco)
+				}
 			}
-			seen[eco] = true
-			out = append(out, eco)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// RefreshLocalCopy spiegelt die OSV-Datenbank für die Distributionen, die im
-// Bestand tatsächlich vorkommen. Alles zu spiegeln wäre ein Vielfaches an
+// RefreshLocalCopy spiegelt die OSV-Datenbank für die Pakete, die im Bestand
+// tatsächlich vorkommen. Alles zu spiegeln wäre ein Vielfaches an
 // Umfang für Daten, die nie abgefragt werden.
 func (s *AdvisoryService) RefreshLocalCopy(ctx context.Context) (string, error) {
 	if s.local == nil {
 		return "Keine lokale Kopie verdrahtet.", nil
 	}
-	return s.local.Refresh(ctx, s.MirrorableEcosystems())
+	targets, err := s.collectTargets()
+	if err != nil {
+		return "", err
+	}
+	return s.local.Refresh(ctx, uniquePurls(targets))
 }
 
 // cacheTTL liefert die eingestellte Cache-Gültigkeit in Minuten (0 = aus).
@@ -348,15 +353,37 @@ func (s *AdvisoryService) collectTargets() ([]advisoryTarget, error) {
 			PackageManager: srv.PackageManager, Packages: pkgs,
 		}
 		mapping := make(map[string]domain.Package, len(pkgs))
+		kernels := domain.KernelLines(pkgs)
 		for _, p := range pkgs {
 			if p.Name == "" {
 				continue
 			}
-			mapping[trivy.PurlFor(target, p.Name, p.Version)] = p
+			// Der Kernel hat Tausende Meldungen ohne Fix. Seine Pakete behalten
+			// ihren Namen, unter dem es keine gibt; ihn prüft der CVE-Scan.
+			if domain.IsKernelPart(&p, kernels) {
+				p.SourceName, p.SourceVersion = "", ""
+			}
+			name, version := advisorySource(srv, &p)
+			purl := trivy.PurlFor(target, name, version)
+			// Pakete aus derselben Quelle ergeben einen Befund, möglichst am
+			// Paket, das wie sie heißt.
+			if _, taken := mapping[purl]; !taken || p.Name == name {
+				mapping[purl] = p
+			}
 		}
 		out = append(out, advisoryTarget{server: srv, purlToPkg: mapping})
 	}
 	return out, nil
+}
+
+// advisorySource liefert Name und Version, unter denen die Meldungen ein Paket
+// führen. Debian, Ubuntu und openSUSE nennen das Quellpaket, die übrigen
+// RPM-Distributionen das installierte.
+func advisorySource(server *domain.Server, pkg *domain.Package) (name, version string) {
+	if family := pkgFamily(server.PackageManager); family != pkgApt && family != pkgZypper {
+		return pkg.Name, pkg.Version
+	}
+	return pkg.Source(), cmp.Or(pkg.SourceVersion, pkg.Version)
 }
 
 // uniquePurls sammelt die purls aller Server zu einer sortierten Menge -
@@ -438,14 +465,22 @@ func (s *AdvisoryService) resolveDetails(ctx context.Context, byPurl map[string]
 func (s *AdvisoryService) findingsFor(t advisoryTarget, byPurl map[string][]string, details map[string]domain.AdvisoryDetail) []domain.AdvisoryFinding {
 	var out []domain.AdvisoryFinding
 	for purl, pkg := range t.purlToPkg {
+		source, _ := advisorySource(t.server, &pkg)
+		ecosystems := advisories.EcosystemsForPurl(purl)
 		for _, id := range byPurl[purl] {
 			d := details[id]
+			fixed := fixedFor(d.FixedVersions, ecosystems, source)
+			// Die Modul-Ausgabe eines Pakets (dnf) hat eigene Meldungen und
+			// Versionen, ihr Fix behebt an der normalen nichts.
+			if fixed != "" && isModuleBuild(fixed) != isModuleBuild(pkg.Version) {
+				continue
+			}
 			out = append(out, domain.AdvisoryFinding{
 				AdvisoryID:       id,
 				Kind:             domain.AdvisoryKindFor(id),
 				PackageName:      pkg.Name,
 				InstalledVersion: pkg.Version,
-				FixedVersion:     fixedFor(d.FixedVersions, pkg.Name),
+				FixedVersion:     fixed,
 				Severity:         d.Severity,
 				Title:            d.Title,
 				URL:              d.URL,
@@ -453,6 +488,12 @@ func (s *AdvisoryService) findingsFor(t advisoryTarget, byPurl map[string][]stri
 		}
 	}
 	return out
+}
+
+// isModuleBuild erkennt ein Paket aus einem dnf-Modul an seinem Release
+// („…module+el9…“, bei AlmaLinux „…module_el9…“).
+func isModuleBuild(version string) bool {
+	return strings.Contains(version, ".module")
 }
 
 // joinFixedVersions serialisiert die Fix-Versionen als "paket=version"-Paare.
@@ -469,15 +510,20 @@ func joinFixedVersions(in map[string]string) string {
 }
 
 // fixedFor liest die behebende Version eines Pakets aus der serialisierten
-// Form zurück.
-func fixedFor(joined, pkg string) string {
+// Form zurück, die der eigenen Distributionsversion zuerst.
+func fixedFor(joined string, ecosystems []string, pkg string) string {
+	fixes := map[string]string{}
 	for _, part := range strings.Split(joined, ",") {
-		name, version, ok := strings.Cut(part, "=")
-		if ok && name == pkg {
+		if key, version, ok := strings.Cut(part, "="); ok {
+			fixes[key] = version
+		}
+	}
+	for _, eco := range ecosystems {
+		if version, ok := fixes[advisories.FixedKey(eco, pkg)]; ok {
 			return version
 		}
 	}
-	return ""
+	return fixes[pkg]
 }
 
 // splitIDs zerlegt die kommagetrennte Kennungsliste eines Cache-Eintrags.

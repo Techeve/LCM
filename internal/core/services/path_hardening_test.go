@@ -38,7 +38,7 @@ func TestHaertungSichertDenVorzustand(t *testing.T) {
 // oder bei einem Abbruch dauerhaft - tot.
 func TestHaertungSetztGruppeVorDemEntzug(t *testing.T) {
 	script := hardenScript("/var/www", "www-data", "")
-	chgrp := strings.Index(script, "chgrp -h www-data")
+	chgrp := strings.Index(script, "chgrp www-data")
 	chmod := strings.Index(script, "chmod o-rwx")
 	if chgrp < 0 || chmod < 0 {
 		t.Fatalf("schritte fehlen: %s", script)
@@ -55,7 +55,7 @@ func TestHaertungNimmtSichBeiDienstausfallZurueck(t *testing.T) {
 	if !strings.Contains(script, "systemctl is-active --quiet nginx") {
 		t.Errorf("wirkungsprobe fehlt: %s", script)
 	}
-	if !strings.Contains(script, `chgrp -h "$LCM_PREV_GID" '/var/www'; chmod "$LCM_PREV_MODE" '/var/www'`) {
+	if !strings.Contains(script, `chgrp "$LCM_PREV_GID" /proc/self/fd/9; chmod "$LCM_PREV_MODE" /proc/self/fd/9`) {
 		t.Errorf("rücknahme bei fehlschlag fehlt: %s", script)
 	}
 	// Ohne Unit gibt es keine Probe - dann darf auch nichts zurückgenommen
@@ -76,6 +76,15 @@ func TestHaertungFasstVerzeichnisseUndDateienAn(t *testing.T) {
 	}
 	if err := os.Chmod(file, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	needProc(t)
+	// Ein Link weiter oben zählt wie ein Link am Ende.
+	parent := filepath.Join(t.TempDir(), "eltern")
+	if err := os.Symlink(dir, parent); err != nil {
+		t.Fatal(err)
+	}
+	if out, code, _ := (localConn{}).Run(hardenScript(filepath.Join(parent, "geheim.key"), "", "")); code == 0 {
+		t.Errorf("link weiter oben angenommen: %s", out)
 	}
 	for _, path := range []string{dir, file} {
 		if out, code, _ := (localConn{}).Run(hardenScript(path, "", "")); code != 0 {
@@ -116,7 +125,7 @@ func TestRuecknahmeStelltVorzustandHer(t *testing.T) {
 	script := restoreScript(&domain.HardenedPath{
 		Path: "/var/www", PrevMode: "755", PrevGroup: "root",
 	})
-	if !strings.Contains(script, "chgrp -h 'root' '/var/www'") || !strings.Contains(script, "chmod 755 '/var/www'") {
+	if !strings.Contains(script, "chgrp 'root' /proc/self/fd/9") || !strings.Contains(script, "chmod 755 /proc/self/fd/9") {
 		t.Errorf("vorzustand wird nicht wiederhergestellt: %s", script)
 	}
 }
@@ -309,5 +318,14 @@ func TestVorschlagNenntDieGruppeDerInhalte(t *testing.T) {
 	// Unvollständige Zeilen werden verworfen statt halb übernommen.
 	if len(parseHardenSuggestions("LCM-KAND|daten|/srv\n")) != 0 {
 		t.Error("unvollständige zeile wurde übernommen")
+	}
+}
+
+// needProc überspringt, wo es kein /proc/self/fd gibt: Die Änderungen wirken
+// auf das dort geöffnete Objekt.
+func needProc(t *testing.T) {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("kein /proc - der Test läuft auf Linux (CI)")
 	}
 }

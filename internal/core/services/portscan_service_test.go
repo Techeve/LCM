@@ -265,3 +265,19 @@ func TestPortScanAbbruchBeendetDenScan(t *testing.T) {
 		t.Fatal("der Verbindungsversuch lief nach dem Abbruch weiter")
 	}
 }
+
+// Die gemeldete IPv6 stammt vom Server selbst: Die Adresse eines anderen
+// verwalteten Servers wird nicht in seinem Namen gescannt.
+func TestPortScanMeidetFremdeAdressen(t *testing.T) {
+	env, svc, netz := portScanEnv(t)
+	portScanServer(t, env, domain.Server{Name: "db01", Host: "192.0.2.20", IPAddresses: "192.0.2.20, 2001:db8::20"})
+	server := portScanServer(t, env, domain.Server{
+		Host: "192.0.2.10", IPAddresses: "192.0.2.10, 2001:db8::20, 2001:db8::10",
+	})
+
+	runPortScan(t, env, svc, server.ID)
+
+	if got := netz.hosts(); !slices.Equal(got, []string{"192.0.2.10", "2001:db8::10"}) {
+		t.Fatalf("gescannte Adressen %v", got)
+	}
+}

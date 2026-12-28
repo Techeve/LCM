@@ -21,9 +21,10 @@ import (
 //   - Ein Cache im Arbeitsspeicher hält die fertigen Ergebnisse. Er gilt
 //     höchstens statusCacheTTL lang und wird früher geleert, wenn sich etwas
 //     ändert: Endet ein Job, vergisst er diesen Server (ein serverloser Job
-//     wie der CVE-Scan betrifft alle); jede ändernde Anfrage an die API leert
-//     ihn ganz. Was dann noch durchrutscht - etwa eine geänderte
-//     Gewichtungsliste - ist nach spätestens einer Minute aktuell.
+//     wie der CVE-Scan betrifft alle); eine angemeldete Änderung über die API
+//     vergisst den betroffenen Server, ohne einzelnen Server alle. Was dann
+//     noch durchrutscht - etwa eine geänderte Gewichtungsliste - ist nach
+//     spätestens einer Minute aktuell.
 //
 // Die Detailseite rechnet weiterhin frisch (Status) und legt ihr Ergebnis im
 // Cache ab.

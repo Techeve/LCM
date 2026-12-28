@@ -72,8 +72,21 @@ func (a *jobsAgent) connect(jobs bool) {
 // übergeben wird (Bytes, wie sie ein Agent einer älteren Fassung schickt).
 func (a *jobsAgent) connectWith(inventory []byte) {
 	a.cl = a.hub.broker.NewClient(nil, "test", a.id, false)
+	a.cl.State.Inflight.ResetReceiveQuota(1024)
 	a.hub.agentConnected(a.cl)
-	a.hub.handleInventory(nil, packets.Subscription{}, packets.Packet{TopicName: wire.TopicInv(a.id), Payload: inventory})
+	a.sendInventory(inventory)
+}
+
+// sendInventory schickt das Inventar über den Broker: Nur so kommt an, von
+// welcher Verbindung es stammt.
+func (a *jobsAgent) sendInventory(inventory []byte) {
+	err := a.hub.broker.InjectPacket(a.cl, packets.Packet{
+		FixedHeader: packets.FixedHeader{Type: packets.Publish},
+		TopicName:   wire.TopicInv(a.id), Payload: inventory,
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 func (a *jobsAgent) disconnect() { a.hub.agentDisconnected(a.cl, nil) }

@@ -12,6 +12,7 @@ var (
 	errTOTPLocked         = apierr.Define(429, "auth.totp_locked", "too many failed 2FA attempts, try again later")
 	errChallengeInvalid   = apierr.Define(401, "auth.challenge_invalid", "invalid or expired login")
 	errTOTPInvalid        = apierr.Define(401, "auth.totp_invalid", "invalid 2FA code")
+	errPasswordLocked     = apierr.Define(429, "auth.password_locked", "too many failed password attempts, try again later")
 	errTOTPReused         = apierr.Define(401, "auth.totp_reused", "this 2FA code was already used, wait for the next one")
 	errTOTPNotSetup       = apierr.Define(409, "auth.totp_not_setup", "2FA has not been set up yet")
 	errTOTPAlreadyOn      = apierr.Define(409, "auth.totp_already_enabled", "2FA is already enabled")
@@ -19,6 +20,7 @@ var (
 	errPasswordForEmail   = apierr.Define(401, "auth.password_required_for_email", "the current password is required to change the email address")
 	errActivationInvalid  = apierr.Define(400, "auth.activation_invalid", "the activation link is invalid")
 	errActivationExpired  = apierr.Define(400, "auth.activation_expired", "the activation link has expired or was already used")
+	errActivationBlocked  = apierr.Define(409, "auth.activation_account_blocked", "blocked and system accounts get no activation link")
 )
 
 // Benutzerverwaltung.
@@ -32,7 +34,7 @@ var (
 	errReservedUsername  = apierr.Define(422, "user.reserved_username", "this user name is reserved")
 	errUnknownRole       = apierr.Define(422, "user.unknown_role", "unknown role")
 	errProtectedUser     = apierr.Define(403, "user.protected", "system users cannot be changed or deleted")
-	errLastAdmin         = apierr.Define(403, "user.last_admin", "the last active administrator cannot be locked or demoted")
+	errLastAdmin         = apierr.Define(403, "user.last_admin", "the last active administrator cannot be locked, demoted or deleted")
 	errWeakPassword      = apierr.Define(422, "password.too_weak", "the password does not meet the security requirements")
 )
 
@@ -67,4 +69,5 @@ var twoFactorErrors = []sentinelCode{
 var activationErrors = []sentinelCode{
 	{services.ErrActivationInvalid, errActivationInvalid},
 	{services.ErrActivationExpired, errActivationExpired},
+	{services.ErrActivationAccountBlocked, errActivationBlocked},
 }

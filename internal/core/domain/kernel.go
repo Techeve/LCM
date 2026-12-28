@@ -80,6 +80,51 @@ func IsContainerVirt(virt string) bool {
 // "6.8.12-4-pve", aus "linux-image-6.1.0-13-amd64" wird "6.1.0-13-amd64".
 var reKernelRelease = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+.*$`)
 
+// reKernelWrapper findet die Quellen, die einen Kernel nur verpacken.
+var reKernelWrapper = regexp.MustCompile(`^linux-(?:signed|meta)(-.+)?$`)
+
+// KernelLine ist der Name, unter dem Sicherheitsmeldungen einen Kernel führen.
+// Signierte Abbilder und Metapakete haben eigene Quellen, ihre Lücken stehen aber
+// beim Kernel selbst: linux-signed (Ubuntu) und linux-signed-amd64 (Debian) bei
+// linux, linux-signed-hwe-7.0 bei linux-hwe-7.0. Andere Quellen bleiben.
+func KernelLine(source string) string {
+	line := reKernelWrapper.ReplaceAllString(source, "linux$1")
+	switch line {
+	case "linux-amd64", "linux-arm64", "linux-i386":
+		return "linux" // Debian trennt die signierten Abbilder nach Architektur.
+	}
+	return line
+}
+
+// KernelImagePrefix beginnt den Namen jedes Kernel-Abbilds bei Debian und Ubuntu.
+const KernelImagePrefix = "linux-image-"
+
+// isKernelPackageName erkennt Pakete, die es nur bei einem Kernel gibt.
+func isKernelPackageName(name string) bool {
+	return strings.HasPrefix(name, KernelImagePrefix) || strings.HasPrefix(name, "linux-modules-") ||
+		strings.HasPrefix(name, "linux-headers-")
+}
+
+// KernelLines nennt die Kernel eines Paketbestands (KernelLine). Sie ergeben sich
+// aus den Paketnamen, damit jede Cloud-Variante erkannt wird und linux-firmware
+// außen vor bleibt. linux zählt immer: Auch ohne Kernel liegt oft linux-libc-dev
+// auf dem System.
+func KernelLines(pkgs []Package) map[string]bool {
+	lines := map[string]bool{"linux": true}
+	for i := range pkgs {
+		if isKernelPackageName(pkgs[i].Name) {
+			lines[KernelLine(pkgs[i].Source())] = true
+		}
+	}
+	return lines
+}
+
+// IsKernelPart meldet, ob ein Paket zu einem dieser Kernel gehört: Abbild, Hülle,
+// Header, Module, Werkzeuge.
+func IsKernelPart(p *Package, lines map[string]bool) bool {
+	return isKernelPackageName(p.Name) || lines[KernelLine(p.Source())]
+}
+
 // KernelReleaseFromPackage leitet die Kernel-Fassung aus dem Paketnamen ab.
 // Liefert "", wenn keine dreiteilige Version enthalten ist - das trifft die
 // META-Pakete (linux-image-amd64, proxmox-kernel-6.8), die keinen konkreten

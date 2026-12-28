@@ -8,7 +8,6 @@ import (
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/events"
-	"LCM/internal/cron"
 	"LCM/internal/storage/repositories"
 )
 
@@ -321,7 +320,7 @@ func nextRun(sc *domain.Schedule, now time.Time) (DashboardRun, bool) {
 	if sc.IsSystem || !sc.Enabled {
 		return DashboardRun{}, false
 	}
-	spec, err := cron.Parse(sc.CronExpr)
+	spec, err := parseStoredSchedule(sc.CronExpr)
 	if err != nil {
 		return DashboardRun{}, false
 	}

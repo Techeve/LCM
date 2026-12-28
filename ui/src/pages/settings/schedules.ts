@@ -100,7 +100,7 @@ export class SettingsSchedules extends LitElement {
         render: (r) => html`<lcm-settings-cell
           title=${[row(r).cron_expr, row(r).next_run ? formatDateTime(row(r).next_run) : ''].filter(Boolean).join(' · ')}
           sub=${row(r).next_run ? formatRelative(row(r).next_run) : ''}
-          >${whenText(row(r).cron_expr)}</lcm-settings-cell
+          >${whenText(row(r).cron_expr)}${row(r).invalid ? html`<lcm-badge tone="crit">${t('settings.schedules.invalid')}</lcm-badge>` : nothing}</lcm-settings-cell
         >`,
       },
       {

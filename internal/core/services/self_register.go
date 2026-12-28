@@ -210,21 +210,19 @@ func (s *SelfRegisterService) ReportHostMode() {
 	if err != nil {
 		return
 	}
-	for i := range servers {
-		if !servers[i].IsLcmHost() {
-			continue
-		}
-		if servers[i].RestrictedSudo {
-			slog.Info("security", "event", "selfhost.restricted",
-				"server", servers[i].Name, "service_user", servers[i].ServiceUser)
-			return
-		}
-		slog.Warn("security", "event", "selfhost.full-sudo",
-			"server", servers[i].Name, "service_user", servers[i].ServiceUser,
-			"detail", "the management account has full sudo rights on this host - "+
-				"restrict it in the web interface (server action \"restrict privileges\")")
+	host := domain.FindLcmHost(servers)
+	if host == nil {
 		return
 	}
+	if host.RestrictedSudo {
+		slog.Info("security", "event", "selfhost.restricted",
+			"server", host.Name, "service_user", host.ServiceUser)
+		return
+	}
+	slog.Warn("security", "event", "selfhost.full-sudo",
+		"server", host.Name, "service_user", host.ServiceUser,
+		"detail", "the management account has full sudo rights on this host - "+
+			"restrict it in the web interface (server action \"restrict privileges\")")
 }
 
 // removeOnboardFile ueberschreibt die Uebergabedatei vor dem Loeschen. Das

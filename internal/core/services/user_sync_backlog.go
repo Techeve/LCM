@@ -39,11 +39,15 @@ func (s *ProvisioningService) WithPendingUserSyncs(repo *repositories.PendingUse
 	return s
 }
 
-// userSyncSkipped meldet, ob auf diesem Server überhaupt Linux-Benutzer
-// verwaltet werden - sonst gibt es nichts abzugleichen.
+// userSyncSkipped meldet, ob LCM diesen Server gerade nicht abgleicht.
 func userSyncSkipped(server *domain.Server) bool {
-	return server.IsDemo || server.UserSyncDisabled ||
-		server.IsProxmox() || server.IsRouterOS() || server.IsSynologyDSM()
+	return server.UserSyncDisabled || !hasLinuxUsers(server)
+}
+
+// hasLinuxUsers meldet, ob auf diesem Server überhaupt Linux-Benutzer
+// verwaltet werden.
+func hasLinuxUsers(server *domain.Server) bool {
+	return !server.IsDemo && !server.IsProxmox() && !server.IsRouterOS() && !server.IsSynologyDSM()
 }
 
 // EntitledUsernames sind die Konten, zu denen ein Server einen Benutzer
@@ -99,9 +103,9 @@ func (s *ProvisioningService) ReconcileServerNow(server *domain.Server, before [
 }
 
 // planReconcile stellt die Aufträge zusammen und legt sie in den Rückstand.
-// nil bedeutet: auf diesem Server gibt es nichts abzugleichen.
+// nil bedeutet: auf diesem Server ist jetzt nichts abzugleichen.
 func (s *ProvisioningService) planReconcile(server *domain.Server, before []string) []domain.PendingUserSync {
-	if userSyncSkipped(server) {
+	if !hasLinuxUsers(server) {
 		return nil
 	}
 	var tasks []domain.PendingUserSync
@@ -109,14 +113,21 @@ func (s *ProvisioningService) planReconcile(server *domain.Server, before []stri
 		tasks = append(tasks, domain.PendingUserSync{ServerID: server.ID, Username: name})
 	}
 	// Zum Schluss verteilen: erst die entzogenen Konten weg, dann die
-	// verbliebenen auf den aktuellen Stand bringen.
-	tasks = append(tasks, domain.PendingUserSync{ServerID: server.ID})
+	// verbliebenen auf den aktuellen Stand bringen. Bei abgeschaltetem Sync
+	// wird nur der Entzug vorgemerkt: Er darf nicht verloren gehen und läuft,
+	// sobald der Sync wieder an ist.
+	if !server.UserSyncDisabled {
+		tasks = append(tasks, domain.PendingUserSync{ServerID: server.ID})
+	}
 	if s.pending != nil {
 		for i := range tasks {
 			if err := s.pending.Queue(tasks[i].ServerID, tasks[i].Username); err != nil {
 				slog.Error("user sync: backlog entry not stored", "server", server.ID, "error", err)
 			}
 		}
+	}
+	if server.UserSyncDisabled {
+		return nil
 	}
 	return tasks
 }
@@ -191,6 +202,15 @@ func (s *ProvisioningService) DrainOnConn(conn sshx.Conn, server *domain.Server,
 	return s.drainEntries(conn, server, todo, actor)
 }
 
+// HasOpenTasks meldet, ob für den Server Abgleiche liegen geblieben sind.
+func (s *ProvisioningService) HasOpenTasks(server *domain.Server) bool {
+	if userSyncSkipped(server) {
+		return false
+	}
+	todo, err := s.openTasks(server.ID, nil)
+	return err == nil && len(todo) > 0
+}
+
 func (s *ProvisioningService) openTasks(serverID uint, fallback []domain.PendingUserSync) ([]domain.PendingUserSync, error) {
 	if s.pending == nil {
 		return fallback, nil
@@ -227,10 +247,18 @@ func (s *ProvisioningService) drainEntries(conn sshx.Conn, server *domain.Server
 }
 
 func (s *ProvisioningService) runEntry(conn sshx.Conn, server *domain.Server, entry *domain.PendingUserSync) (string, error) {
-	if entry.Removal() {
-		return s.removeUserOnConn(conn, server, entry.Username)
+	if !entry.Removal() {
+		return s.distributeUsers(conn, server)
 	}
-	return s.distributeUsers(conn, server)
+	// Seit dem Vormerken wieder zugeordnet: Dann bleibt das Konto.
+	entitled, err := s.isManaged(server.ID, entry.Username)
+	if err != nil {
+		return "", err
+	}
+	if entitled {
+		return "wieder zugeordnet - das Konto bleibt\n", nil
+	}
+	return s.removeUserOnConn(conn, server, entry.Username)
 }
 
 func entryLabel(entry *domain.PendingUserSync) string {

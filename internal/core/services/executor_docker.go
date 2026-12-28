@@ -230,7 +230,8 @@ func (e *Executor) runDockerContainerUpdateRule(job *domain.Job, server *domain.
 // noch die Image-ID. Ein Container ohne Image-Namen (per ID gestartet) lässt
 // sich nicht aktualisieren; dann kommt eine Notiz statt eines Fehlers zurück.
 func (e *Executor) recreateContainer(conn sshx.Conn, server *domain.Server, c *domain.DockerContainer) (string, error) {
-	out, code, err := conn.Run(privRun(server, "docker inspect "+shellQuote(c.ContainerID)))
+	// Die inspect-Ausgabe enthält die Umgebung des Containers.
+	out, code, err := runWithheld(conn, privRun(server, "docker inspect "+shellQuote(c.ContainerID)))
 	if err == nil && code != 0 {
 		err = fmt.Errorf("docker inspect endete mit exit-code %d", code)
 	}
@@ -248,7 +249,9 @@ func (e *Executor) recreateContainer(conn sshx.Conn, server *domain.Server, c *d
 	if err != nil {
 		return "", err
 	}
-	out, code, err = conn.Run(privRun(server, recreateScript(c.Name, ref, c.ImageID, body)))
+	// Die Create-Anfrage trägt dieselbe Umgebung und geht deshalb über stdin.
+	request := string(body)
+	out, code, err = conn.RunStdin(rootStdinCmd(server, recreateScript(c.Name, ref, c.ImageID), request), request)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("neuerstellung endete mit exit-code %d: %s", code, summarize(out))
 	}

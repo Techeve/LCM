@@ -11,7 +11,6 @@ import (
 
 	"LCM/internal/core/agentcaps"
 	"LCM/internal/core/domain"
-	"LCM/internal/cron"
 	"LCM/internal/safego"
 	"LCM/internal/storage/repositories"
 	"LCM/internal/version"
@@ -173,7 +172,11 @@ func (s *AgentUpdateService) Get(groupID uint) (*AgentUpdateView, error) {
 
 // Save speichert die Einstellungen der Regel.
 func (s *AgentUpdateService) Save(groupID uint, in AgentUpdateInput, actor string) (*AgentUpdateView, error) {
-	p, err := validateAgentUpdateInput(groupID, in)
+	stored, err := s.policies.Get(groupID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := validateAgentUpdateInput(groupID, in, stored.CronExpr)
 	if err != nil {
 		return nil, err
 	}
@@ -192,8 +195,10 @@ func (s *AgentUpdateService) Save(groupID uint, in AgentUpdateInput, actor strin
 	return s.Get(groupID)
 }
 
-// validateAgentUpdateInput prüft die Eingabe und füllt die Vorgaben.
-func validateAgentUpdateInput(groupID uint, in AgentUpdateInput) (*domain.AgentUpdatePolicy, error) {
+// validateAgentUpdateInput prüft die Eingabe und füllt die Vorgaben. Der
+// gespeicherte Ausdruck bleibt ungeprüft, damit sich eine Regel aus einer
+// älteren Fassung noch abschalten lässt.
+func validateAgentUpdateInput(groupID uint, in AgentUpdateInput, stored string) (*domain.AgentUpdatePolicy, error) {
 	if in.Mode != domain.AgentUpdateOff && in.Mode != domain.AgentUpdateAuto {
 		return nil, ErrAgentUpdateMode
 	}
@@ -204,8 +209,10 @@ func validateAgentUpdateInput(groupID uint, in AgentUpdateInput) (*domain.AgentU
 	if expr == "" {
 		expr = domain.DefaultAgentUpdateCron
 	}
-	if _, err := cron.Parse(expr); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAgentUpdateCron, err)
+	if expr != stored {
+		if err := checkCronInput(expr); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAgentUpdateCron, err)
+		}
 	}
 	return &domain.AgentUpdatePolicy{
 		GroupID: groupID, Mode: in.Mode, Staged: in.Staged, CronExpr: expr, WindowMinutes: in.WindowMinutes,
@@ -214,7 +221,7 @@ func validateAgentUpdateInput(groupID uint, in AgentUpdateInput) (*domain.AgentU
 
 // nextRunOf liefert den nächsten Fensterbeginn als RFC 3339.
 func nextRunOf(expr string, now time.Time) string {
-	sched, err := cron.Parse(expr)
+	sched, err := parseStoredSchedule(expr)
 	if err != nil {
 		return ""
 	}
@@ -321,7 +328,7 @@ func (s *AgentUpdateService) OnLCMUpdated() {
 // inWindow meldet, ob gerade ein Fenster der Regel läuft: Es begann höchstens
 // minutes (mindestens rolloutWindowGrace) vor jetzt.
 func inWindow(expr string, minutes int, now time.Time) bool {
-	sched, err := cron.Parse(expr)
+	sched, err := parseStoredSchedule(expr)
 	if err != nil {
 		return false
 	}

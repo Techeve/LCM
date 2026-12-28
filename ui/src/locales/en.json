@@ -264,6 +264,8 @@
         "impactReplaced": "Replaced",
         "impactReplacedValue": "Database, master key and configuration",
         "impactLost": "Lost",
+        "impactPassphrase": "Backup passphrase",
+        "impactPassphraseValue": "Only comes back if the backup is encrypted with it. Otherwise enter it again under Backups afterwards.",
         "impactLostValue": "Everything changed since {since}",
         "impactRestart": "Restart",
         "impactSessions": "Sessions",
@@ -294,7 +296,9 @@
       "staged": {
         "title": "Restore prepared.",
         "auto": "LCM restarts in a moment and signs you out. Sign in again in a few seconds.",
-        "manual": "Restart LCM for it to apply."
+        "manual": "Restart LCM for it to apply. It expires on {until}.",
+        "discard": "Discard",
+        "discarded": "Staged restore discarded."
       },
       "explainer": {
         "title": "How does LCM back up?",
@@ -674,7 +678,7 @@
         "noSystems": "None. Only once a server has reported its packages is there anything to mirror.",
         "never": "never",
         "mirror": "Update copy now",
-        "mirrorHelp": "Downloads the OSV data of the mirrored systems again. That is a few megabytes and takes a few minutes.",
+        "mirrorHelp": "Downloads the OSV data of the mirrored systems again. That is up to 100 MB per distribution, around 1 GB for Ubuntu, and takes a few minutes.",
         "mirrorMeaning": "New advisories are in the early warning right afterwards.",
         "mirrorStarted": "Updating the copy",
         "mirrorDone": "Copy updated",
@@ -723,7 +727,7 @@
         "message": "The subscription is deleted from this installation.",
         "confirm": "Remove",
         "impactAccess": "Repository access",
-        "impactAccessValue": "Access to the enterprise package channel ends",
+        "impactAccessValue": "Access to the enterprise package channel ends. If the LCM host uses it, the host is switched back to the community channel.",
         "impactBinding": "Binding at the provider",
         "impactBindingValue": "Stays until the provider releases it",
         "impactServers": "Managed servers",
@@ -1412,6 +1416,7 @@
       },
       "groupOf": "Group {group}",
       "off": "off",
+      "invalid": "invalid expression",
       "kind": {
         "backup": "System backup",
         "backupHelp": "Backs up the LCM database and settings. Nothing happens on the servers.",
@@ -2202,7 +2207,8 @@
     },
     "apikey": {
       "invalid_expiry": "“expires_in_days” must be positive – omit the field for a key without expiry",
-      "invalid_scope": "Invalid scope – allowed: read, readwrite, mcp"
+      "invalid_scope": "Invalid scope – allowed: read, readwrite, mcp",
+      "needs_session": "Creating and revoking keys needs a browser sign-in"
     },
     "app": {
       "action_missing": "The selected action does not exist",
@@ -2227,6 +2233,7 @@
       "not_selected": "No APT cache is selected or configured – create one in the settings"
     },
     "auth": {
+      "activation_account_blocked": "Blocked and system accounts get no activation link",
       "activation_expired": "The activation link has expired or was already used",
       "activation_invalid": "The activation link is invalid",
       "challenge_invalid": "The sign-in is invalid or has expired – please sign in again",
@@ -2239,6 +2246,8 @@
       "mcp_key_not_allowed": "The MCP key is only valid for the MCP interface, not for the REST API",
       "password_change_required": "You must change your password first – the account is locked until then",
       "password_incorrect": "The current password is incorrect",
+      "password_locked": "Too many wrong passwords – please try again later",
+      "password_busy": "LCM is checking a lot of passwords at the moment. Try again in a second; this attempt does not count as a failed one",
       "password_required_for_email": "You need your current password to change the email address",
       "required": "Please sign in",
       "totp_already_enabled": "2FA is already enabled",
@@ -2294,7 +2303,7 @@
     },
     "custom_action": {
       "empty": "The custom action contains no command",
-      "in_use": "The custom action is used by at least one rule and cannot be deleted",
+      "in_use": "The custom action is used by a rule or an application and cannot be deleted",
       "name_required": "The custom action needs a name",
       "not_found": "Custom action not found",
       "name_taken": "A custom action with this name already exists"
@@ -2352,6 +2361,7 @@
       "enforce_firewall_spec": "A firewall baseline rule needs an explicit target state",
       "enforce_rule_type": "Baseline rules only exist for the types firewall, apt-proxy, acl-setup and perm-sync",
       "invalid_apt_cache": "Invalid APT cache selection",
+      "cron_too_frequent": "A schedule must not run more than once per minute",
       "invalid_cron": "Invalid cron expression",
       "invalid_dns_test_domain": "Invalid test domain",
       "invalid_docker_scope": "Invalid selection – expected a compose project or container name, or empty",
@@ -2397,6 +2407,7 @@
     "notification": {
       "in_use": "The channel is used by at least one alert rule and cannot be deleted",
       "invalid_config": "Invalid channel configuration",
+      "secret_renew": "Enter the password or URL again after changing the type or the mail server",
       "invalid_type": "Unknown channel type",
       "managed": "The system email channel is managed in the general settings",
       "name_required": "The channel needs a name",
@@ -2441,6 +2452,7 @@
     },
     "request": {
       "body_too_large": "The request is too large",
+      "content_encoding": "Compressed requests are not accepted",
       "invalid_body": "Invalid request",
       "invalid_filter": "Invalid filter value for {filter}",
       "invalid_id": "Invalid ID",
@@ -2455,11 +2467,13 @@
     },
     "security_tool": {
       "bans_timeout": "The server did not deliver the ban list in time",
+      "console_admin_only": "Only an administrator can connect servers to the CrowdSec console",
       "console_key_missing": "No CrowdSec console key is configured",
       "crowdsec_unsupported": "CrowdSec is not supported on this package manager",
       "invalid_allowlist_ip": "Invalid allowlist IP",
       "invalid_lapi_mode": "Invalid LAPI mode",
       "invalid_unban_ip": "A valid IP address is required to unban",
+      "lapi_admin_only": "With several CrowdSec LAPIs only an administrator can choose one",
       "lapi_missing": "No CrowdSec LAPI is selected or configured",
       "not_installed": "The security tool is not installed on this server",
       "unknown": "Unknown security tool",
@@ -2480,14 +2494,19 @@
       "connection_limit": "The server is busy with another connection – please wait a moment",
       "dsm_unsupported": "Not available for Synology DSM",
       "fingerprint_mismatch": "The host key fingerprint differs from the confirmed value",
+      "fingerprint_required": "The fingerprint has not been confirmed yet: {fingerprint}",
       "firewall_tool_missing": "The intended firewall tool is not installed on this system",
       "host_key_mismatch": "The SSH host key does not match the stored fingerprint – possible tampering, the connection was aborted",
       "host_taken": "This server is already registered (host or IP exists)",
       "https_check_timeout": "The server did not finish the HTTPS check in time",
+      "join_rejected": "Login not possible: wrong user name or password, password login is not allowed, or this machine must not be added here. An administrator can check this.",
       "kernel_cleanup_unsupported": "Removing old kernels currently only works on apt systems",
       "lcm_host_in_container": "LCM runs in a container – this setup is not possible here",
       "lcm_host_not_apt": "Automatic setup only works on Debian and Ubuntu (apt)",
+      "lcm_host_ambiguous": "Several servers point to the LCM host itself – remove all but one",
+      "loopback_admin_only": "Only administrators may use an address that points to the LCM host itself",
       "loopback_in_container": "LCM runs in a container, so “localhost” is the container itself – add the Docker host by its network address",
+      "onboarding_key_admin_only": "Only administrators may log in with the system SSH key – use a password instead",
       "name_taken": "A server with this name already exists",
       "no_old_kernels": "There are no old kernels to remove",
       "no_onboarding_key": "No system SSH key is available for onboarding",
@@ -2522,7 +2541,8 @@
       "invalid_username": "Invalid user name",
       "managed": "This account is distributed by LCM – it can only be removed permanently through the Linux user management (locking works here)",
       "protected": "This account is protected and cannot be changed in the user overview",
-      "sync_disabled": "Linux user sync is disabled for this server"
+      "sync_disabled": "Linux user sync is disabled for this server",
+      "unknown": "This account is not listed in the user overview of the server"
     },
     "settings": {
       "backup_needs_passphrase": "Automatic backups need recipient keys or a passphrase – set them first",
@@ -2541,7 +2561,6 @@
       "protected": "This snap is the basis of snap management and cannot be removed through LCM"
     },
     "ssh_log": {
-      "forbidden": "No access to this log",
       "not_found": "Log not found"
     },
     "subscription": {
@@ -2561,7 +2580,9 @@
       "unsupported": "A console is not possible on this server",
       "upgrade_failed": "The WebSocket connection could not be established",
       "agent_outdated": "The lcm-agent of this server cannot open a console yet – please update it",
-      "agent_disabled": "The console is switched off on this server (lcm-agent terminal on)"
+      "agent_disabled": "The console is switched off on this server (lcm-agent terminal on)",
+      "access_revoked": "The console was closed: your sign-in or permission is no longer valid",
+      "check_failed": "The console was closed because the permission could not be verified"
     },
     "time": {
       "clock_from_host": "In a container the system clock comes from the host and cannot be set here",
@@ -2581,7 +2602,7 @@
     "user": {
       "email_taken": "This email address already belongs to another user",
       "invalid_username": "The user name must be 3–32 characters (a–z, 0–9, _, -)",
-      "last_admin": "The last active administrator cannot be locked or demoted",
+      "last_admin": "The last active administrator cannot be locked, demoted or deleted",
       "not_found": "User not found",
       "password_forbidden": "You are not allowed to change this password",
       "profile_forbidden": "You are not allowed to edit this profile",
@@ -3334,7 +3355,7 @@
     "disband": {
       "label": "Dissolve",
       "title": "Dissolve group “{name}”?",
-      "message": "The group is deleted. The servers stay in LCM but lose their assignment.",
+      "message": "The group is deleted. The servers stay in LCM but lose their assignment. LCM deletes Linux users who only have access through this group from these servers, including their home directories.",
       "servers": "Servers",
       "serversValue": {
         "one": "1 server is released",
@@ -3914,6 +3935,7 @@
         "restart_services": "Affected services are restarted in the process.",
         "apt_wrapper": "Package management runs through the LCM wrapper: it waits for locks and repairs interrupted installations.",
         "secrets_masked": "Passwords and keys are masked in this preview.",
+        "secret_via_stdin": "The password or key is passed on standard input during the run and appears in no command.",
         "demo_server": "This is a demo server: nothing is executed.",
         "restricted_sudo": "Sudo is restricted on this server, only approved commands run.",
         "no_security_channel": "This server has no security channel of its own, so there are no security-only updates.",
@@ -4883,7 +4905,7 @@
       "activeOnLabel": "Active:",
       "activeOn": "The user can log in on their servers.",
       "activeOffLabel": "Inactive:",
-      "activeOff": "LCM locks the account on the servers: password locked, keys and sudo rights removed. Account and home directory stay.",
+      "activeOff": "LCM locks the account on the servers: password locked, keys and sudo rights removed, open sessions and processes ended. Account and home directory stay.",
       "error": {
         "usernameRequired": "Enter a username.",
         "usernameInvalid": "Only lowercase letters, digits, _ and -, starting with a letter or _, at most 32 characters.",
@@ -5051,10 +5073,11 @@
       "copyFailed": "Copying did not work",
       "mailed": "The link is on its way to {email}.",
       "mailFailed": "The link was created, but sending failed: {error}. Copy it and pass it on yourself.",
+      "blocked": "The user is blocked. Unblock them before you hand out a link.",
       "create": {
         "label": "Create activation link",
         "help": "Creates a link the user opens to set a password and SSH key. You pass it on yourself.",
-        "meaning": "The link is valid for {hours} hours and works only once."
+        "meaning": "The link is valid for {hours} hours and works only once. Earlier links expire."
       },
       "mail": {
         "label": "Send link by email",
@@ -5522,9 +5545,11 @@
         "apk": "apk upgrade would take the agent along: after the install the package prints the command that keeps the version. LCM does this itself on every update.",
         "pacman": "The package adds itself to IgnorePkg, so pacman -Syu leaves the agent alone. LCM updates it on purpose."
       },
+      "token": "Token for step 3",
+      "tokenHint": "Valid for this server only. The next command asks for it.",
       "enroll": "3. Connect to LCM and start as a service",
-      "enrollHint": "The token is valid for this server only.",
-      "portHint": "The token is valid for this server only. The agent connects on port {port}; the server must be able to reach it.",
+      "enrollHint": "The command asks for the token, your input stays hidden. For scripts: --token-file <file> instead of -.",
+      "portHint": "The command asks for the token, your input stays hidden. The agent connects on port {port}; the server must be able to reach it.",
       "proxyTitle": "Agent address without a port",
       "proxyText": "The enroll command uses {url}, which means port 443. LCM does not listen there; the agent port is {port}. This only works if a reverse proxy on 443 forwards to port {port}. Otherwise enter the address with its port or choose the address mode “One port”.",
       "proxyLink": "Open public addresses",
@@ -5532,7 +5557,7 @@
       "manualLabel": "Load the agent directly from LCM and connect",
       "manualHint": "Downloads the program from this LCM. curl accepts the self-signed certificate only with the key of this LCM. Behind a reverse proxy the second attempt checks normally. For ARM64 servers replace amd64 with arm64.",
       "after": "Once connected the server goes online and the first scan starts by itself.",
-      "urlHint": "The token is valid for this server only. The agent connects via {url}; the server must be able to reach this address.",
+      "urlHint": "The command asks for the token, your input stays hidden. The agent connects via {url}; the server must be able to reach this address.",
       "off": {
         "title": "The agent is switched off",
         "text": "LCM accepts no agent connections, so a new agent would not arrive. Switch the agent on and this assistant creates the command.",
@@ -5689,6 +5714,8 @@
       "subtitle": "A code from your authenticator app in addition to the password.",
       "intro": "Protects your account even if someone knows your password: at every sign-in LCM also asks for a six-digit code that your authenticator app renews every 30 seconds.",
       "setup": "Set up",
+      "password": "Your current password",
+      "passwordMissing": "Enter your current password first.",
       "step": {
         "scan": "Scan the QR code with an authenticator app, for example Google Authenticator, Microsoft Authenticator or the app of your password manager.",
         "code": "Enter the six-digit code the app shows now. Only then does two-factor sign-in become active."
@@ -6793,7 +6820,8 @@
         "effect": "The agent connection drops until the agent is enrolled with the new token.",
         "title": "New agent token",
         "once": "The token is shown only now. LCM stores only a hash of it.",
-        "enroll": "Enroll again on the server:",
+        "enroll": "Enroll again on the server, the command asks for the token:",
+        "older": "Agent up to 2.5.2: put the token itself at the end of the command instead of -.",
         "copy": "Copy token",
         "copied": "Token copied"
       },
@@ -6917,11 +6945,6 @@
           "agent": "Agent",
           "mcp": "MCP",
           "acme": "Let's Encrypt (HTTP-01)"
-        },
-        "acme": {
-          "title": "Let's Encrypt needs port {port}",
-          "hint": "Let's Encrypt checks over port 80 via HTTP-01. LCM opens the port only during the check, but the firewall must let it through, otherwise issuing and renewing the certificate fails.",
-          "add": "Allow port {port}"
         }
       },
       "rescan": {
@@ -6953,6 +6976,10 @@
         "dockerValue": "{ports} stay open anyway",
         "lcm": "LCM access",
         "lcmValue": "locked out, {ip} is missing from the SSH sources"
+      },
+      "own": {
+        "title": "LCM keeps its own ports open",
+        "hint": "They follow the services that are switched on. A rule of your own for one of these ports replaces the release."
       }
     },
     "install": {
@@ -6981,6 +7008,8 @@
         "console": "CrowdSec Console",
         "consoleText": "Reports to the console from the settings.",
         "missing": "Not set up yet in the CrowdSec settings.",
+        "remoteAdmin": "With several LAPIs or none configured, an administrator sets up the connection.",
+        "consoleAdmin": "Only an administrator can connect to the console.",
         "choose": "LAPI"
       },
       "jobLabel": "Set up {tool}",

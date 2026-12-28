@@ -18,6 +18,10 @@ hat einen Namen und beliebig viele Einträge (eine IP oder ein CIDR je Zeile,
 oder komma-/leerzeichengetrennt). Beim Speichern werden die Einträge validiert,
 **kanonisiert**, dedupliziert und sortiert.
 
+Löschen lässt sich eine Liste erst, wenn nichts mehr auf sie verweist: weder
+eine Firewall-Regel eines Servers oder einer Gruppe noch die SSH-Freigabe eines
+Servers.
+
 Beispiel - eine gemischte v4/v6-Liste `Admins` beim Eintippen:
 
 ```

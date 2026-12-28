@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ type EUVD struct {
 	baseURL string
 	http    *http.Client
 }
+
+// maxEUVDBytes begrenzt den Dump der ausgenutzten Lücken.
+const maxEUVDBytes = 16 << 20
 
 const euvdBaseURL = "https://euvdservices.enisa.europa.eu"
 
@@ -88,7 +92,7 @@ func (e *EUVD) ExploitedCVEs(ctx context.Context) (map[string]bool, error) {
 	}
 
 	var entries []euvdKevEntry
-	if err := json.NewDecoder(res.Body).Decode(&entries); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxEUVDBytes)).Decode(&entries); err != nil {
 		return nil, fmt.Errorf("euvd-antwort nicht lesbar: %w", err)
 	}
 	// Ein leerer Dump wäre kein gültiges Ergebnis, sondern ein Ausfall der

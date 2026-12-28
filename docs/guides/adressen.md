@@ -43,6 +43,9 @@ LCM-Host. Die Adressen lauten `https://<Name>:<Port>`, beim Port 443 ohne Port.
 Ohne Namen (Aufruf per IP) und bei jedem unbekannten Namen landet die
 Verbindung bei der Weboberfläche. Ein Dienst ohne Namen ist aus, siehe
 [Agent und MCP an- und ausschalten](#agent-und-mcp-an--und-ausschalten).
+Je Quelladresse (bei IPv6 je /64) dürfen höchstens 64 Verbindungen gleichzeitig
+im TLS-Aufbau stecken; für den Rechner selbst und vertraute Proxys gilt diese
+Grenze nicht.
 
 Beim Wechsel des Modus bleibt, was schon im Formular steht. Leere Ports
 bekommen die Vorgabe, und beim Wechsel in Modus C kürzt die Seite die Adressen

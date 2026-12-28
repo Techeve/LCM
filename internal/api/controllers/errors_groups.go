@@ -14,6 +14,7 @@ var (
 	errRuleProtected         = apierr.Define(403, "group.rule_protected", "system rules cannot be deleted")
 	errScheduleProtected     = apierr.Define(403, "group.schedule_protected", "system schedules cannot be deleted")
 	errInvalidCron           = apierr.Define(422, "group.invalid_cron", "invalid cron expression")
+	errCronTooFrequent       = apierr.Define(422, "group.cron_too_frequent", "a schedule must not run more than once per minute")
 	errInvalidSpread         = apierr.Define(422, "group.invalid_spread", "the time window must be between 0 minutes and the interval of two schedule runs")
 	errInvalidPriority       = apierr.Define(422, "group.invalid_priority", "invalid priority")
 	errInvalidRuleType       = apierr.Define(422, "group.invalid_rule_type", "invalid rule type for a group rule")
@@ -37,6 +38,7 @@ var groupErrors = []sentinelCode{
 	{services.ErrProtectedGroup, errGroupProtected},
 	{services.ErrProtectedRule, errRuleProtected},
 	{services.ErrProtectedSchedule, errScheduleProtected},
+	{services.ErrCronTooFrequent, errCronTooFrequent},
 	{services.ErrInvalidCron, errInvalidCron},
 	{services.ErrInvalidSpread, errInvalidSpread},
 	{services.ErrInvalidGroupPriority, errInvalidPriority.With("limit", domain.MaxGroupPriority)},

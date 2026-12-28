@@ -72,6 +72,50 @@ func TestCustomActionDeleteBlockedWhileUsed(t *testing.T) {
 	}
 }
 
+// TestCustomRuleIDWirdKanonischGespeichert: Die Rule trägt die Aktions-ID als
+// Zahl - auch wenn sie mit führender Null oder Leerzeichen eingegeben wurde.
+// Der Löschschutz greift in jeder dieser Formen.
+func TestCustomRuleIDWirdKanonischGespeichert(t *testing.T) {
+	env := newTestEnv(t)
+	act, err := env.CustomActions.Create("Aufräumen", "", "true", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := env.Groups.Create("webserver", "", nil, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched, err := env.Groups.DefineSchedule(repositories.ScopeAll(), group.ID, "Nacht", "0 3 * * *", 0, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strconv.FormatUint(uint64(act.ID), 10)
+
+	for _, input := range []string{"0" + want, " " + want + " "} {
+		rule, err := env.Groups.DefineRule(repositories.ScopeAll(), group.ID, "cleanup "+input, domain.RuleTypeCustom,
+			input, &sched.ID, false, "admin")
+		if err != nil {
+			t.Fatalf("%q: %v", input, err)
+		}
+		if rule.Command != want {
+			t.Errorf("%q beim Anlegen gespeichert als %q, erwartet %q", input, rule.Command, want)
+		}
+		updated, err := env.Groups.UpdateRule(repositories.ScopeAll(), rule.ID, "", input, "admin")
+		if err != nil {
+			t.Fatalf("%q ändern: %v", input, err)
+		}
+		if updated.Command != want {
+			t.Errorf("%q beim Ändern gespeichert als %q, erwartet %q", input, updated.Command, want)
+		}
+		if _, err := env.Groups.UpdateRule(repositories.ScopeAll(), rule.ID, "", "99999", "admin"); !errors.Is(err, services.ErrCustomActionNotSelected) {
+			t.Errorf("unbekannte aktion beim Ändern angenommen: %v", err)
+		}
+	}
+	if err := env.CustomActions.Delete(act.ID, "admin"); !errors.Is(err, services.ErrCustomActionInUse) {
+		t.Errorf("löschen einer benutzten aktion sollte blockiert sein: %v", err)
+	}
+}
+
 // TestCustomRuleRunsCommandsSequentially prüft die Ausführung: alle
 // Kommandos der Aktion laufen in Reihenfolge auf dem Server.
 func TestCustomRuleRunsCommandsSequentially(t *testing.T) {

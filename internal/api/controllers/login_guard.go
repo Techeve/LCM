@@ -5,6 +5,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"LCM/internal/api/apierr"
+
+	"github.com/gofiber/fiber/v3"
 )
 
 // retryAfterSeconds formatiert eine Restdauer für den Retry-After-Header
@@ -67,6 +71,28 @@ func guardKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 // Angreifer die Sperre umgehen, indem er zwischen den Endpunkten wechselt.
 func totpGuardKey(userID uint) string {
 	return "totp:" + strconv.FormatUint(uint64(userID), 10)
+}
+
+// passwordGuardKey ist der Sperrschlüssel für die erneute Eingabe des eigenen
+// Passworts - derselbe an jeder Stelle, die es in einer Sitzung verlangt.
+func passwordGuardKey(userID uint) string {
+	return "password:" + strconv.FormatUint(uint64(userID), 10)
+}
+
+// guardPassword prüft das aktuelle Passwort eines angemeldeten Benutzers mit
+// Fehlversuchs-Sperre: Wer nur eine Sitzung hat, darf es nicht beliebig oft
+// probieren. wrong ist der Fehler für ein falsches Passwort.
+func guardPassword(c fiber.Ctx, guard *loginGuard, userID uint, matches func() bool, wrong *apierr.Error) error {
+	key := passwordGuardKey(userID)
+	if locked, retry := guard.beginAttempt(key, maxLoginFails); locked {
+		c.Set("Retry-After", retryAfterSeconds(retry))
+		return errPasswordLocked
+	}
+	if !matches() {
+		return wrong
+	}
+	guard.reset(key)
+	return nil
 }
 
 // blocked meldet, ob der Schlüssel aktuell gesperrt ist, und die Restdauer.
