@@ -478,6 +478,12 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		slog.Info("CVE-Scanner: Sidecar", "url", cfg.TrivyURL)
 		cveScanner = trivy.NewRemote(cfg.TrivyURL, cfg.TrivyToken)
 	}
+	// Die öffentliche Demo zeigt einen eingerichteten Scanner; der Executor
+	// behält den echten.
+	var shownScanner services.VulnScanner = cveScanner
+	if cfg.DemoPublic {
+		shownScanner = services.NewDemoScanner(cveScanner)
+	}
 	knownRepoRepo := repositories.NewKnownRepoRepository(db)
 	appRepo := repositories.NewAppRepository(db)
 	ipAllowlistRepo := repositories.NewIPAllowlistRepository(db)
@@ -507,7 +513,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 		return st.DNSTestDomainList()
 	}
 	serverService := services.NewServerService(serverRepo, jobService, auditService, cipher, sshx.NewClient()).
-		WithRecorder(sshRecorder).WithLinux(linuxRepo).WithGroups(groupRepo).WithScanner(cveScanner).
+		WithRecorder(sshRecorder).WithLinux(linuxRepo).WithGroups(groupRepo).WithScanner(shownScanner).
 		WithSettings(settingsRepo).
 		WithKnownRepos(knownRepoRepo).WithCVERescanEnabled(cveScanEnabled).
 		WithCVEWeightList(cveWeightList).WithDNSTestDomains(dnsTestDomains).

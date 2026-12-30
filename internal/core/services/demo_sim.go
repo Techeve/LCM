@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -255,17 +256,66 @@ func demoRuleOutput(servers *repositories.ServerRepository, server *domain.Serve
 // demoTrivyVersion ist die Scanner-Fassung, die der Demo-LCM-Host meldet.
 const demoTrivyVersion = "0.67.2"
 
-// demoLcmHostStatus füllt den Einrichtungszustand des Demo-LCM-Hosts: Trivy
-// ist eingerichtet und eingesperrt, die Datenbank einen knappen Tag alt.
-// apt-cacher-ng und CrowdSec folgen wie beim echten Host dem Paketbestand.
-// Ohne das zeigte die Demo den Zustand des Rechners, auf dem sie läuft.
-func demoLcmHostStatus(st *LcmHostStatus, now time.Time) {
+// demoScannerStatus ist der Scanner-Stand der Demo: Trivy ist eingerichtet und
+// eingesperrt, die Datenbank einen knappen Tag alt.
+func demoScannerStatus(now time.Time) domain.CVEDBStatus {
 	updated := now.Add(-20 * time.Hour)
-	scanner := domain.CVEDBStatus{
+	status := domain.CVEDBStatus{
 		Available: true, Version: demoTrivyVersion, UpdatedAt: &updated,
 		Sandboxed: true, SandboxBackend: "bubblewrap",
 	}
-	scanner.EvaluateCVEDB(now)
+	status.EvaluateCVEDB(now)
+	return status
+}
+
+// DemoScanner zeigt in der öffentlichen Demo einen eingerichteten Scanner,
+// obwohl auf ihrem Rechner kein Trivy liegt. Er ändert nur die Anzeige: Scans
+// und Downloads gehen unverändert an den eingebetteten Scanner. Nur für
+// Instanzen, die keine echten Server aufnehmen - dort wäre die Anzeige falsch.
+type DemoScanner struct {
+	VulnScanner
+}
+
+// NewDemoScanner legt die Demo-Anzeige über den echten Scanner.
+func NewDemoScanner(scanner VulnScanner) DemoScanner {
+	return DemoScanner{VulnScanner: scanner}
+}
+
+// Available meldet in der Demo immer einen einsatzbereiten Scanner.
+func (DemoScanner) Available() bool { return true }
+
+// Info liefert den simulierten Scanner-Stand.
+func (DemoScanner) Info(context.Context) domain.CVEDBStatus {
+	return demoScannerStatus(time.Now())
+}
+
+// demoCVEScan simuliert den Einzelscan eines Demo-Servers: Die Beispiel-Funde
+// bleiben stehen, das Protokoll nennt ihre Anzahl.
+func demoCVEScan(servers *repositories.ServerRepository, server *domain.Server) (string, error) {
+	facts, err := servers.VulnerabilityFacts(server.ID)
+	if err != nil {
+		return "", err
+	}
+	var crit, high int
+	for _, fact := range facts {
+		if fact.Source == domain.VulnSourceDocker {
+			continue
+		}
+		switch domain.NormalizeSeverity(fact.Severity) {
+		case domain.SeverityCritical:
+			crit++
+		case domain.SeverityHigh:
+			high++
+		}
+	}
+	return cveScanSummary(1, 0, crit, high) + "\n(Demo-Server - Ausführung simuliert)", nil
+}
+
+// demoLcmHostStatus füllt den Einrichtungszustand des Demo-LCM-Hosts.
+// apt-cacher-ng und CrowdSec folgen wie beim echten Host dem Paketbestand.
+// Ohne das zeigte die Demo den Zustand des Rechners, auf dem sie läuft.
+func demoLcmHostStatus(st *LcmHostStatus, now time.Time) {
+	scanner := demoScannerStatus(now)
 	st.TrivyInstalled = true
 	st.Scanner = &scanner
 }

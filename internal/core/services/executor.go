@@ -1737,6 +1737,15 @@ func (e *Executor) RunCVEScanServer(id uint, triggeredBy string) {
 
 // runCVEScanJob führt den Einzelscan für einen bereits angelegten Job aus.
 func (e *Executor) runCVEScanJob(job *domain.Job, server *domain.Server) {
+	if server.IsDemo {
+		output, err := demoCVEScan(e.servers, server)
+		if err != nil {
+			e.jobs.Complete(job, "", nil, err)
+			return
+		}
+		e.jobs.Complete(job, output, ptrInt(0), nil)
+		return
+	}
 	if e.scanner == nil || !e.scanner.Available() {
 		// Ein Fehlschlag, kein Erfolg: Der Server wurde nicht geprüft, und die
 		// Betriebsfähigkeit (cve_scan) muss das zeigen.
