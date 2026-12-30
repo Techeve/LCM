@@ -27,7 +27,7 @@ import { passwordField } from './system/password-field';
 import { SettingsForm } from './system/settings-form';
 import { tableLabels } from './system/table-labels';
 
-type Dialog = { kind: 'create' } | { kind: 'restore'; backup: Backup } | { kind: 'delete'; backup: Backup } | { kind: 'upload' };
+type Dialog = { kind: 'create' } | { kind: 'restore'; backup: Backup } | { kind: 'delete'; backup: Backup } | { kind: 'upload' } | { kind: 'forget' };
 
 const RESTART_LOGOUT_MS = 4000;
 
@@ -170,6 +170,13 @@ export class SettingsBackups extends SettingsForm {
     });
   }
 
+  #forgetPassphrase(): Promise<void> {
+    return this.#dialogRun(async () => {
+      await settingsApi.removeBackupPassphrase();
+      toast({ tone: 'ok', title: t('settings.backups.forget.done') });
+    });
+  }
+
   #restore(backup: Backup): Promise<void> {
     return this.#dialogRun(async () => this.#staged(await settingsApi.restoreBackup(backup.fileName, this._secret)));
   }
@@ -236,7 +243,12 @@ export class SettingsBackups extends SettingsForm {
               <lcm-copy-field block value=${generated.privateKey}></lcm-copy-field>
             </div>`
           : nothing}
-        ${passwordField(t('settings.backups.keys.passphrase'), this.value('backup_passphrase'), (value) => this.set('backup_passphrase', value), this._errors.backup_passphrase ?? t('settings.backups.keys.passphraseHint'))}
+        ${passwordField(t('settings.backups.keys.passphrase'), this.value('backup_passphrase'), (value) => this.set('backup_passphrase', value), t('settings.backups.keys.passphraseHint'), undefined, undefined, this._errors.backup_passphrase)}
+        ${settings.backup_passphrase_stored === true
+          ? html`<div class="row">
+              <lcm-button class="forget" variant="danger" size="small" icon="trash" @click=${() => this.#open({ kind: 'forget' })}>${t('settings.backups.forget.label')}</lcm-button>
+            </div>`
+          : nothing}
         ${this.flag('restore_auto_restart', t('settings.backups.keys.autoRestart'), { on: t('settings.backups.keys.autoRestartOn'), off: t('settings.backups.keys.autoRestartOff') })}
       </div>
     </lcm-card>`;
@@ -363,6 +375,7 @@ export class SettingsBackups extends SettingsForm {
     if (!dialog) return nothing;
     if (dialog.kind === 'create') return this.#createDialog();
     if (dialog.kind === 'delete') return this.#deleteDialog(dialog.backup);
+    if (dialog.kind === 'forget') return this.#forgetDialog();
     return this.#restoreDialog(dialog);
   }
 
@@ -404,6 +417,23 @@ export class SettingsBackups extends SettingsForm {
       ?busy=${this._dialogBusy}
       error=${this._dialogError}
       @lcm-confirm=${() => void this.#deleteBackup(backup)}
+      @lcm-cancel=${() => this.#close()}
+    ></lcm-dialog>`;
+  }
+
+  #forgetDialog(): TemplateResult {
+    const impacts: Impact[] = [{ label: t('settings.backups.forget.impactArchives'), value: t('settings.backups.forget.impactArchivesValue'), tone: 'warn' }];
+    return html`<lcm-dialog
+      open
+      tone="danger"
+      heading=${t('settings.backups.forget.title')}
+      message=${t('settings.backups.forget.message')}
+      .impacts=${impacts}
+      confirm-label=${t('settings.backups.forget.confirm')}
+      cancel-label=${t('settings.form.cancel')}
+      ?busy=${this._dialogBusy}
+      error=${this._dialogError}
+      @lcm-confirm=${() => void this.#forgetPassphrase()}
       @lcm-cancel=${() => this.#close()}
     ></lcm-dialog>`;
   }

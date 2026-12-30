@@ -59,12 +59,15 @@ func (p PackagePin) IsPattern() bool { return strings.HasSuffix(p.Name, "*") }
 func (p PackagePin) Prefix() string { return strings.TrimSuffix(p.Name, "*") }
 
 // Matches meldet, ob ein konkreter Paketname von diesem Pin erfasst wird.
-// Muster greifen als Praefix, alles andere exakt.
+// Muster greifen als Praefix, alles andere als ganzer Name - ohne Gross- und
+// Kleinschreibung: Aeltere Pins liegen kleingeschrieben vor und muessen auch
+// NetworkManager halten. Die Skripte auf dem Server vergleichen genauso
+// (pin_match).
 func (p PackagePin) Matches(pkg string) bool {
 	if p.IsPattern() {
-		return strings.HasPrefix(pkg, p.Prefix())
+		return strings.HasPrefix(strings.ToLower(pkg), strings.ToLower(p.Prefix()))
 	}
-	return pkg == p.Name
+	return strings.EqualFold(pkg, p.Name)
 }
 
 // KernelPinPresets sind die Vorschlaege des Ein-Klick-Kernelschutzes, nach

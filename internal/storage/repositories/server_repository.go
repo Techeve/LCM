@@ -31,8 +31,11 @@ func (r *ServerRepository) Create(server *domain.Server) error {
 	return r.db.Create(server).Error
 }
 
+// Update speichert den ganzen Datensatz außer SystemUsersPending: Das ändert
+// nur ein gezielter Schreibweg, damit ein früher gelesener Stand die Freigabe
+// weder erteilt noch zurücknimmt.
 func (r *ServerRepository) Update(server *domain.Server) error {
-	return r.db.Save(server).Error
+	return r.db.Omit("SystemUsersPending").Save(server).Error
 }
 
 // UpdateFields aktualisiert einzelne Spalten (z.B. Health-Check-Ergebnis),

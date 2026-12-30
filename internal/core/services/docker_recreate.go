@@ -141,7 +141,8 @@ func volumeMountsMissingFromBinds(hostConfig map[string]json.RawMessage, mounts 
 // recreateScript baut den Umbau eines Containers als eine Shell-Zeile. Der
 // alte Container wird nur umbenannt (NAME.lcm-old); erst wenn der neue läuft,
 // wird er entfernt. Scheitert ein Schritt, kommt der alte zurück und läuft
-// wieder. Das überholte Image löscht `docker image rm` ohne -f: Ist es noch
+// wieder. Liegt NAME.lcm-old noch von früher da, bricht das Skript vor dem
+// Stoppen ab. Das überholte Image löscht `docker image rm` ohne -f: Ist es noch
 // von einem anderen Container genutzt oder noch getaggt, bleibt es stehen.
 //
 // Die Create-Anfrage liest das Skript von stdin: Sie enthält die Umgebung des
@@ -162,9 +163,15 @@ func recreateScript(name, ref, oldImageID string) string {
 	if oldImageID != "" {
 		cleanup += "; docker image rm " + shellQuote(oldImageID) + " >/dev/null 2>&1 || true"
 	}
+	leftover := shellQuote("LCM-FEHLER: Container " + name + ".lcm-old ist schon vorhanden (Rest eines früheren Laufs?) - " +
+		name + " bleibt unverändert. Den Rest prüfen und entfernen, dann erneut aktualisieren.")
+	restarted := shellQuote("LCM-FEHLER: " + name + " ließ sich nicht anhalten und umbenennen - der Container läuft wieder wie vorher.")
+	stopped := shellQuote("LCM-FEHLER: " + name + " ließ sich nicht umbenennen und nicht wieder starten - bitte von Hand starten.")
 	return strings.Join([]string{
+		"if docker container inspect " + old + " >/dev/null 2>&1 </dev/null; then echo " + leftover + "; exit 1; fi",
 		"docker pull " + shellQuote(ref) + " >/dev/null </dev/null || exit 1",
-		"docker stop " + n + " >/dev/null </dev/null && docker rename " + n + " " + old + " </dev/null || exit 1",
+		"docker stop " + n + " >/dev/null </dev/null && docker rename " + n + " " + old + " </dev/null || " +
+			"{ if docker start " + n + " >/dev/null </dev/null; then echo " + restarted + "; else echo " + stopped + "; fi; exit 1; }",
 		"if " + create + " && docker start " + n + " >/dev/null; then " + cleanup + ";" +
 			" else docker rm -f " + n + " >/dev/null 2>&1; docker rename " + old + " " + n + " >/dev/null;" +
 			" docker start " + n + " >/dev/null 2>&1; exit 1; fi",

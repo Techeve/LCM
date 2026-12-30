@@ -1,0 +1,14 @@
+Dependencies resolved.
+================================================================================
+ Package                 Architecture  Version               Repository    Size
+================================================================================
+Removing:
+ kernel-core             x86_64        1.0-1.el9             @baseos      1.0 M
+ libfoo                  x86_64        1.0-1.el9             @baseos      1.0 M
+
+Transaction Summary
+================================================================================
+Remove  2 Packages
+
+Freed space: 13 M
+Operation aborted.

@@ -82,6 +82,11 @@ since when it has been failing, how often in a row, the cause and what to do.
   failed security updates, though.
 - A run aborted by the job watchdog counts as a failure, a manually aborted
   one does not. Rejected runs (server busy) do not count.
+- If LCM stops the removal of selected packages because a protected or pinned
+  package would go along with it, the job fails and states the reason. The area
+  stays as it was: nothing is wrong with the server. If the check itself fails,
+  that does count as a failure. A refused cleanup counts too, because you have
+  to act: mark the named package, otherwise every further run fails.
 - "Refresh package list" evaluates the output of `apt-get update`: if all
   sources fail or apt reports a general error, the run fails; if only one of
   several sources fails, it counts as a success with a yellow "package source
@@ -89,7 +94,8 @@ since when it has been failing, how often in a row, the cause and what to do.
 - For an interrupted dpkg and broken dependencies the card offers a **repair
   button** (`dpkg --configure -a` or `apt -f install`, `zypper verify` on
   zypper). Afterwards **"Try again"** runs the failed action once more - only
-  its success resets the area.
+  its success resets the area. Removing selected packages is not repeated this
+  way: select the packages again.
 - The **"LCM unable to act"** tile on the dashboard leads to the server list
   with all servers whose package management or connection failed or whose
   package state is critically stale. The **"Action failed"** alert reports such

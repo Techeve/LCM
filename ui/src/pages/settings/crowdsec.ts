@@ -37,7 +37,7 @@ import './packages/monitor-card';
 import './packages/settings-modal';
 import { LAPI_LOGIN_MAX, emptyLapiForm, lapiBody, lapiFormOf, lapiNameFor, lapiServers, validateLapiForm, type LapiForm } from './protection/models';
 
-const FIELDS: Record<string, string> = { 'field:name': 'name', 'field:url': 'url', 'field:login': 'login', 'field:password': 'password' };
+const FIELDS: Record<string, string> = { 'field:name': 'name', 'field:url': 'url', 'field:login': 'login', 'field:password': 'password', 'crowdsec_lapi.secret_renew': 'password' };
 
 type Probe = ProbeStatus | 'checking';
 

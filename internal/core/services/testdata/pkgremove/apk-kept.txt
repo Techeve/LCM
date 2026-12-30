@@ -1,0 +1,5 @@
+World updated, but the following packages are not removed due to:
+  zlib: curl apk-tools
+        shadow
+
+OK: 20.0 MiB in 37 packages

@@ -1,0 +1,17 @@
+Dependencies resolved.
+================================================================================
+ Package                 Architecture  Version               Repository    Size
+================================================================================
+Removing:
+ nginx                   x86_64        2:1.20.1-20.el9       @appstream   109 k
+Removing unused dependencies:
+ nginx-core              x86_64        2:1.20.1-20.el9       @appstream   1.4 M
+ nginx-mod-http-image-filter-with-a-rather-long-package-name
+                         x86_64        2:1.20.1-20.el9       @appstream    12 k
+
+Transaction Summary
+================================================================================
+Remove  3 Packages
+
+Freed space: 1.5 M
+Operation aborted.

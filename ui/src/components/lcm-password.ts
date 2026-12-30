@@ -32,6 +32,8 @@ export class LcmPassword extends LitElement {
     label: { type: String },
     value: { type: String },
     hint: { type: String },
+    error: { type: String },
+    invalid: { type: Boolean, reflect: true },
     strengthTitle: { type: String, attribute: 'strength-title' },
     strengthLabels: { attribute: false },
     showLabel: { type: String, attribute: 'show-label' },
@@ -104,6 +106,9 @@ export class LcmPassword extends LitElement {
   declare label: string;
   declare value: string;
   declare hint: string;
+  /** Fehlertext; ersetzt den Hinweis und markiert das Feld. */
+  declare error: string;
+  declare invalid: boolean;
   declare strengthTitle: string;
   declare strengthLabels: string[];
   declare showLabel: string;
@@ -121,12 +126,18 @@ export class LcmPassword extends LitElement {
     this.label = '';
     this.value = '';
     this.hint = '';
+    this.error = '';
+    this.invalid = false;
     this.strengthTitle = '';
     this.strengthLabels = [];
     this.showLabel = '';
     this.hideLabel = '';
     this.problems = [];
     this._visible = false;
+  }
+
+  override willUpdate(): void {
+    this.invalid = this.error !== '';
   }
 
   override render() {
@@ -140,6 +151,8 @@ export class LcmPassword extends LitElement {
           type=${this._visible ? 'text' : 'password'}
           autocomplete="new-password"
           maxlength=${this.maxlength ?? nothing}
+          aria-invalid=${this.invalid ? 'true' : nothing}
+          aria-describedby=${this.error ? `${this.inputId}-e` : nothing}
           .value=${this.value}
           @input=${(e: Event) => {
             this.value = (e.target as HTMLInputElement).value;
@@ -156,7 +169,7 @@ export class LcmPassword extends LitElement {
         </div>
         <span class="strength">${this.value ? this.strengthLabels[strength] : ''}</span>
       </div>
-      ${this.hint ? html`<div class="hint">${this.hint}</div>` : nothing}
+      ${this.error ? html`<div class="error" id=${`${this.inputId}-e`}>${this.error}</div>` : this.hint ? html`<div class="hint">${this.hint}</div>` : nothing}
       ${this.problems.length ? html`<ul aria-live="polite">${this.problems.map((problem) => html`<li>${problem}</li>`)}</ul>` : nothing}
     </div>`;
   }

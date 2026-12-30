@@ -64,11 +64,16 @@ Anwendung da ist.
 
 **Unter welchem Konto es läuft:** als root nur dann, wenn ausschließlich root
 die beteiligten Dateien ändern kann (Fundort samt dem, was direkt darin liegt,
-die Verzeichnisse darüber und die aufgerufenen Programme). Gehört davon etwas
-einem anderen Konto - `/opt/odoo` dem Benutzer `odoo`, die Nextcloud im
-Webroot `www-data` -, läuft das Kommando unter diesem Konto. Ist etwas für
-Gruppe oder alle beschreibbar, läuft es als `nobody`. Ein eigenes Kommando muss
-also mit den Rechten dieses Kontos auskommen.
+die Verzeichnisse darüber und die aufgerufenen Programme). Führt das Kommando
+mehr aus als lesende Werkzeuge, zählt der ganze Baum unter dem Fundort samt den
+Zielen seiner Symlinks, bei reinen `git`-Abfragen das Verzeichnis `.git`.
+Gehört davon etwas einem anderen Konto - `/opt/odoo` dem Benutzer `odoo`, die
+Nextcloud im Webroot `www-data` -, läuft das Kommando unter diesem Konto. Ist
+etwas für Gruppe oder alle beschreibbar, auch durch eine POSIX-ACL (etwa aus
+einem Berechtigungsprofil), läuft es als `nobody`. Ein eigenes Kommando muss
+also mit den Rechten dieses Kontos auskommen. Code, den ein Programm von
+außerhalb des Fundorts nachlädt, prüft LCM nicht: Der Fundort sollte deshalb
+das Verzeichnis der Anwendung sein, nicht eine einzelne Datei darin.
 
 **Versions-Muster** - ein regulärer Ausdruck; die erste Klammergruppe ist die
 Version. `AdGuard Home, version v0.107.52` wird mit

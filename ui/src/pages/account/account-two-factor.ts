@@ -11,6 +11,7 @@ import type { LcmInput } from '../../components/lcm-input';
 import { toast } from '../../components/lcm-toaster';
 import { baseStyles } from '../../components/shared';
 import { TOTP_INPUT_MAX, cleanTotpCode, disableTotp, enableTotp, groupSecret, startTotpSetup, type TotpSetup } from '../../api/account';
+import { ApiError } from '../../lib/api';
 import { auth } from '../../lib/auth';
 import { I18nController, SubscribeController } from '../../lib/controllers';
 import { errorText, t } from '../../lib/i18n';
@@ -152,13 +153,25 @@ export class LcmAccountTwoFactor extends LitElement {
 
   #enable(): Promise<void> {
     return this.#run(async () => {
-      await enableTotp(this._code);
+      try {
+        await enableTotp(this._code);
+      } catch (error) {
+        this.#restartIfExpired(error);
+        throw error;
+      }
       this._setup = null;
       this._code = '';
       await auth.refresh();
       toast({ tone: 'ok', title: t('account.twoFactor.enabled') });
       if (this.required && !auth.remediation) await router.navigate(this.returnTo, { replace: true });
     });
+  }
+
+  /** Abgelaufen hat der Server das Geheimnis verworfen: zurück zum Start, die Meldung bleibt stehen. */
+  #restartIfExpired(error: unknown): void {
+    if (!(error instanceof ApiError) || error.code !== 'auth.totp_setup_expired') return;
+    this._setup = null;
+    this._code = '';
   }
 
   #disable(): Promise<void> {

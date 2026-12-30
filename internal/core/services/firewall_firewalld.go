@@ -11,11 +11,13 @@ import (
 
 // firewalld-Backend (RHEL/Rocky/Alma, Fedora, CentOS Stream, openSUSE/SLES).
 // Eigenheiten: LCM verwaltet die Default-Zone DEKLARATIV - Ports, Rich-Rules
-// UND Zonen-Dienste werden neu gesetzt (gleiche Semantik wie der ufw-Reset).
+// und Zonen-Dienste werden neu gesetzt (gleiche Semantik wie der ufw-Reset).
 // Die vorbelegten Zonen-Dienste der Distribution werden dabei entfernt -
-// sie ließen sonst mehr offen als konfiguriert (R2-057: Cockpit auf RHEL).
-// Einfache Freigaben laufen über --add-port, Familie oder Bind-Adresse über
-// Rich-Rules.
+// sie ließen sonst mehr offen als konfiguriert (etwa Cockpit auf RHEL).
+// Port-Weiterleitungen, Quell-Ports und Protokolle bleiben stehen: Sie können
+// einen laufenden Dienst tragen, LCM meldet sie und entfernt sie nur auf
+// Bestätigung (firewall_openings.go). Einfache Freigaben laufen über
+// --add-port, Familie oder Bind-Adresse über Rich-Rules.
 
 // firewalldRichRules rendert eine Regel als eine oder mehrere Rich-Rules -
 // exakt in der kanonischen Attributreihenfolge, in der firewalld sie bei
@@ -57,7 +59,7 @@ func firewalldRuleIsSimple(r domain.FirewallRule) bool {
 }
 
 // firewalldEnableScript setzt die Default-Zone deklarativ neu: Dienst
-// aktivieren, vorhandene Ports + Rich-Rules der Zone entfernen, SSH und die
+// aktivieren, vorhandene Freigaben der Zone entfernen, SSH und die
 // Regeln freigeben, ein einziges --reload macht alles zugleich wirksam
 // (die bestehende SSH-Sitzung überlebt als etablierte Verbindung).
 //
@@ -90,6 +92,35 @@ func firewalldApplyArgs(ssh domain.FirewallRule, rules []domain.FirewallRule) []
 	return args
 }
 
+// firewalldRemovedPrefix beginnt die Ausgabezeilen der Zonen-Dienste, die LCM
+// beim Anwenden entfernt hat.
+const firewalldRemovedPrefix = "LCM: entfernt - "
+
+// firewalldDropServices entfernt die Zonen-Dienste und nennt jeden.
+const firewalldDropServices = `for s in $(firewall-cmd --permanent --zone="$Z" --list-services); do
+    if firewall-cmd --permanent --zone="$Z" "--remove-service=$s" >/dev/null; then echo "` + firewalldRemovedPrefix + `service $s"; else echo "LCM: nicht entfernt - service $s"; fi
+done`
+
+// firewalldReportOpenings nennt, was LCM in der Zone nicht selbst setzt. Es
+// bleibt offen, bis jemand das Entfernen bestätigt.
+const firewalldReportOpenings = `for f in $(firewall-cmd --zone="$Z" --list-forward-ports); do echo "LCM: offen - forward-port $f"; done
+for s in $(firewall-cmd --zone="$Z" --list-source-ports); do echo "LCM: offen - source-port $s"; done
+for s in $(firewall-cmd --zone="$Z" --list-protocols); do echo "LCM: offen - protocol $s"; done`
+
+// firewalldRemovedNote fasst die entfernten Freigaben eines Laufs zusammen.
+func firewalldRemovedNote(output string) string {
+	var removed []string
+	for _, line := range strings.Split(output, "\n") {
+		if entry, ok := strings.CutPrefix(strings.TrimSpace(line), firewalldRemovedPrefix); ok {
+			removed = append(removed, entry)
+		}
+	}
+	if len(removed) == 0 {
+		return ""
+	}
+	return " - entfernt: " + strings.Join(removed, ", ")
+}
+
 // firewalldApplyBody erwartet die Freigaben als Argumente ($@).
 func firewalldApplyBody() string {
 	return strings.Join([]string{
@@ -100,14 +131,13 @@ func firewalldApplyBody() string {
 		`Z=$(firewall-cmd --get-default-zone)`,
 		`for p in $(firewall-cmd --permanent --zone="$Z" --list-ports); do firewall-cmd --permanent --zone="$Z" --remove-port="$p" >/dev/null || true; done`,
 		`firewall-cmd --permanent --zone="$Z" --list-rich-rules | while IFS= read -r r; do [ -n "$r" ] && firewall-cmd --permanent --zone="$Z" --remove-rich-rule="$r" >/dev/null || true; done`,
-		// Auch die ZONEN-DIENSTE entfernen: die Default-Zone bringt je nach
-		// Distribution vorbelegte Dienste mit (RHEL: ssh, dhcpv6-client,
-		// cockpit). Ohne diesen Schritt blieb Cockpit (9090/tcp) erreichbar,
-		// obwohl nur SSH konfiguriert war und die Anzeige 22/tcp zeigte -
-		// die wirksame Firewall war weiter als die konfigurierte (R2-057).
+		// Auch die Zonen-Dienste entfernen - sie ließen mehr offen als
+		// konfiguriert. Die Default-Zone bringt je nach Distribution vorbelegte
+		// Dienste mit (RHEL: ssh, dhcpv6-client, cockpit); ohne diesen Schritt
+		// blieb Cockpit (9090/tcp) erreichbar, obwohl nur SSH konfiguriert war.
 		// SSH bleibt offen: der explizite Port wird unten VOR dem einen
 		// --reload wieder freigegeben.
-		`for s in $(firewall-cmd --permanent --zone="$Z" --list-services); do firewall-cmd --permanent --zone="$Z" --remove-service="$s" >/dev/null || true; done`,
+		firewalldDropServices,
 		`for a in "$@"; do firewall-cmd --permanent --zone="$Z" "$a" >/dev/null; done`,
 		"firewall-cmd --reload >/dev/null",
 		`echo "LCM-ZONE: $Z"`,
@@ -115,6 +145,7 @@ func firewalldApplyBody() string {
 		`firewall-cmd --zone="$Z" --list-ports`,
 		`firewall-cmd --zone="$Z" --list-rich-rules`,
 		`echo "LCM-SERVICES: $(firewall-cmd --zone="$Z" --list-services)"`,
+		firewalldReportOpenings,
 	}, "\n")
 }
 
@@ -128,9 +159,13 @@ func firewalldDisableScript() string {
 	}, "\n")
 }
 
-// firewalldStatusCmd liest den Ist-Zustand: Laufstatus + Ports + Rich-Rules
-// der Default-Zone.
-const firewalldStatusCmd = `firewall-cmd --state 2>/dev/null; Z=$(firewall-cmd --get-default-zone 2>/dev/null); firewall-cmd --zone="$Z" --list-ports 2>/dev/null; firewall-cmd --zone="$Z" --list-rich-rules 2>/dev/null; echo "LCM-SERVICES: $(firewall-cmd --zone="$Z" --list-services 2>/dev/null)"; true`
+// firewalldStatusCmd liest den Ist-Zustand: Laufstatus und alle Freigaben der
+// Default-Zone.
+const firewalldStatusCmd = `firewall-cmd --state 2>/dev/null; Z=$(firewall-cmd --get-default-zone 2>/dev/null); firewall-cmd --zone="$Z" --list-ports 2>/dev/null; firewall-cmd --zone="$Z" --list-rich-rules 2>/dev/null; echo "LCM-SERVICES: $(firewall-cmd --zone="$Z" --list-services 2>/dev/null)"; echo "LCM-SOURCE-PORTS: $(firewall-cmd --zone="$Z" --list-source-ports 2>/dev/null)"; echo "LCM-PROTOCOLS: $(firewall-cmd --zone="$Z" --list-protocols 2>/dev/null)"; for f in $(firewall-cmd --zone="$Z" --list-forward-ports 2>/dev/null); do echo "LCM-FORWARD-PORT: $f"; done; true`
+
+// firewalldPermanentStatusCmd liest dieselben Freigaben aus dem dauerhaften
+// Stand, der nach einem Neustart gilt.
+var firewalldPermanentStatusCmd = strings.ReplaceAll(firewalldStatusCmd, "--zone=", "--permanent --zone=")
 
 // firewalldActiveFromOutput: firewalld meldet "running" bzw. "not running" -
 // der Substring-Test muss die Verneinung ausschließen (zeilenweise Prüfung).
@@ -173,13 +208,16 @@ func firewalldInSync(statusOutput string, ssh domain.FirewallRule, rules []domai
 			gotRich[trimmed] = true
 			continue
 		}
-		// Verbliebene ZONEN-DIENSTE sind immer Drift: LCM rendert den
-		// Soll-Zustand ausschließlich als Ports/Rich-Rules; ein Dienst wie
-		// cockpit öffnet Ports, die in keiner Anzeige auftauchen (R2-057).
+		// Verbliebene Zonen-Dienste sind immer Drift: LCM rendert den
+		// Soll-Zustand ausschließlich als Ports/Rich-Rules.
 		if rest, ok := strings.CutPrefix(trimmed, "LCM-SERVICES:"); ok {
 			if strings.TrimSpace(rest) != "" {
 				return false
 			}
+			continue
+		}
+		// Fremde Freigaben sind keine Drift: Das Anwenden lässt sie stehen.
+		if _, _, ok := firewalldOpeningLine(trimmed); ok {
 			continue
 		}
 		if trimmed == "running" || strings.HasPrefix(trimmed, "LCM-ZONE:") {
@@ -220,3 +258,21 @@ const (
 	firewalldAllowPortBody  = `command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --add-port="$PORT"/tcp >/dev/null 2>&1 || true`
 	firewalldRemovePortBody = `command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --remove-port="$PORT"/tcp >/dev/null 2>&1 || true`
 )
+
+// firewalldCloseBody entfernt die Freigabe $KIND $ENTRY aus Laufzeit und
+// dauerhaftem Stand der Default-Zone und prüft danach beide (Helper:
+// firewall-close).
+const firewalldCloseBody = `firewall-cmd --state >/dev/null 2>&1 || { echo 'LCM-FEHLER: firewalld laeuft nicht'; exit 1; }
+Z=$(firewall-cmd --get-default-zone)
+firewall-cmd --zone="$Z" "--remove-$KIND=$ENTRY" >/dev/null 2>&1 || true
+firewall-cmd --permanent --zone="$Z" "--remove-$KIND=$ENTRY" >/dev/null 2>&1 || true
+now=$(firewall-cmd --zone="$Z" "--list-${KIND}s") && saved=$(firewall-cmd --permanent --zone="$Z" "--list-${KIND}s") || { echo "LCM-FEHLER: Ergebnis nicht lesbar - $KIND $ENTRY"; exit 1; }
+for e in $now $saved; do [ "$e" != "$ENTRY" ] || { echo "LCM: nicht entfernt - $KIND $ENTRY"; exit 1; }; done
+echo "LCM: entfernt - $KIND $ENTRY"`
+
+func firewalldCloseCmd(server *domain.Server, o domain.FirewallOpening) string {
+	if server.RestrictedSudo {
+		return helperCmd("firewall-close", o.Kind, o.Entry)
+	}
+	return "KIND=" + shellQuote(o.Kind) + "\nENTRY=" + shellQuote(o.Entry) + "\n" + firewalldCloseBody
+}

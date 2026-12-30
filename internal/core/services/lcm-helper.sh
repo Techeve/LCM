@@ -38,7 +38,7 @@ valid_pkg_url(){ matches "$1" '^https?://[A-Za-z0-9._~:/@%+,=-]+$'; }
 valid_shell() { matches "$1" '^/[A-Za-z0-9/._-]+$'; }
 valid_ip()    { matches "$1" '^[0-9A-Fa-f:.]{2,45}$'; }
 valid_cidr()  { matches "$1" '^[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?$'; }
-valid_pin()   { matches "$1" '^[a-z0-9][a-z0-9._+-]{0,126}\*?$'; }
+valid_pin()   { matches "$1" '^[A-Za-z0-9][A-Za-z0-9._+-]{0,126}\*?$'; }
 valid_domain(){ matches "$1" '^[A-Za-z0-9._-]{1,253}$'; }
 
 # Der Management-Benutzer selbst und root sind fuer den Benutzer-Sync tabu -
@@ -91,19 +91,27 @@ sshd_ensure_include() {
       cat /etc/ssh/sshd_config.lcm-backup; } > /etc/ssh/sshd_config
 }
 
+# Was ein Match-Block wieder oeffnet, nennt sshd -T allein nicht.
+@@SSHD_PROBE@@
+
 # sshd_password_auth_off prueft die EFFEKTIVE Konfiguration (sshd -T wertet
-# Includes und Match-Bloecke aus). Eine geschriebene Datei ist kein Beleg
-# dafuer, dass sie auch gelesen wird.
+# Includes aus, Match-Bloecke erst die Pruefung oben). Eine geschriebene Datei
+# ist kein Beleg dafuer, dass sie auch gelesen wird.
 # mkdir -p /run/sshd: bei socket-aktiviertem sshd (Debian 13) existiert das
 # Verzeichnis nur waehrend einer Verbindung, sonst bricht 'sshd -T' mit
 # "Missing privilege separation directory" ab und die Pruefung liefe leer
 # ins Nichts (R2-014). Ein leeres Ergebnis gilt jetzt als NICHT belegt.
-# Rueckgabe: 0 = nachweislich aus, 1 = nachweislich an, 2 = nicht belegbar.
+# Rueckgabe: 0 = nachweislich aus, 1 = nachweislich an, 2 = nicht belegbar,
+# 3 = global aus, aber eine Stelle (Ausgabe) laesst sie weiter zu.
 sshd_password_auth_off() {
     mkdir -p /run/sshd 2>/dev/null
     val=$(sshd -T 2>/dev/null | grep -i '^passwordauthentication' | head -n1)
     [ -z "$val" ] && return 2   # unbelegt zaehlt nicht als Erfolg
-    case "$val" in *" no") return 0 ;; *) return 1 ;; esac
+    case "$val" in *" no") ;; *) return 1 ;; esac
+    open=$(lcm_sshd_password_open)
+    [ -z "$open" ] && return 0
+    printf '%s\n' "$open"
+    return 3
 }
 
 # repo-add <key> <keyurl_b64> <line_b64>
@@ -406,7 +414,12 @@ ssh_harden() {
             fi
             # Nachweis statt Annahme: wirkt die Haertung nicht, ist eine
             # Erfolgsmeldung schaedlicher als ein ehrlicher Fehlschlag.
-            sshd_password_auth_off; rc=$?
+            open=$(sshd_password_auth_off); rc=$?
+            # Die Haertung bleibt liegen, sie wirkt fuer alle uebrigen.
+            if [ "$rc" -eq 3 ]; then
+                open=${open%%"$NL"*}
+                die "match-block erlaubt weiterhin die passwort-anmeldung: ${open#LCM*=}"
+            fi
             if [ "$rc" -eq 1 ]; then
                 rm -f "$dropin" "$first"; sshd_reload
                 die "sshd meldet weiterhin passwordauthentication yes - haertung wirkungslos, zurueckgerollt"
@@ -477,6 +490,8 @@ ssh_options() {
     if [ "$root" = no ]; then
         mkdir -p /run/sshd 2>/dev/null
         echo "LCMEFFECTIVE=$(sshd -T 2>/dev/null | awk 'tolower($1) == "permitrootlogin" { print $2; exit }')"
+        lcm_sshd_root_values permitrootlogin
+        lcm_sshd_match_lines permitrootlogin 1
     fi
 }
 
@@ -577,7 +592,9 @@ user_ensure() {
     @@ACCOUNT_UNEXPIRE@@
     usermod -s "$shell" "$name" 2>/dev/null || true
     if [ "$fullname_b64" != "-" ]; then
-        chfn -f "$(b64dec "$fullname_b64")" "$name" 2>/dev/null || true
+        # RHEL-Minimalsysteme haben kein chfn.
+        fullname=$(b64dec "$fullname_b64")
+        chfn -f "$fullname" "$name" 2>/dev/null || usermod -c "$fullname" "$name" 2>/dev/null || true
     fi
     if [ "$password_b64" != "-" ]; then
         printf '%s:%s' "$name" "$password" | chpasswd
@@ -954,9 +971,7 @@ user_disable() {
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
     lcm_require_login_account "$name" || die "benutzer $name nicht deaktiviert"
-    usermod -L "$name" 2>/dev/null || passwd -l "$name" 2>/dev/null || true
-    usermod -e 1970-01-02 "$name" 2>/dev/null || chage -E 1 "$name" 2>/dev/null || true
-    [ "$(id -u "$name")" = 0 ] || lcm_end_sessions "$name" || die "sitzungen von $name laufen noch"
+    lcm_disable_account "$name" || die "benutzer $name nicht deaktiviert"
     echo "lcm-helper: benutzer $name deaktiviert"
 }
 
@@ -967,9 +982,14 @@ user_enable() {
     valid_user "$name" || die "ungueltiger benutzername"
     deny_self_and_root "$name"
     lcm_require_login_account "$name" || die "benutzer $name nicht aktiviert"
-    usermod -U "$name" 2>/dev/null || passwd -u "$name" 2>/dev/null || true
-    usermod -e '' "$name" 2>/dev/null || chage -E -1 "$name" 2>/dev/null || true
+    lcm_enable_account "$name" || die "benutzer $name nicht aktiviert"
     echo "lcm-helper: benutzer $name aktiviert"
+}
+
+# ssh-hardened: "yes", wenn LCMs Haertung liegt und wirkt, sonst "no". Rein
+# lesend (sshHardenedBody, eine Quelle fuer beide Modi).
+ssh_hardened() {
+    @@SSH_HARDENED@@
 }
 
 # users-scan: die anmeldefaehigen Linux-Konten erfassen (Name, UID, Shell,
@@ -1069,7 +1089,7 @@ host_apt_channel() {
 # (apt-mark, versionlock, zypper-Schloesser, apk hold). Freigegeben wird nur,
 # was in der Zustandsdatei unter /var/lib/lcm-managed steht - Holds eines
 # Admins bleiben. Die Rumpfe kommen aus pkgpin.go; jeder Pin-Name wird gegen
-# [a-z0-9._+-] (und ein abschliessendes *) geprueft.
+# [A-Za-z0-9._+-] (und ein abschliessendes *) geprueft.
 pin_words() {
     [ "$1" = "-" ] && return 0
     old_ifs="$IFS"; IFS=','; set -f
@@ -1162,7 +1182,8 @@ firewall_status() {
     case "$1" in
         nftables)  @@FW_NFT_STATUS@@ ;;
         firewalld) @@FW_FIREWALLD_STATUS@@ ;;
-        *) die "firewall-status nftables|firewalld" ;;
+        firewalld-permanent) @@FW_FIREWALLD_PERMANENT@@ ;;
+        *) die "firewall-status nftables|firewalld|firewalld-permanent" ;;
     esac
 }
 
@@ -1176,6 +1197,21 @@ firewall_port() {
         remove/firewalld) @@FW_FIREWALLD_PORT_REMOVE@@ ;;
         *) die "firewall-port allow|remove nftables|firewalld <port>" ;;
     esac
+}
+
+# firewall-close <forward-port|source-port|protocol> <eintrag>: eine Freigabe
+# der firewalld-Zone entfernen, die LCM nicht selbst setzt. Der Eintrag muss die
+# Form haben, in der firewall-cmd ihn ausgibt (firewallOpeningForms).
+firewall_close() {
+    KIND="$1"; ENTRY="$2"
+    case "$KIND" in
+        forward-port) form='^port=[0-9]{1,5}(-[0-9]{1,5})?:proto=(tcp|udp|sctp|dccp):toport=([0-9]{1,5}(-[0-9]{1,5})?)?:toaddr=[0-9A-Fa-f:.]*$' ;;
+        source-port)  form='^[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp|sctp|dccp)$' ;;
+        protocol)     form='^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$' ;;
+        *) die "firewall-close forward-port|source-port|protocol <eintrag>" ;;
+    esac
+    matches "$ENTRY" -e "$form" || die "ungueltiger eintrag: $ENTRY"
+    @@FW_FIREWALLD_CLOSE@@
 }
 
 # fail2ban-config <ip>...: LCMs fail2ban-Drop-in mit der Allowlist schreiben
@@ -1251,7 +1287,7 @@ crowdsec_lapi_url() {
     @@SEC_CROWDSEC_LAPI_URL@@
 }
 
-# security-service <fail2ban|crowdsec> <start|stop|restart|enable|disable>
+# security-service <fail2ban|crowdsec> <start|stop|restart|enable|disable|log>
 security_service() {
     case "$1" in
         fail2ban|crowdsec) UNIT="$1" ;;
@@ -1263,7 +1299,8 @@ security_service() {
         restart) @@SEC_SVC_RESTART@@ ;;
         enable)  @@SEC_SVC_ENABLE@@ ;;
         disable) @@SEC_SVC_DISABLE@@ ;;
-        *) die "security-service <tool> start|stop|restart|enable|disable" ;;
+        log)     @@SEC_SVC_LOG@@ ;;
+        *) die "security-service <tool> start|stop|restart|enable|disable|log" ;;
     esac
 }
 
@@ -1314,6 +1351,7 @@ case "$cmd" in
     firewall-disable)  [ $# -eq 1 ] || die "firewall-disable nftables|firewalld"; firewall_disable "$@" ;;
     firewall-status)   [ $# -eq 1 ] || die "firewall-status nftables|firewalld"; firewall_status "$@" ;;
     firewall-port)     [ $# -eq 3 ] || die "firewall-port allow|remove nftables|firewalld <port>"; firewall_port "$@" ;;
+    firewall-close)    [ $# -eq 2 ] || die "firewall-close forward-port|source-port|protocol <eintrag>"; firewall_close "$@" ;;
     fail2ban-config)   [ $# -ge 1 ] || die "fail2ban-config <ip>..."; fail2ban_config "$@" ;;
     crowdsec-repo)     [ $# -eq 1 ] || die "crowdsec-repo deb|rpm"; crowdsec_repo "$@" ;;
     crowdsec-refresh)  [ $# -eq 0 ] || die "crowdsec-refresh"; crowdsec_refresh ;;
@@ -1350,6 +1388,7 @@ case "$cmd" in
     ntp)         [ $# -eq 1 ] || die "ntp <servers-csv>"; set_ntp "$@" ;;
     user-disable) [ $# -eq 1 ] || die "user-disable <name>"; user_disable "$@" ;;
     user-enable) [ $# -eq 1 ] || die "user-enable <name>"; user_enable "$@" ;;
+    ssh-hardened) [ $# -eq 0 ] || die "ssh-hardened"; ssh_hardened ;;
     users-scan)  [ $# -eq 0 ] || die "users-scan"; users_scan ;;
     deep-scan)   [ $# -eq 1 ] || die "deep-scan tools|needrestart|lynis|curated"; deep_scan "$@" ;;
     # version meldet den Stand des Skripts. LCM vergleicht ihn im Scan mit dem

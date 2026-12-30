@@ -38,7 +38,8 @@ mit dem TOTP-Code schließt den Login ab.
 `apikeys:manage`): Der Klartext-Key wird **nur einmal** in der Antwort
 angezeigt - sicher aufbewahren, ein verlorener Key lässt sich nicht erneut
 anzeigen, nur widerrufen und neu erzeugen. Anlegen und widerrufen geht **nur
-mit Browser-Sitzung**, nicht mit einem API-Key (`apikey.needs_session`).
+mit Browser-Sitzung**, nicht mit einem API-Key (`apikey.needs_session`). Das
+Anlegen verlangt zusätzlich das aktuelle Passwort (`current_password`).
 
 ```sh
 curl -s https://lcm.example.com/api/v1/servers \

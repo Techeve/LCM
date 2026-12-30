@@ -22,12 +22,16 @@ import (
 // konkrete Ursache steckt in der Meldung.
 var ErrCrowdSecLapiInvalid = errors.New("ungültige crowdsec-lapi")
 
+// ErrCrowdSecLapiSecretRenew: Das gespeicherte Passwort gilt nur für die
+// Adresse und den Login, für die es eingegeben wurde.
+var ErrCrowdSecLapiSecretRenew = fmt.Errorf("%w: beim wechsel von adresse oder login das passwort neu eingeben", ErrCrowdSecLapiInvalid)
+
 // reLapiLogin: Maschinen-Logins von CrowdSec (cscli machines add). Der Login
 // landet in der Credentials-Datei des Servers, also streng.
 var reLapiLogin = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,128}$`)
 
 // CrowdSecLapiInput sind die Formularwerte einer LAPI. Password leer heißt
-// beim Bearbeiten „unverändert".
+// beim Bearbeiten „unverändert" - nur solange Adresse und Login bleiben.
 type CrowdSecLapiInput struct {
 	ID       uint   `json:"id"`
 	Name     string `json:"name"`
@@ -74,6 +78,9 @@ func (s *SettingsService) SaveCrowdSecLapi(in CrowdSecLapiInput, actor string) (
 	}
 	if err := normalizeLapiInput(&in, lapi.ID == 0); err != nil {
 		return nil, err
+	}
+	if lapi.ID != 0 && in.Password == "" && (in.URL != lapi.URL || in.Login != lapi.Login) {
+		return nil, ErrCrowdSecLapiSecretRenew
 	}
 	if other, err := s.crowdsecLapis.FindByName(in.Name); err == nil && other.ID != lapi.ID {
 		return nil, fmt.Errorf("%w: name %q ist bereits vergeben", ErrCrowdSecLapiInvalid, in.Name)

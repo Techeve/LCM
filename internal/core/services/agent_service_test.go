@@ -57,7 +57,7 @@ func TestCreateAgentServer(t *testing.T) {
 		return services.AgentTrust{CertFingerprint: "cafe01", CAFingerprint: "ca0001"}
 	})
 
-	server, token, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example")
+	server, token, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -103,21 +103,21 @@ func markConnected(t *testing.T, env *testEnv, id uint) {
 // ein eigener Fehler mit Weg weiter; alles andere bleibt ErrServerNameTaken.
 func TestCreateAgentServerNameTaken(t *testing.T) {
 	env := newTestEnv(t)
-	server, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrAgentServerPending) {
+	if _, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrAgentServerPending) {
 		t.Fatalf("nie verbunden: erwartete ErrAgentServerPending, got %v", err)
 	}
 
 	markConnected(t, env, server.ID)
-	if _, _, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
+	if _, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
 		t.Fatalf("schon verbunden: erwartete ErrServerNameTaken, got %v", err)
 	}
 
 	seedSSHServer(t, env, "ssh01")
-	if _, _, err := env.Servers.CreateAgentServer("ssh01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
+	if _, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "ssh01", "tester", "lcm.example"); !errors.Is(err, services.ErrServerNameTaken) {
 		t.Fatalf("SSH-Server: erwartete ErrServerNameTaken, got %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestRenewPendingAgentServer(t *testing.T) {
 	env := newTestEnv(t)
 	hub := &fakeHub{online: map[string]bool{}}
 	env.Servers.WithAgentHub(hub)
-	server, oldToken, err := env.Servers.CreateAgentServer("notebook01", "tester", "lcm.example")
+	server, oldToken, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,13 +151,13 @@ func TestRenewPendingAgentServer(t *testing.T) {
 
 func TestRenewPendingAgentServerRefusals(t *testing.T) {
 	env := newTestEnv(t)
-	connected, _, err := env.Servers.CreateAgentServer("verbunden", "tester", "lcm.example")
+	connected, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "verbunden", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
 	markConnected(t, env, connected.ID)
 	seedSSHServer(t, env, "ssh01")
-	if _, _, err := env.Servers.CreateAgentServer("wartet", "tester", "lcm.example"); err != nil {
+	if _, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "wartet", "tester", "lcm.example"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -181,7 +181,7 @@ func TestRenewPendingAgentServerRefusals(t *testing.T) {
 // Außerhalb des Zugriffsbereichs verrät das Anlegen nicht, dass der Server wartet.
 func TestHidePendingOutsideScope(t *testing.T) {
 	env := newTestEnv(t)
-	if _, _, err := env.Servers.CreateAgentServer("wartet", "tester", "lcm.example"); err != nil {
+	if _, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "wartet", "tester", "lcm.example"); err != nil {
 		t.Fatal(err)
 	}
 	pending := services.ErrAgentServerPending
@@ -202,7 +202,7 @@ func TestRegenerateAgentToken(t *testing.T) {
 	hub := &fakeHub{online: map[string]bool{}}
 	env.Servers.WithAgentHub(hub)
 
-	server, oldToken, err := env.Servers.CreateAgentServer("agent02", "tester", "lcm.example")
+	server, oldToken, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent02", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func seedSSHServer(t *testing.T, env *testEnv, name string) *domain.Server {
 
 func TestAgentTransportGating(t *testing.T) {
 	env := newTestEnv(t)
-	server, _, err := env.Servers.CreateAgentServer("gated", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "gated", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}

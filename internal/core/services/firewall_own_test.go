@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"LCM/internal/core/domain"
@@ -108,6 +109,35 @@ func TestParseNftRuleset(t *testing.T) {
 	}
 	if got := parseNftRuleset("", 22); len(got) != 0 {
 		t.Errorf("leeres Regelwerk: %+v", got)
+	}
+}
+
+// TestNftOwnDrop: Nur eine eingehende Kette des Betreibers, die alles Übrige
+// sperrt, zählt als eigene Firewall.
+func TestNftOwnDrop(t *testing.T) {
+	chain := func(table, policy string, rules ...string) string {
+		return "table " + table + " {\n\tchain input {\n\t\ttype filter hook " + policy + "\n\t\t" +
+			strings.Join(rules, "\n\t\t") + "\n\t}\n}\n"
+	}
+	const accept, drop = "input priority filter; policy accept;", "input priority filter; policy drop;"
+	cases := map[string]struct {
+		out  string
+		want bool
+	}{
+		"Vorgabe sperren":            {chain("inet filter", drop, "tcp dport 22 accept"), true},
+		"letzte Regel sperrt":        {chain("ip filter", accept, "tcp dport 22 accept", "counter packets 3 bytes 180 drop"), true},
+		"letzte Regel weist ab":      {chain("inet filter", accept, "reject with icmpx admin-prohibited"), true},
+		"sperrt nur eine Quelle":     {chain("ip crowdsec", accept, "ip saddr @blacklists drop"), false},
+		"Sperre steht nicht zuletzt": {chain("ip filter", accept, "tcp dport 23 drop", "tcp dport 22 accept"), false},
+		"nur weitergeleitet":         {chain("ip filter", "forward priority filter; policy drop;", "accept"), false},
+		"nur IPv6":                   {chain("ip6 filter", drop, "accept"), false},
+		"nur LCMs Tabelle":           {chain("inet lcm", drop, "tcp dport 22 accept"), false},
+		"kein Regelwerk":             {"", false},
+	}
+	for name, c := range cases {
+		if got := nftOwnDrop(c.out); got != c.want {
+			t.Errorf("%s: %v, erwartet %v", name, got, c.want)
+		}
 	}
 }
 

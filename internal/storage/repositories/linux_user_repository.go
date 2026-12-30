@@ -167,12 +167,22 @@ func (r *LinuxUserRepository) FindReleased(scope AccessScope, id uint) (*domain.
 	return &u, nil
 }
 
-// DirectlyAssigned meldet, ob der Benutzer dem Server DIREKT zugeordnet
-// ist (nicht nur über eine Gruppe). Nur direkte Zuordnungen lassen sich
-// je Server lösen - Gruppen-Zuordnungen gelten für die ganze Gruppe.
-func (r *LinuxUserRepository) DirectlyAssigned(linuxUserID, serverID uint) (bool, error) {
+// InSystemGroup liefert die Linux-Benutzer, die der System-Gruppe zugeordnet
+// sind.
+func (r *LinuxUserRepository) InSystemGroup() ([]domain.LinuxUser, error) {
+	var users []domain.LinuxUser
+	err := r.db.Where("id IN (SELECT glu.linux_user_id FROM server_group_linux_users glu"+
+		" JOIN server_groups sg ON sg.id = glu.server_group_id WHERE sg.is_system = ?)", true).
+		Find(&users).Error
+	return users, err
+}
+
+// AssignedViaGroup meldet, ob eine Servergruppe den Benutzer dem Server
+// zuordnet - unabhängig von einer direkten Zuordnung. Gruppen-Zuordnungen
+// gelten für die ganze Gruppe und lassen sich nicht je Server lösen.
+func (r *LinuxUserRepository) AssignedViaGroup(linuxUserID, serverID uint) (bool, error) {
 	var n int64
-	err := r.db.Table("server_linux_users").
+	err := r.db.Table(groupGrants).
 		Where("linux_user_id = ? AND server_id = ?", linuxUserID, serverID).Count(&n).Error
 	return n > 0, err
 }
@@ -210,9 +220,7 @@ func (r *LinuxUserRepository) ForServer(serverID uint) ([]domain.LinuxUser, erro
 		Where("active = ? AND id IN ("+
 			"SELECT linux_user_id FROM server_linux_users WHERE server_id = ?"+
 			" UNION "+
-			"SELECT glu.linux_user_id FROM server_group_linux_users glu"+
-			" JOIN server_group_servers sgs ON sgs.server_group_id = glu.server_group_id"+
-			" WHERE sgs.server_id = ?)", true, serverID, serverID).
+			"SELECT linux_user_id FROM "+groupGrants+" WHERE server_id = ?)", true, serverID, serverID).
 		Order("username").Find(&users).Error
 	return users, err
 }
@@ -228,9 +236,7 @@ func (r *LinuxUserRepository) AssignedForServer(serverID uint) ([]domain.LinuxUs
 		Where("id IN ("+
 			"SELECT linux_user_id FROM server_linux_users WHERE server_id = ?"+
 			" UNION "+
-			"SELECT glu.linux_user_id FROM server_group_linux_users glu"+
-			" JOIN server_group_servers sgs ON sgs.server_group_id = glu.server_group_id"+
-			" WHERE sgs.server_id = ?)", serverID, serverID).
+			"SELECT linux_user_id FROM "+groupGrants+" WHERE server_id = ?)", serverID, serverID).
 		Order("username").Find(&users).Error
 	return users, err
 }
@@ -242,9 +248,7 @@ func (r *LinuxUserRepository) ServersForUser(linuxUserID uint) ([]domain.Server,
 	err := r.db.Where("id IN ("+
 		"SELECT server_id FROM server_linux_users WHERE linux_user_id = ?"+
 		" UNION "+
-		"SELECT sgs.server_id FROM server_group_servers sgs"+
-		" JOIN server_group_linux_users glu ON glu.server_group_id = sgs.server_group_id"+
-		" WHERE glu.linux_user_id = ?)", linuxUserID, linuxUserID).
+		"SELECT server_id FROM "+groupGrants+" WHERE linux_user_id = ?)", linuxUserID, linuxUserID).
 		Find(&servers).Error
 	// In Go sortieren - servers.name liegt verschlüsselt in der DB, ein
 	// SQL-ORDER BY wäre bedeutungslos (siehe sortByName im ServerRepository).
@@ -369,12 +373,10 @@ func (r *LinuxUserRepository) EffectiveProfilesForServer(serverID uint) (map[uin
 			  FROM server_linux_users slu
 			 WHERE slu.server_id = ? AND slu.profile_id IS NOT NULL
 			UNION ALL
-			SELECT glu.linux_user_id, glu.profile_id,
-			       1 AS stufe, sg.priority AS vorrang, sg.id AS gruppe
-			  FROM server_group_linux_users glu
-			  JOIN server_group_servers sgs ON sgs.server_group_id = glu.server_group_id
-			  JOIN server_groups sg ON sg.id = glu.server_group_id
-			 WHERE sgs.server_id = ? AND glu.profile_id IS NOT NULL
+			SELECT linux_user_id, profile_id,
+			       1 AS stufe, priority AS vorrang, group_id AS gruppe
+			  FROM `+groupGrants+`
+			 WHERE server_id = ? AND profile_id IS NOT NULL
 			UNION ALL
 			SELECT lu.id, lu.default_profile_id, 2 AS stufe, 0 AS vorrang, 0 AS gruppe
 			  FROM linux_users lu

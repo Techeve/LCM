@@ -110,7 +110,7 @@ func helperDispatch(t *testing.T, stdin string, args ...string) (string, error) 
 	}
 	tail := lcmHelperScript[strings.Index(lcmHelperScript, "\ncmd=\"${1:-}\""):]
 	script := helperDefinitionen(t) + "\nuser_ensure() { printf '%s|' \"$@\"; }\n" + tail
-	cmd := exec.Command(sh, append([]string{"-c", script, "sh"}, args...)...)
+	cmd := exec.Command(sh, append([]string{helperFile(t, script)}, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

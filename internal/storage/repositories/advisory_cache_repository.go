@@ -90,7 +90,7 @@ func (r *AdvisoryCacheRepository) PutDetails(details []domain.AdvisoryDetail) er
 	return r.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "advisory_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"source", "kind", "severity", "title", "url", "fixed_versions", "aliases", "modified", "fetched_at",
+			"source", "kind", "severity", "title", "url", "fixed_versions", "aliases", "modified", "fetched_at", "format",
 		}),
 	}).CreateInBatches(details, 200).Error
 }
@@ -98,7 +98,7 @@ func (r *AdvisoryCacheRepository) PutDetails(details []domain.AdvisoryDetail) er
 // PurgeEntriesOlderThan räumt Cache-Einträge weg, die niemand mehr abfragt -
 // nach einem Distributions-Upgrade veralten die alten purls auf einen Schlag
 // und würden sonst dauerhaft liegen bleiben. Die Beschreibungen (Details)
-// bleiben: sie sind klein, unveränderlich und für den Verlauf nützlich.
+// bleiben: sie sind klein und für den Verlauf nützlich.
 func (r *AdvisoryCacheRepository) PurgeEntriesOlderThan(cutoff time.Time) (int64, error) {
 	res := r.db.Where("checked_at < ?", cutoff).Delete(&domain.AdvisoryCacheEntry{})
 	return res.RowsAffected, res.Error

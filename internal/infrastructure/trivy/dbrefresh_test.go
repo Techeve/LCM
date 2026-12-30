@@ -294,6 +294,8 @@ func TestDBRefreshOhneCacheVerzeichnis(t *testing.T) {
 
 type dbRunnerStub struct{ blockingRunner }
 
+func (*dbRunnerStub) cleanScanCache(context.Context) error { return nil }
+
 func (*dbRunnerStub) updateDB(context.Context) (DBUpdate, error) {
 	return DBUpdate{Updated: true}, nil
 }

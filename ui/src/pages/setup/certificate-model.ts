@@ -1,14 +1,30 @@
 // Schritt „Zertifikat“: die Wahl zwischen Let's Encrypt und einem Reverse-Proxy, die Proxy-Adressen und die
 // Weiterleitung auf die neue Adresse der Oberfläche. Reine Logik; der Schritt steht in step-certificate.ts.
 
+import type { Certificate } from '../../api/endpoints';
 import type { GlobalSettings } from '../../api/settings';
 import { isAddressOrCidr, parseNetworks } from '../settings/endpoints/network-model';
 import { isIP } from '../../lib/validate';
 import { wizardUrl } from './setup-model';
 
-/** Eine dritte Wahl gibt es nicht: Ohne beides liefert LCM sein eigenes Zertifikat. */
-export type CertificateChoice = 'letsencrypt' | 'proxy';
-export const CERTIFICATE_CHOICES: readonly CertificateChoice[] = ['letsencrypt', 'proxy'];
+/** `own` gibt es nur, wenn schon ein eigenes Zertifikat alle Namen trägt. Ohne alles liefert LCM sein selbst ausgestelltes. */
+export type CertificateChoice = 'own' | 'letsencrypt' | 'proxy';
+
+export function certificateChoices(own: Certificate | undefined): CertificateChoice[] {
+  return own ? ['own', 'letsencrypt', 'proxy'] : ['letsencrypt', 'proxy'];
+}
+
+/** Deckt das Zertifikat den Namen ab? Ein Platzhalter gilt wie bei TLS für genau eine Ebene. */
+function coversName(certificate: Certificate, name: string): boolean {
+  const wildcard = `*.${name.split('.').slice(1).join('.')}`;
+  return certificate.names.some((entry) => [name, wildcard].includes(entry.toLowerCase()));
+}
+
+/** Das eingetragene oder hochgeladene Zertifikat, das gültig ist und alle Namen trägt. */
+export function ownCertificate(certificates: Certificate[], names: string[]): Certificate | undefined {
+  if (names.length === 0) return undefined;
+  return certificates.find((cert) => ['config', 'upload'].includes(cert.source) && !cert.expired && names.every((name) => coversName(cert, name.toLowerCase())));
+}
 
 export const PROXY_KEY = 'trusted_proxies';
 export const TRUST_KEY = 'trust_proxy_header';
@@ -70,7 +86,7 @@ export function proxyProblemText(problem: ProxyProblem): { key: string; list: st
   return { key: problem.kind === 'invalid' ? 'setup.certificate.proxy.invalid' : 'setup.certificate.proxy.wide', list };
 }
 
-/** Was der Schritt zusätzlich speichert: beim Proxy die Liste samt Schalter, bei Let's Encrypt nichts (die Karte speichert selbst). */
+/** Was der Schritt zusätzlich speichert: beim Proxy die Liste samt Schalter, sonst nichts (die Karte von Let's Encrypt speichert selbst). */
 export function certificateBody(choice: CertificateChoice, entries: string[]): Record<string, unknown> {
   return choice === 'proxy' ? { [TRUST_KEY]: true, [PROXY_KEY]: entries } : {};
 }

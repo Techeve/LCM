@@ -87,6 +87,8 @@ type PreviewArgs struct {
 	Service       string            // docker-compose-update: einzelner Service (optional)
 	Image         string            // docker-pull, docker-image-delete: Image-Referenz
 	Username      string            // user-lock, user-unlock, user-remove
+
+	Openings []domain.FirewallOpening // firewall-close: die bestätigten Freigaben
 }
 
 // PreviewCommand ist ein Kommando, das die Aktion absetzt.
@@ -173,6 +175,8 @@ func (s *ServerService) PreviewAction(scope repositories.AccessScope, id uint, a
 		return s.previewCustom(server, args.CustomID)
 	case PreviewFirewallApply, PreviewFirewallDisable:
 		return s.previewFirewall(server, action == PreviewFirewallApply, args)
+	case PreviewFirewallClose:
+		return previewFirewallClose(server, args.Openings)
 	case PreviewSSHPort:
 		return s.previewSSHPort(server, args.Port)
 	case PreviewRootLoginLock, PreviewRootLoginUnlock:
@@ -463,7 +467,7 @@ func (s *ServerService) previewUpdate(server *domain.Server, args PreviewArgs) (
 		return nil, err
 	}
 	names, _ := parsePackageNames(strings.Join(args.Packages, " "))
-	found, missing, err := s.installedPackages(server, names)
+	found, _, err := s.installedPackages(server, names)
 	if err != nil {
 		return nil, err
 	}
@@ -475,9 +479,6 @@ func (s *ServerService) previewUpdate(server *domain.Server, args PreviewArgs) (
 			to = args.Version
 		}
 		p.Packages = append(p.Packages, PreviewPackage{Name: pkg.Name, From: pkg.Version, To: to})
-	}
-	for _, name := range missing {
-		p.note("preview.package_not_installed", "name", name)
 	}
 	if args.Version != "" {
 		p.note("preview.exact_version", "version", args.Version)
@@ -494,7 +495,7 @@ func (s *ServerService) previewRemove(server *domain.Server, args PreviewArgs) (
 		return nil, err
 	}
 	names, _ := parsePackageNames(strings.Join(args.Packages, " "))
-	found, missing, err := s.installedPackages(server, names)
+	found, _, err := s.installedPackages(server, names)
 	if err != nil {
 		return nil, err
 	}
@@ -503,10 +504,10 @@ func (s *ServerService) previewRemove(server *domain.Server, args PreviewArgs) (
 	for _, pkg := range found {
 		p.Packages = append(p.Packages, PreviewPackage{Name: pkg.Name, From: pkg.Version})
 	}
-	for _, name := range missing {
-		p.note("preview.package_not_installed", "name", name)
-	}
 	p.Duration = roughDuration(10, 2, 60, 15, len(names))
+	if _, ok := removalProbeFor(server.PackageManager); ok {
+		p.note("preview.removal_checked")
+	}
 	p.note("preview.config_kept")
 	return p, nil
 }
@@ -520,6 +521,9 @@ func (s *ServerService) previewAutoremove(server *domain.Server) (*ActionPreview
 	p.addRoot(plan.script)
 	// Welche Pakete verwaist sind, entscheidet die Paketverwaltung erst im Lauf.
 	p.note("preview.autoremove_set_unknown")
+	if _, ok := autoremoveProbeFor(server.PackageManager); ok {
+		p.note("preview.autoremove_checked")
+	}
 	if pins := s.effectivePins(server); len(pins) > 0 {
 		p.note("preview.pins_enforced", "count", len(pins))
 	}
@@ -539,14 +543,19 @@ func (s *ServerService) previewRepair(server *domain.Server, kind string) (*Acti
 }
 
 func (s *ServerService) previewKernelsCleanup(server *domain.Server) (*ActionPreview, error) {
-	plan, releases, err := s.planKernelCleanup(server)
+	plan, cleanup, err := s.planKernelCleanup(server)
 	if err != nil {
 		return nil, err
 	}
 	p := newActionPreview(PreviewKernelsCleanup, server)
 	p.addRoot(plan.script)
-	p.note("preview.kernel_releases", "releases", strings.Join(releases, ", "))
-	p.Duration = roughDuration(30, 10, 120, 60, len(releases))
+	if len(cleanup.releases) > 0 {
+		p.note("preview.kernel_releases", "releases", strings.Join(cleanup.releases, ", "))
+	}
+	for _, k := range cleanup.kept {
+		p.note("preview.kernel_pinned", "release", k.release, "package", k.pkg, "pin", k.pin)
+	}
+	p.Duration = roughDuration(30, 10, 120, 60, len(cleanup.releases))
 	return p, nil
 }
 

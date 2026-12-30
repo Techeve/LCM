@@ -1,0 +1,4 @@
+Failed to resolve the transaction:
+Problem: installed package sudo-1.9.17-8.p2.fc44.x86_64 requires libcrypto.so.3()(64bit), but none of the providers can be installed
+  - conflicting requests
+  - problem with installed package

@@ -1,7 +1,7 @@
 // Einstellungen: Seiten mit Listen und Fenstern (Quellen, Caches, Allowlists, Aktionen, Anwendungen, Schlüssel).
 // Jeder Test legt an, prüft und räumt auf: Die Instanz gehört dem Worker, aber andere Tests laufen weiter.
 import type { Page } from '@playwright/test';
-import { test, expect } from './fixtures';
+import { test, expect, ADMIN_PASSWORD } from './fixtures';
 import { bestaetige, fenster } from './helpers';
 
 const zeile = (page: Page, tabelle: string, text: string) => page.getByRole('grid', { name: tabelle }).getByRole('row').filter({ hasText: text });
@@ -160,6 +160,9 @@ test.describe('Einstellungen: Allowlists, Aktionen, Anwendungen, Schlüssel', ()
     await page.goto('/settings/apikeys');
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('e2e-schluessel');
     await page.getByRole('button', { name: 'Schlüssel erzeugen' }).click();
+    const bestaetigung = fenster(page, 'Schlüssel „e2e-schluessel“ erzeugen?');
+    await bestaetigung.getByLabel('Dein aktuelles Passwort').fill(ADMIN_PASSWORD);
+    await bestaetigung.getByRole('button', { name: 'Schlüssel erzeugen' }).click();
     await expect(page.getByText('Schlüssel „e2e-schluessel“ erzeugt.')).toBeVisible();
     const schluessel = zeile(page, 'Schlüssel', 'e2e-schluessel');
     await page.getByRole('button', { name: 'Gesichert, ausblenden' }).click();

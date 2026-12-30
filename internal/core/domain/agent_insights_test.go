@@ -112,3 +112,18 @@ func TestUngewollteTrennungen(t *testing.T) {
 		}
 	}
 }
+
+// Sperrt der Betreiber mit eigenen Regeln, fehlt dem Server keine Firewall.
+func TestEigeneFirewallRegelnZaehlenFuerDieAmpel(t *testing.T) {
+	for own, want := range map[bool]string{true: ServerStatusExcellent, false: ServerStatusGreen} {
+		s := Server{Reachable: true, SSHHardened: true, FirewallTool: FirewallToolNftables, FirewallOwnDrop: own}
+		status, insights := s.TrafficLight(TrafficLightInput{Now: time.Now()})
+		missing := false
+		for _, in := range insights {
+			missing = missing || strings.HasPrefix(in.Key, "firewallInactive")
+		}
+		if status != want || missing == own {
+			t.Errorf("eigene Regeln %v: Ampel %q, Befunde %+v", own, status, insights)
+		}
+	}
+}

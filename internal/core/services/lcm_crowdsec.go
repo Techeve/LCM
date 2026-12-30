@@ -71,6 +71,11 @@ func crowdsecLapiInstallScript(bouncer bool) string {
 		fmt.Sprintf("printf 'api:\\n  server:\\n    listen_uri: 0.0.0.0:%d\\n' > /etc/crowdsec/config.yaml.local", crowdsecLapiListenPort),
 		crowdsecRefreshBody,
 		crowdsecLapiMachineStep,
+		// Marker: der Job-Runner liest das Passwort zurück und trägt die
+		// Zugangsdaten in die Einstellungen ein (Auto-Verdrahtung). Gleich nach
+		// dem Anlegen: Ab hier gilt nur noch das neue, auch wenn ein späterer
+		// Schritt scheitert.
+		"echo \"LCM-LAPI-PW: $PW\"",
 	}
 	if bouncer {
 		lines = append(lines,
@@ -82,9 +87,6 @@ func crowdsecLapiInstallScript(bouncer bool) string {
 		"systemctl enable --now crowdsec >/dev/null 2>&1 || true",
 		"systemctl restart crowdsec >/dev/null 2>&1 || true",
 		"cscli lapi status 2>/dev/null || true",
-		// Marker: der Job-Runner liest das Passwort zurück und trägt die
-		// Zugangsdaten in die Einstellungen ein (Auto-Verdrahtung).
-		"echo \"LCM-LAPI-PW: $PW\"",
 		crowdsecVerdict,
 	)
 	return strings.Join(lines, "\n")
@@ -128,7 +130,7 @@ func (s *ServerService) runCrowdSecLapiJob(job *domain.Job, server *domain.Serve
 		runErr = fmt.Errorf("einrichtung endete mit exit-code %d", code)
 	}
 	if runErr != nil {
-		s.jobs.Complete(job, output, ptrInt(code), runErr)
+		s.jobs.Complete(job, redactLapiPassword(output+s.adoptCrowdSecLapi(server, output, false)), ptrInt(code), runErr)
 		return
 	}
 
@@ -136,22 +138,39 @@ func (s *ServerService) runCrowdSecLapiJob(job *domain.Job, server *domain.Serve
 	// (LcmHostStatus.CrowdSecLapiInstalled).
 	rescanPackagesInto(s.servers, conn, server)
 
-	// Auto-Verdrahtung: erzeugtes Passwort aus dem Output lesen und die
-	// LAPI-Zugangsdaten in die Einstellungen eintragen. Die URL zeigt auf die
-	// erste Nicht-Loopback-IP des LCM-Hosts.
-	log := output
-	if m := reLapiPwMarker.FindStringSubmatch(output); m != nil && s.setCrowdSecLapi != nil {
-		host := firstNonLoopbackIP(server.IPAddresses)
-		if host != "" {
-			url := fmt.Sprintf("http://%s:%d", bracketIPv6(host), crowdsecLapiListenPort)
-			if e := s.setCrowdSecLapi(url, crowdsecLapiMachine, m[1]); e == nil {
-				log += "\n\nLCM: LAPI-Zugangsdaten in die Einstellungen eingetragen (" + url + ", Login " + crowdsecLapiMachine + "). Verwaltete Server können jetzt im Remote-Modus enrollen." + crowdsecLapiPlainNote
-			} else {
-				log += "\n\nLCM-WARNUNG: LAPI eingerichtet, aber das Eintragen der Zugangsdaten schlug fehl: " + e.Error()
-			}
-		}
+	// Die Zugangsdaten werden auch übernommen, wenn CrowdSec nicht läuft: Das
+	// neue Passwort gilt auf dem Host schon, das bisherige nicht mehr.
+	running := staysActive(conn, server, SecurityToolCrowdSec)
+	log := redactLapiPassword(output + s.adoptCrowdSecLapi(server, output, running))
+	if !running {
+		messages, failed := notRunning(conn, server, SecurityToolCrowdSec)
+		s.jobs.Complete(job, log+messages, ptrInt(code), failed)
+		return
 	}
-	// Passwort nie im Klartext im Job-Protokoll hinterlassen.
-	log = reLapiPwMarker.ReplaceAllString(log, "LCM-LAPI-PW: ********")
 	s.jobs.Complete(job, log, ptrInt(0), nil)
+}
+
+// redactLapiPassword: Das Passwort steht nie im Klartext im Job-Protokoll.
+func redactLapiPassword(log string) string {
+	return reLapiPwMarker.ReplaceAllString(log, "LCM-LAPI-PW: ********")
+}
+
+// adoptCrowdSecLapi liest das erzeugte Passwort aus der Ausgabe, trägt die
+// LAPI-Zugangsdaten in die Einstellungen ein und liefert die Notiz für den
+// Job. Die URL zeigt auf die erste Nicht-Loopback-IP des LCM-Hosts.
+func (s *ServerService) adoptCrowdSecLapi(server *domain.Server, output string, running bool) string {
+	m := reLapiPwMarker.FindStringSubmatch(output)
+	host := firstNonLoopbackIP(server.IPAddresses)
+	if m == nil || host == "" || s.setCrowdSecLapi == nil {
+		return ""
+	}
+	url := fmt.Sprintf("http://%s:%d", bracketIPv6(host), crowdsecLapiListenPort)
+	if err := s.setCrowdSecLapi(url, crowdsecLapiMachine, m[1]); err != nil {
+		return "\n\nLCM-WARNUNG: Das Eintragen der LAPI-Zugangsdaten schlug fehl: " + err.Error()
+	}
+	note := "\n\nLCM: LAPI-Zugangsdaten in die Einstellungen eingetragen (" + url + ", Login " + crowdsecLapiMachine + ")."
+	if running {
+		note += " Verwaltete Server können jetzt im Remote-Modus enrollen."
+	}
+	return note + crowdsecLapiPlainNote
 }

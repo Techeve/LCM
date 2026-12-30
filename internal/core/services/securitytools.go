@@ -158,7 +158,7 @@ const fail2banDropin = "/etc/fail2ban/jail.d/99-lcm.local"
 
 // fail2banInstallScript installiert fail2ban und schreibt LCMs Drop-in mit der
 // Allowlist (ignoreip) und aktivierter sshd-Jail. `backend = systemd` macht die
-// Log-Auswertung distributionsübergreifend robust.
+// Log-Auswertung unabhängig von den Protokolldateien der Distribution.
 //
 // restricted: ohne Root-Shell. Die Paketschritte laufen dann über die
 // Paketverwaltung (sudo-Whitelist), das Schreiben der Konfiguration und der
@@ -174,14 +174,24 @@ func fail2banInstallScript(restricted bool, mgr, srcIP string, extra []string) s
 	}, "\n")
 }
 
+// securityConfigNotLoaded steht in der Ausgabe, wenn der Dienst die eben
+// geschriebene Konfiguration nicht annahm. Kein Exit-Code: Bei der Einrichtung
+// entscheidet danach, ob der Dienst läuft.
+const securityConfigNotLoaded = "LCM-FEHLER: Der Dienst hat die neue Konfiguration nicht geladen"
+
 // fail2banConfigBody schreibt LCMs Drop-in mit der Allowlist und lädt fail2ban
 // neu; er erwartet die Allowlist (Leerzeichen-getrennt) in $IGNORE. Einrichtung
 // und nachträgliches Ändern der Allowlist benutzen ihn gleichermaßen.
+//
+// Das Journal als Quelle gibt es nur unter systemd. Ohne systemd (Alpine) starten
+// die Jails damit gar nicht; dort gelten die Protokolldateien des Pakets.
 const fail2banConfigBody = `install -d -m 755 /etc/fail2ban/jail.d
-printf '# Von LCM verwaltet - eigene Jails und Verschaerfungen gehoeren in jail.local.\n[DEFAULT]\nbackend = systemd\nignoreip = %s\n\n[sshd]\nenabled = true\n' "$IGNORE" > ` + fail2banDropin + `
+BACKEND=''; if [ -d /run/systemd/system ]; then BACKEND='backend = systemd'; fi
+printf '# Von LCM verwaltet - eigene Jails und Verschaerfungen gehoeren in jail.local.\n[DEFAULT]\n%s\nignoreip = %s\n\n[sshd]\nenabled = true\n' "$BACKEND" "$IGNORE" > ` + fail2banDropin + `
 if [ -f /etc/fail2ban/jail.local ]; then echo 'LCM: vorhandene /etc/fail2ban/jail.local bleibt unveraendert bestehen; LCMs Drop-in (99-lcm.local) wird danach gelesen und hat fuer ignoreip und [sshd] Vorrang'; fi
 systemctl enable --now fail2ban 2>/dev/null || service fail2ban restart 2>/dev/null || rc-service fail2ban restart 2>/dev/null || true
-fail2ban-client reload 2>/dev/null || true
+for i in 1 2 3 4 5; do fail2ban-client ping >/dev/null 2>&1 && break; sleep 1; done
+LCM_OUT=$(fail2ban-client reload 2>&1) || { printf '%s\n' "$LCM_OUT" | tail -n 3 | cut -c 1-300; echo '` + securityConfigNotLoaded + `'; }
 echo "LCM: fail2ban-Konfiguration geschrieben (ignoreip: $IGNORE)"
 fail2ban-client status sshd 2>/dev/null || true`
 
@@ -470,7 +480,7 @@ if ! LCM_CHECK=$(crowdsec -c /etc/crowdsec/config.yaml -t 2>&1); then
   exit 1
 fi
 systemctl enable --now crowdsec 2>/dev/null || rc-service crowdsec start 2>/dev/null || true
-systemctl reload crowdsec 2>/dev/null || systemctl restart crowdsec 2>/dev/null || rc-service crowdsec restart 2>/dev/null || true
+systemctl reload crowdsec 2>/dev/null || systemctl restart crowdsec 2>/dev/null || rc-service crowdsec restart 2>/dev/null || echo '` + securityConfigNotLoaded + `'
 echo "LCM: CrowdSec eingerichtet (Allowlist: $IPS)"
 cscli lapi status 2>/dev/null || true`
 
@@ -651,7 +661,8 @@ func (s *ServerService) runSecurityToolJob(job *domain.Job, server *domain.Serve
 		return
 	}
 
-	// Zustand frisch nachlesen (installiert + aktiv) und persistieren.
+	// Erst abwarten, ob der Dienst läuft, dann den Zustand lesen und festhalten.
+	running := staysActive(conn, server, in.Tool)
 	st := s.readSecurityToolState(conn, server)
 	fields := map[string]any{
 		"reachable":          true,
@@ -674,6 +685,11 @@ func (s *ServerService) runSecurityToolJob(job *domain.Job, server *domain.Serve
 		}
 	}
 	_ = s.servers.UpdateFields(server.ID, fields)
+	if !running {
+		messages, failed := notRunning(conn, server, in.Tool)
+		s.jobs.Complete(job, output+messages, ptrInt(0), failed)
+		return
+	}
 	s.jobs.Complete(job, output, ptrInt(0), nil)
 }
 
@@ -743,12 +759,13 @@ type securityToolState struct {
 }
 
 // serviceActiveCommand baut den Shell-Einzeiler „läuft der Dienst?" für
-// systemd UND OpenRC. Nur der Exit-Code zählt (--quiet bzw. stumme
+// systemd, OpenRC und SysV. Nur der Exit-Code zählt (--quiet bzw. stumme
 // Umleitung) - is-active druckt bei gestopptem Dienst "inactive" auf stdout,
 // ein naiver String-Match würde darin "active" finden. Ausgabe: genau
 // "active" oder "inactive".
 func serviceActiveCommand(name string) string {
-	return "(systemctl is-active --quiet " + name + " 2>/dev/null || rc-service " + name + " status >/dev/null 2>&1) && echo active || echo inactive"
+	return "(systemctl is-active --quiet " + name + " 2>/dev/null || rc-service " + name + " status >/dev/null 2>&1" +
+		" || { [ ! -d /run/systemd/system ] && service " + name + " status >/dev/null 2>&1; }) && echo active || echo inactive"
 }
 
 // crowdsecLapiCredFile ist die Credentials-Datei, über die ein CrowdSec-Agent

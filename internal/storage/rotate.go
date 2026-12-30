@@ -54,6 +54,7 @@ var serializerColumns = []struct {
 	// Firewall-/Port-Felder der Server.
 	{"servers", "id", "firewall_allowed_ports"},
 	{"servers", "id", "firewall_found"},
+	{"servers", "id", "firewall_foreign"},
 	{"servers", "id", "firewall_rules"},
 	{"servers", "id", "firewall_ssh_sources"},
 	{"servers", "id", "firewall_tool"},

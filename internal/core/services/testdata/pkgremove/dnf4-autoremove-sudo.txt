@@ -1,0 +1,15 @@
+Dependencies resolved.
+================================================================================
+ Package                 Architecture  Version               Repository    Size
+================================================================================
+Removing:
+ libfoo                  x86_64        1.0-1.el9             @baseos      1.0 M
+Removing unused dependencies:
+ sudo                    x86_64        1.0-1.el9             @baseos      1.0 M
+
+Transaction Summary
+================================================================================
+Remove  2 Packages
+
+Freed space: 13 M
+Operation aborted.

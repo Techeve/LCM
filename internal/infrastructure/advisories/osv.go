@@ -95,6 +95,18 @@ type osvBatchResponse struct {
 	} `json:"results"`
 }
 
+// rangeGit sind Spannen aus Commit-Kennungen statt Paketversionen.
+const rangeGit = "GIT"
+
+// osvEvent ist ein Ereignis einer Versionsspanne; gesetzt ist je eines.
+type osvEvent struct {
+	Introduced   string `json:"introduced"`
+	Fixed        string `json:"fixed"`
+	LastAffected string `json:"last_affected"`
+}
+
+func (e osvEvent) version() string { return cmp.Or(e.Introduced, e.Fixed, e.LastAffected) }
+
 // osvVuln ist der Ausschnitt eines OSV-Datensatzes, den LCM auswertet.
 type osvVuln struct {
 	ID       string    `json:"id"`
@@ -107,9 +119,8 @@ type osvVuln struct {
 			Ecosystem string `json:"ecosystem"`
 		} `json:"package"`
 		Ranges []struct {
-			Events []struct {
-				Fixed string `json:"fixed"`
-			} `json:"events"`
+			Type   string     `json:"type"`
+			Events []osvEvent `json:"events"`
 		} `json:"ranges"`
 		// EcosystemSpecific traegt bei Distributionen die Dringlichkeit
 		// ihres Sicherheitsteams - bei Debian die einzige Schwere-Angabe,
@@ -289,18 +300,42 @@ func (o *OSV) Details(ctx context.Context, ids []string) (map[string]Detail, err
 // eines Pakets in einer Distributionsversion.
 func FixedKey(ecosystem, pkg string) string { return ecosystem + "/" + pkg }
 
-// addFixed trägt die behebende Version je Distributionsversion ein, auch leer: Dann
-// gibt es dort noch keine. Unter dem bloßen Paketnamen steht die erste überhaupt.
+// addFixed trägt die behebenden Versionen je Distributionsversion ein, auch leer:
+// Dann gibt es dort noch keine. Mehrere Abschnitte haben je eine eigene, sie stehen
+// durch Leerzeichen getrennt. Unter dem bloßen Paketnamen steht die erste überhaupt.
 // Erweiterte Ausgaben, die LCM nicht abfragt, blähten nur den Zwischenspeicher auf.
 func addFixed(fixes map[string]string, ecosystem, pkg, fixed string) {
+	if strings.HasPrefix(ecosystem, "Ubuntu:Pro:") {
+		return
+	}
 	if fixed != "" && fixes[pkg] == "" {
 		fixes[pkg] = fixed
 	}
-	if ecosystem == "" || strings.HasPrefix(ecosystem, "Ubuntu:Pro:") || strings.HasPrefix(ecosystem, "SUSE:") {
+	if ecosystem == "" || strings.HasPrefix(ecosystem, "SUSE:") {
 		return
 	}
 	key := FixedKey(ecosystem, pkg)
-	fixes[key] = cmp.Or(fixes[key], fixed)
+	versions := strings.Fields(fixes[key])
+	if fixed != "" && !slices.Contains(versions, fixed) {
+		versions = append(versions, fixed)
+	}
+	fixes[key] = strings.Join(versions, " ")
+}
+
+// NextFix liefert aus den behebenden Versionen die nächste über der Version, die
+// der purl nennt. Leer heißt: Für diesen Stand ist keine bekannt.
+func NextFix(purl string, fixes []string) string {
+	p, _ := parsePurl(purl)
+	next := ""
+	for _, v := range fixes {
+		if CompareVersions(p.pkgType, v, p.version) <= 0 {
+			continue
+		}
+		if next == "" || CompareVersions(p.pkgType, v, next) < 0 {
+			next = v
+		}
+	}
+	return next
 }
 
 // detailFrom übersetzt einen OSV-Datensatz in die Beschreibung.
@@ -330,15 +365,16 @@ func detailFrom(v osvVuln) Detail {
 		if name == "" {
 			continue
 		}
-		fixed := ""
+		// Auch ohne behebende Version gehört die Distributionsversion dazu.
+		addFixed(d.FixedVersions, a.Package.Ecosystem, name, "")
 		for _, r := range a.Ranges {
+			if r.Type == rangeGit {
+				continue
+			}
 			for _, e := range r.Events {
-				// Die erste behebende Version genügt, weitere stammen aus
-				// parallelen Zweigen.
-				fixed = cmp.Or(fixed, e.Fixed)
+				addFixed(d.FixedVersions, a.Package.Ecosystem, name, e.Fixed)
 			}
 		}
-		addFixed(d.FixedVersions, a.Package.Ecosystem, name, fixed)
 	}
 	return d
 }

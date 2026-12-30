@@ -127,13 +127,15 @@ func TestKeyZaehlungMitOptionen(t *testing.T) {
 // Login (Ablaufdatum!) und heben beides wieder auf.
 func TestDisableEnableUserScripts(t *testing.T) {
 	dis := disableUserScript("gast")
-	for _, want := range []string{"usermod -L gast", "usermod -e 1970-01-02 gast", "chage -E 1 gast"} {
+	// Passwortsperre UND Ablaufdatum: Erst das Datum sperrt auch Schlüssel.
+	for _, want := range []string{"lcm_disable_account gast", `lcm_lock_password "$1"`, `lcm_expire_account "$1"`,
+		`usermod -e 1 "$1"`, `chage -E 1 "$1"`} {
 		if !strings.Contains(dis, want) {
 			t.Errorf("disable-skript ohne %q: %s", want, dis)
 		}
 	}
 	en := enableUserScript("gast")
-	for _, want := range []string{"usermod -U gast", "usermod -e '' gast", "chage -E -1 gast"} {
+	for _, want := range []string{"lcm_enable_account gast", `usermod -U "$1"`, `usermod -e '' "$1"`, `chage -E -1 "$1"`} {
 		if !strings.Contains(en, want) {
 			t.Errorf("enable-skript ohne %q: %s", want, en)
 		}

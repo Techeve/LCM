@@ -162,7 +162,9 @@ func HashAgentSecret(secret string) string {
 //
 // browserHost ist der Name, unter dem der Anwender LCM aufruft. Er gilt für
 // die Pins im Token, solange keine öffentliche Agent-Adresse eingestellt ist.
-func (s *ServerService) CreateAgentServer(name, actor, browserHost string) (*domain.Server, string, error) {
+// scope ist der Zugriffsbereich dessen, der den Zugang anlegt: Er erhält das
+// Token und bestimmt damit die Maschine.
+func (s *ServerService) CreateAgentServer(scope repositories.AccessScope, name, actor, browserHost string) (*domain.Server, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, "", errors.New("name darf nicht leer sein")
@@ -185,6 +187,8 @@ func (s *ServerService) CreateAgentServer(name, actor, browserHost string) (*dom
 		AgentTokenPrefix: secret[:12],
 		Reachable:        false,
 		LastError:        "Agent noch nicht verbunden",
+
+		SystemUsersPending: !scope.All,
 	}
 	if err := s.servers.Create(server); err != nil {
 		return nil, "", err
@@ -277,10 +281,15 @@ func (s *ServerService) RegenerateAgentToken(scope repositories.AccessScope, id 
 		return "", ErrNotAgentServer
 	}
 	secret := config.RandomSecret(32)
-	if err := s.servers.UpdateFields(server.ID, map[string]any{
+	fields := map[string]any{
 		"agent_token_hash":   HashAgentSecret(secret),
 		"agent_token_prefix": secret[:12],
-	}); err != nil {
+	}
+	// Bei einem nie verbundenen Agent bestimmt erst dieses Token die Maschine.
+	if neverConnectedAgent(server) && !scope.All {
+		fields["system_users_pending"] = true
+	}
+	if err := s.servers.UpdateFields(server.ID, fields); err != nil {
 		return "", err
 	}
 	// Aktive Session trennen - der alte Token darf nicht weiterlaufen.

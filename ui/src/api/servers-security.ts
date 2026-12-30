@@ -56,6 +56,13 @@ export interface SshSources {
   source_ips: string[];
 }
 
+/** Freigabe der firewalld-Zone, die LCM nicht gesetzt hat. `ssh`: erfasst den SSH-Port, LCM entfernt sie nicht. */
+export interface FirewallOpening {
+  kind: string;
+  entry: string;
+  ssh: boolean;
+}
+
 export interface ListeningPort {
   port: number;
   proto: string;
@@ -72,6 +79,8 @@ export interface ServerSecurity {
   restrictedSudo: boolean;
   proxmox: boolean;
   firewallActive: boolean;
+  /** Eigene nftables-Regeln des Betreibers sperren eingehend, LCMs Firewall ist aus. */
+  firewallOwnDrop: boolean;
   firewallTool: string;
   firewallBackend: string;
   /** Maßgebliche Regeln als JSON-Text (leer: nur die alte Portliste ist bekannt). */
@@ -79,6 +88,7 @@ export interface ServerSecurity {
   firewallPorts: string;
   /** Was der Server eingehend freigibt, als JSON-Text (beim Aktualisieren ausgelesen oder zuletzt angewendet). */
   firewallFound: string;
+  openings: FirewallOpening[];
   sshSources: SshSources;
   listening: ListeningPort[];
   lcmSourceIp: string;
@@ -106,11 +116,13 @@ export function normaliseServerSecurity(raw: unknown): ServerSecurity {
     restrictedSudo: r.restricted_sudo === true,
     proxmox: text(r.proxmox_type) !== '',
     firewallActive: r.firewall_active === true,
+    firewallOwnDrop: r.firewall_active !== true && r.firewall_own_drop === true,
     firewallTool: text(r.firewall_tool),
     firewallBackend: text(r.firewall_tool) || text(r.firewall_backend) || 'ufw',
     firewallRules: text(r.firewall_rules),
     firewallPorts: text(r.firewall_allowed_ports),
     firewallFound: text(r.firewall_found),
+    openings: list(r.firewall_openings).map((o) => ({ kind: text(o.kind), entry: text(o.entry), ssh: o.ssh === true })),
     sshSources: { allowlist_ids: ids(s.allowlist_ids), source_ips: strings(s.source_ips) },
     listening: normaliseListening(parseJson(r.listening_ports, [])),
     lcmSourceIp: text(r.lcm_source_ip),
@@ -316,6 +328,7 @@ export function splitList(value: string): string[] {
 export const securityApi = {
   configureFirewall: (id: number, enable: boolean, rules: FirewallRulePayload[], sshSources: SshSources | null) =>
     post(`${SERVERS_URL}/${id}/firewall`, { enable, rules, ssh_sources: sshSources }),
+  removeFirewallOpenings: (id: number, openings: FirewallOpening[]) => post(`${SERVERS_URL}/${id}/firewall/openings/remove`, { openings }),
   scanListeningPorts: async (id: number) => normaliseListening(((await api.post<unknown>(`${SERVERS_URL}/${id}/listening-ports/scan`)) as Raw | null)?.listening_ports),
   installTool: (id: number, input: SecurityToolInstall) => post(`${SERVERS_URL}/${id}/security-tool`, input),
   manageTool: (id: number, input: ManageInput) => post(`${SERVERS_URL}/${id}/security-tool/manage`, input),

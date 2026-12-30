@@ -25,7 +25,7 @@ func TestDatenbankMessung(t *testing.T) {
 		d.DBMetrics = dbmetrics.NewReporter(dbmetrics.Default, metricsDB, "")
 	})
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, app, admin, `{"name":"lcm-probe","scope":"read"}`)
+	key := createAPIKey(t, app, admin, `{"name":"lcm-probe","scope":"read","current_password":"test-admin-passwort"}`)
 
 	resp := apiKeyRequest(t, app, "GET", "/api/v1/system/db", key, "")
 	if resp.StatusCode != 200 {

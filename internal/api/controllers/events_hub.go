@@ -119,7 +119,8 @@ func connectionKey(cred credential) string {
 // Ereignisse des Busses an sie.
 type EventHub struct {
 	bus *events.Bus
-	// validate prüft einen Nachweis erneut - dasselbe wie die Anmelde-Middleware.
+	// validate prüft einen Nachweis erneut - derselbe Maßstab wie für eine neue
+	// Anfrage.
 	validate func(credential) (*domain.User, error)
 	// tickets vergibt die Fahrkarten, mit denen Browser verbinden.
 	tickets *services.EventTickets
@@ -151,25 +152,40 @@ func newEventHub(bus *events.Bus, validate func(credential) (*domain.User, error
 
 // NewEventHub verdrahtet den Kanal mit den Diensten, die Anmeldung prüfen und
 // Sichtbereiche auflösen.
-func NewEventHub(bus *events.Bus, auth *services.AuthService, apiKeys *services.APIKeyService, servers *services.ServerService) *EventHub {
-	return newEventHub(bus, credentialValidator(auth, apiKeys), servers.VisibleServerIDs)
+func NewEventHub(bus *events.Bus, auth *services.AuthService, apiKeys *services.APIKeyService,
+	settings *services.SettingsService, servers *services.ServerService) *EventHub {
+	return newEventHub(bus, credentialValidator(auth, apiKeys, settings), servers.VisibleServerIDs)
 }
 
 // credentialValidator prüft den Nachweis einer langlebigen Verbindung erneut -
-// dasselbe wie die Anmelde-Middleware.
-func credentialValidator(auth *services.AuthService, apiKeys *services.APIKeyService) func(credential) (*domain.User, error) {
+// dasselbe wie die Middlewares Authenticate und AccountRemediation: Ein Konto,
+// das erst sein Passwort ändern oder 2FA einrichten muss, bekommt nichts.
+func credentialValidator(auth *services.AuthService, apiKeys *services.APIKeyService,
+	settings *services.SettingsService) func(credential) (*domain.User, error) {
 	return func(cred credential) (*domain.User, error) {
-		if cred.kind == credSession {
-			// Nur prüfen, nicht verlängern: Eine offene Verbindung ist keine
-			// Aktivität und darf die Sitzung nicht wachhalten.
-			return auth.CheckSession(cred.value)
+		user, err := authenticate(auth, apiKeys, cred)
+		if err != nil {
+			return nil, err
 		}
-		user, key, err := apiKeys.Validate(cred.value)
-		if err == nil && key.IsMCP() {
-			err = apierr.Forbidden // MCP-Schlüssel gelten nur am MCP-Listener
+		if needPassword, need2FA := services.PendingRemediation(settings, user); needPassword || need2FA {
+			return nil, apierr.Forbidden
 		}
-		return user, err
+		return user, nil
 	}
+}
+
+// authenticate prüft, ob die Anmeldung hinter dem Nachweis noch gilt.
+func authenticate(auth *services.AuthService, apiKeys *services.APIKeyService, cred credential) (*domain.User, error) {
+	if cred.kind == credSession {
+		// Nur prüfen, nicht verlängern: Eine offene Verbindung ist keine
+		// Aktivität und darf die Sitzung nicht wachhalten.
+		return auth.CheckSession(cred.value)
+	}
+	user, key, err := apiKeys.Validate(cred.value)
+	if err == nil && key.IsMCP() {
+		err = apierr.Forbidden // MCP-Schlüssel gelten nur am MCP-Listener
+	}
+	return user, err
 }
 
 // WithBuildInfo hinterlegt, woher Version und Build für den Hello-Rahmen kommen.

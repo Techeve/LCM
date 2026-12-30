@@ -34,10 +34,11 @@ type TerminalController struct {
 	validate func(credential) (*domain.User, error)
 }
 
-func NewTerminalController(servers *services.ServerService, auth *services.AuthService, apiKeys *services.APIKeyService) *TerminalController {
+func NewTerminalController(servers *services.ServerService, auth *services.AuthService, apiKeys *services.APIKeyService,
+	settings *services.SettingsService) *TerminalController {
 	return &TerminalController{
 		servers: servers, tickets: services.NewTerminalTickets(),
-		validate: credentialValidator(auth, apiKeys),
+		validate: credentialValidator(auth, apiKeys, settings),
 	}
 }
 

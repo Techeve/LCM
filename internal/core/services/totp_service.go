@@ -19,6 +19,10 @@ var (
 	ErrChallengeInvalid = errors.New("ungültige oder abgelaufene 2fa-anmeldung")
 )
 
+// ErrTOTPSetupExpired: Das Geheimnis wurde nicht rechtzeitig bestätigt und
+// ist verworfen.
+var ErrTOTPSetupExpired = errors.New("die einrichtung ist abgelaufen, bitte neu beginnen")
+
 // ErrTOTPReused ist ein richtiger Code, der gerade schon angenommen wurde. Wer
 // sich kurz nach der letzten Anmeldung wieder anmeldet, sieht in der App noch
 // denselben Code und soll erfahren, dass er nur auf den nächsten warten muss.
@@ -34,6 +38,7 @@ type TOTPService struct {
 	users  *repositories.UserRepository
 	cipher *crypto.Cipher
 	audit  *AuditService
+	now    func() time.Time
 	// used merkt sich je Benutzer das Zeitfenster des zuletzt angenommenen
 	// Codes samt Ablauf. Ein TOTP-Code ist im Fenster von ±30 s mehrfach
 	// „richtig" - wer ihn mitliest (Schulterblick, Phishing-Proxy), könnte ihn
@@ -52,8 +57,18 @@ type usedStep struct {
 // usedCodeTTL überspannt das Prüffenster von Validate (±1 Periode) mit Reserve.
 const usedCodeTTL = 2 * time.Minute
 
+// totpSetupTTL ist die Frist, in der eine begonnene Einrichtung bestätigt
+// werden muss. Sonst bliebe ihr Geheimnis unbegrenzt aktivierbar.
+const totpSetupTTL = 15 * time.Minute
+
 func NewTOTPService(users *repositories.UserRepository, cipher *crypto.Cipher, audit *AuditService) *TOTPService {
-	return &TOTPService{users: users, cipher: cipher, audit: audit, used: map[uint]usedStep{}}
+	return &TOTPService{users: users, cipher: cipher, audit: audit, used: map[uint]usedStep{}, now: time.Now}
+}
+
+// WithClock ersetzt die Uhr (Tests: Ablauf einer Einrichtung).
+func (s *TOTPService) WithClock(now func() time.Time) *TOTPService {
+	s.now = now
+	return s
 }
 
 // consume nimmt das Zeitfenster eines gültigen Codes an - oder lehnt ab, wenn
@@ -108,7 +123,8 @@ func (s *TOTPService) Setup(userID uint) (*SetupResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.users.UpdateFields(userID, map[string]any{"totp_secret_enc": enc}); err != nil {
+	started := s.now()
+	if err := s.users.UpdateFields(userID, map[string]any{"totp_secret_enc": enc, "totp_setup_started_at": &started}); err != nil {
 		return nil, err
 	}
 	s.forget(userID)
@@ -139,13 +155,34 @@ func (s *TOTPService) Enable(userID uint, code string) error {
 	if err != nil || secret == "" {
 		return ErrTOTPNotSetup
 	}
+	if s.setupExpired(user) {
+		if err := s.discardSetup(user, "2fa.setup-expired", "abgelaufenes TOTP-Secret verworfen"); err != nil {
+			return err
+		}
+		return ErrTOTPSetupExpired
+	}
 	if step, ok := totp.Validate(secret, code); !ok || !s.consume(userID, step) {
 		return ErrTOTPInvalid
 	}
-	if err := s.users.UpdateFields(userID, map[string]any{"totp_enabled": true}); err != nil {
+	if err := s.users.UpdateFields(userID, map[string]any{"totp_enabled": true, "totp_setup_started_at": nil}); err != nil {
 		return err
 	}
 	s.audit.Log(user.Username, "2fa.enable", "user", userID, "")
+	return nil
+}
+
+// setupExpired gilt nur für noch nicht aktivierte Geheimnisse. Ohne Zeitpunkt
+// stammt die Einrichtung aus einer früheren Version und gilt als abgelaufen.
+func (s *TOTPService) setupExpired(user *domain.User) bool {
+	return user.TOTPSetupStartedAt == nil || s.now().Sub(*user.TOTPSetupStartedAt) > totpSetupTTL
+}
+
+// discardSetup verwirft das Geheimnis einer nicht bestätigten Einrichtung.
+func (s *TOTPService) discardSetup(user *domain.User, action, detail string) error {
+	if err := s.users.UpdateFields(user.ID, map[string]any{"totp_secret_enc": "", "totp_setup_started_at": nil}); err != nil {
+		return err
+	}
+	s.audit.Log(user.Username, action, "user", user.ID, detail)
 	return nil
 }
 
@@ -162,18 +199,14 @@ func (s *TOTPService) Disable(userID uint, code string) error {
 		// (R2-061). Ein Code lässt sich hier auch gar nicht verlangen, weil
 		// der Nutzer die Einrichtung ja abgebrochen hat.
 		if user.TOTPSecretEnc != "" {
-			if err := s.users.UpdateFields(userID, map[string]any{"totp_secret_enc": ""}); err != nil {
-				return err
-			}
-			s.audit.Log(user.Username, "2fa.setup-abort", "user", userID, "anstehendes TOTP-Secret verworfen")
-			return nil
+			return s.discardSetup(user, "2fa.setup-abort", "anstehendes TOTP-Secret verworfen")
 		}
 		return ErrTOTPNotSetup
 	}
 	if err := s.verify(user, code); err != nil {
 		return err
 	}
-	if err := s.users.UpdateFields(userID, map[string]any{"totp_enabled": false, "totp_secret_enc": ""}); err != nil {
+	if err := s.users.UpdateFields(userID, map[string]any{"totp_enabled": false, "totp_secret_enc": "", "totp_setup_started_at": nil}); err != nil {
 		return err
 	}
 	s.audit.Log(user.Username, "2fa.disable", "user", userID, "")

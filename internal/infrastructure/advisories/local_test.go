@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 )
@@ -323,5 +324,89 @@ func TestLocalRefreshUeberlebtKaputteDatensaetze(t *testing.T) {
 	got, err := local.Query(context.Background(), []string{purl})
 	if err != nil || len(got[purl]) != 1 {
 		t.Errorf("der lesbare Datensatz muss trotzdem ankommen: %+v (%v)", got, err)
+	}
+}
+
+// TestLocalWertetJedeSpanneAus: Eine Spanne kann mehrere Abschnitte nennen, in
+// beliebiger Reihenfolge und mit letzter betroffener statt behebender Version.
+// Commit-Spannen (GIT) sagen über Paketversionen nichts.
+func TestLocalWertetJedeSpanneAus(t *testing.T) {
+	const record = `{"id":"CVE-2026-3","modified":"2026-08-18T06:00:00Z","affected":[
+		{"package":{"name":"openssl","ecosystem":"Debian:12"},"ranges":[
+			{"type":"GIT","events":[{"introduced":"0"},{"fixed":"deadbeef"}]},
+			{"type":"ECOSYSTEM","events":[{"introduced":"3.0"},{"introduced":"0"},{"fixed":"1.2"},{"introduced":"1.5"},{"fixed":"1.7"}]}]},
+		{"package":{"name":"bash","ecosystem":"Debian:12"},"ranges":[
+			{"type":"ECOSYSTEM","events":[{"introduced":"1.0"},{"last_affected":"2.0"}]}]}]}`
+	srv := dumpServer(t, "Debian", map[string]string{"CVE-2026-3.json": record})
+	defer srv.Close()
+	local := NewLocalOSV(t.TempDir(), srv.URL)
+	if _, err := local.Refresh(context.Background(), debian12); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	cases := []struct {
+		pkg, version string
+		want         bool
+	}{
+		{"openssl", "1.0", true}, {"openssl", "1.2", false}, {"openssl", "1.4", false}, {"openssl", "1.6", true},
+		{"openssl", "1.7", false}, {"openssl", "2.0", false}, {"openssl", "3.5", true},
+		{"bash", "0.9", false}, {"bash", "1.0", true}, {"bash", "2.0", true}, {"bash", "2.1", false},
+	}
+	for _, c := range cases {
+		purl := "pkg:deb/debian/" + c.pkg + "@" + c.version + "?distro=debian-12"
+		got, err := local.Query(context.Background(), []string{purl})
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		if (len(got[purl]) > 0) != c.want {
+			t.Errorf("%s %s: getroffen %v, erwartet %v", c.pkg, c.version, !c.want, c.want)
+		}
+	}
+	details, err := local.Details(context.Background(), []string{"CVE-2026-3"})
+	if err != nil {
+		t.Fatalf("Details: %v", err)
+	}
+	if got := details["CVE-2026-3"].FixedVersions["Debian:12/openssl"]; got != "1.2 1.7" {
+		t.Errorf("behebende Versionen = %q, erwartet %q", got, "1.2 1.7")
+	}
+}
+
+// TestLocalNenntAenderungsstempel: Daran erkennt der Dienst, dass eine
+// gespeicherte Beschreibung überholt ist.
+func TestLocalNenntAenderungsstempel(t *testing.T) {
+	local := mirrored(t, t.TempDir(), debian12...)
+	purl := "pkg:deb/debian/openssl@3.0.11-1?distro=debian-12"
+	got, err := local.Query(context.Background(), []string{purl})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	want := time.Date(2026, 8, 18, 6, 0, 0, 0, time.UTC)
+	if len(got[purl]) != 1 || !got[purl][0].Modified.Equal(want) {
+		t.Errorf("Änderungsstempel fehlt: %+v", got[purl])
+	}
+}
+
+// TestLocalBeschreibungNimmtDieHoechsteSchwere: Dieselbe Meldung ist je
+// Distributionsstand verschieden dringend. Welcher Eintrag zuerst gelesen wird,
+// darf nichts ändern, sonst schwankte die Schwere je Abruf.
+func TestLocalBeschreibungNimmtDieHoechsteSchwere(t *testing.T) {
+	const record = `{"id":"CVE-2026-4","modified":"2026-08-18T06:00:00Z","affected":[
+		{"package":{"name":"openssl","ecosystem":"Debian:12"},"ecosystem_specific":{"urgency":"low"},
+		 "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]},
+		{"package":{"name":"openssl","ecosystem":"Debian:11"},"ecosystem_specific":{"urgency":"high"},
+		 "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}]}]}`
+	srv := dumpServer(t, "Debian", map[string]string{"CVE-2026-4.json": record})
+	defer srv.Close()
+	local := NewLocalOSV(t.TempDir(), srv.URL)
+	if _, err := local.Refresh(context.Background(), append(debian12, "pkg:deb/debian/openssl?distro=debian-11")); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	for range 20 {
+		details, err := local.Details(context.Background(), []string{"CVE-2026-4"})
+		if err != nil {
+			t.Fatalf("Details: %v", err)
+		}
+		if got := details["CVE-2026-4"].Severity; got != domain.SeverityHigh {
+			t.Fatalf("Schwere = %q, erwartet %q", got, domain.SeverityHigh)
+		}
 	}
 }

@@ -189,6 +189,7 @@ func TestUpgradeSecurityPackages(t *testing.T) {
 func TestUpdatePackagesNamedAndVersion(t *testing.T) {
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
+	addInventory(t, env, id, "htop")
 
 	// Benannte Pakete.
 	env.Dialer.Commands = nil
@@ -234,6 +235,7 @@ func TestAutoremovePackages(t *testing.T) {
 func TestRemovePackages(t *testing.T) {
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
+	addInventory(t, env, id, "altpaket", "htop")
 
 	// Gewöhnliches Paket → apt remove.
 	env.Dialer.Commands = nil
@@ -300,6 +302,7 @@ func TestPackageVersionsParsesMadison(t *testing.T) {
 func TestPackagesRuleAppliesToGroupServers(t *testing.T) {
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
+	addInventory(t, env, id, "htop", "unzip")
 	group, err := env.Groups.Create("Webserver", "", nil, "admin")
 	if err != nil {
 		t.Fatal(err)

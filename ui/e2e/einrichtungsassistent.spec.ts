@@ -222,6 +222,18 @@ test.describe('Einrichtungsassistent', () => {
     await expect(page.getByRole('button', { name: 'Speichern und weiter' })).toHaveCount(0);
   });
 
+  test('Zertifikat: ein schon eingetragenes eigenes steht zur Wahl und führt ohne weitere Eingabe weiter', async ({ page }) => {
+    const assistent = await richteAssistentEin(page, 'certificate', 'https://lcm.example.org');
+    const eigenes = { id: 'config-1', source: 'config', names: ['*.example.org'], issuer: 'Firmen-CA', not_after: '2999-01-01T00:00:00Z', expired: false, fingerprint: 'ab', warnings: [] };
+    await page.route('**/api/v1/system/tls', (route) => route.fulfill({ json: { certificates: [eigenes], endpoints: [], shared_port: null } }));
+    await page.goto('/setup');
+    // Der Testserver vertraut einem Proxy, deshalb ist der vorgewählt.
+    await waehle(page, /^Eigenes Zertifikat/);
+    await expect(page.locator('[data-field="own-certificate"]')).toContainText('*.example.org, ausgestellt von Firmen-CA');
+    await page.getByRole('button', { name: 'Weiter', exact: true }).click();
+    await expect.poll(() => assistent.patches).toEqual([{ setup_step: 'onboarding' }]);
+  });
+
   test('das Backup speichert den Zeitplan, mit Passphrase, wenn LCM noch keinen Schlüssel hat', async ({ page }) => {
     const assistent = await richteAssistentEin(page, 'backup');
     await page.goto('/setup');

@@ -92,7 +92,7 @@ func (s *ServerService) RestrictSudo(scope repositories.AccessScope, id uint, ac
 		return output, withProvisionLog(err, output)
 	}
 
-	_ = s.servers.UpdateFields(id, map[string]any{"restricted_sudo": true})
+	_ = s.servers.UpdateFields(id, map[string]any{"restricted_sudo": true, "helper_version": installedHelperVersion(true)})
 	s.audit.Log(actor, "server.restrict-sudo", "server", id, server.Name)
 	return output, nil
 }

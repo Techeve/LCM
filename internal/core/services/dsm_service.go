@@ -133,6 +133,8 @@ func (s *ServerService) CreateDSMServer(req DSMRequest) (*domain.Server, error) 
 		Transport:        domain.TransportSSH,
 		Reachable:        true,
 		LastSeenAt:       &now,
+
+		SystemUsersPending: !req.Scope.All,
 	}
 	server.DSMCertFingerprint = fp
 	applyDSMInfo(server, info)

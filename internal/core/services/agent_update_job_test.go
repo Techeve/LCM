@@ -84,7 +84,7 @@ func agentUpdateEnv(t *testing.T, installed, lcmVersion string) (*testEnv, *agen
 	t.Cleanup(func() {
 		version.Version, services.AgentUpdateMaxWait, services.AgentUpdatePoll = old, wait, poll
 	})
-	server, _, err := env.Servers.CreateAgentServer("agent01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}

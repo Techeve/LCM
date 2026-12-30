@@ -241,6 +241,16 @@ func TestPreviewSSHAndFirewallDetails(t *testing.T) {
 		}
 	}
 
+	if hasNote(fw, "preview.firewall_zone_reset") {
+		t.Errorf("Zonen-Hinweis ohne firewalld: %+v", fw.Notes)
+	}
+	setServerFields(t, env, id, map[string]any{"firewall_tool": "firewalld"})
+	zone := previewOf(t, env, id, services.PreviewFirewallApply, services.PreviewArgs{FirewallRules: "[]"})
+	if !hasNote(zone, "preview.firewall_zone_reset") {
+		t.Errorf("Zonen-Hinweis fehlt: %+v", zone.Notes)
+	}
+	setServerFields(t, env, id, map[string]any{"firewall_tool": ""})
+
 	port := previewOf(t, env, id, services.PreviewSSHPort, services.PreviewArgs{Port: 2222})
 	if !hasNote(port, "preview.ssh_port_reconnect") || hasNote(port, "preview.ssh_port_firewall") {
 		t.Errorf("Portwechsel ohne Firewall: %+v", port.Notes)

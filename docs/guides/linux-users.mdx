@@ -30,6 +30,24 @@ Benutzer nicht frei. Für alle anderen antwortet LCM wie bei einer unbekannten
 ID (HTTP&nbsp;404).
 :::
 
+### Freigabe für die System-Gruppe
+
+Bindet jemand **ohne Admin-Rolle** einen Server an, kann diese Person dort root
+haben und damit alles mitlesen, was auf den Server kommt. Die **Regeln** der
+System-Gruppe gelten sofort, ihre **Linux-Benutzer** kommen erst, wenn ein
+Admin sie freigibt: bis dahin keine Konten, keine Schlüssel, keine Passwörter
+und keine Profilrechte aus der System-Gruppe. Benutzer, die dem Server direkt
+oder über eine andere Gruppe zugeordnet sind, kommen wie gewohnt.
+
+Der Hinweis steht am Server im Reiter **Benutzer**, sobald die System-Gruppe
+Linux-Benutzer hat. **Freigeben** kann nur ein Admin; die Rückfrage nennt die
+Konten, die dadurch auf den Server kommen. Die Freigabe steht im Audit-Log.
+
+Das gilt für jeden Weg des Anbindens, beim Agent auch für das Konto, das für
+einen noch nie verbundenen Agent ein neues Token erzeugt. Von einem Admin
+angebundene Server und alle Server, die es vor dieser Änderung schon gab,
+brauchen keine Freigabe.
+
 ## Berechtigungsprofile
 
 Nur **sudo** oder **kein sudo** zu unterscheiden heißt: Wer auch nur einen
@@ -162,15 +180,32 @@ weil die Regel sonst root wäre:
 - **MariaDB/MySQL**: keine Konfiguration. Auf Debian/Ubuntu liegt dort das
   Startskript `debian-start`, das als root läuft, und auch Programme, die
   root startet, lesen diese Dateien.
+- **PostgreSQL** auf Debian/Ubuntu und SUSE: keine Konfiguration. Auf
+  Debian/Ubuntu läuft `pg_ctlcluster` als root und nimmt aus
+  `/etc/postgresql`, unter welchem Konto und mit welcher Umgebung der Server
+  startet. Auf SUSE liegt die Serverkonfiguration nicht dort.
 - **BIND**: kein `named-checkconf` und kein `named-checkzone` als root (das
   eine lädt Module, das andere schreibt beliebige Dateien) und außerhalb von
   Debian/Ubuntu keine `named.conf`, weil der Dienststart sie als root prüft.
+  Auf Debian/Ubuntu ist nur `/var/lib/bind` beschreibbar, nicht `/etc/bind`:
+  `rndc` läuft als root und gibt Inhalte eingebundener Dateien aus. Auf RHEL
+  gibt es kein Schreibrecht auf die Zonen, weil der Dienststart sie als root
+  prüft und Inhalte daraus ins Journal schreibt.
+- **Prometheus**: kein `promtool` als root, weil es Inhalte der Dateien
+  ausgibt, die die Konfiguration nennt. Die Prüfung geht ohne sudo.
 - **Caddy**: kein `caddy validate` und `caddy reload` als root, weil dabei
   die im Caddyfile genannten Protokolldateien als root entstehen. Neu geladen
   wird mit `systemctl reload caddy`.
 - **AdGuard Home**: weder `AdGuardHome.yaml` noch das Datenverzeichnis. Der
   Dienst läuft als root, und beides lenkt, wohin er schreibt. Verwaltet wird
   er über seine Weboberfläche.
+- **Redis/Valkey betreiben**: keine Konfiguration. Über `redis.conf` lässt sich
+  ein Modul laden, also Code als Redis-Dienstkonto ausführen, der alle
+  gespeicherten Daten erreicht. Wer sie bearbeiten soll, bekommt **Redis/Valkey
+  verwalten**. Auch diese Rolle ändert die Datei nur auf Debian/Ubuntu und RHEL
+  bis 9: Auf Alpine wertet der Dienststart sie als root aus, auf SUSE hat jede
+  Instanz ihre eigene Datei. Arch, Fedora und RHEL 10 liefern Valkey aus, dessen
+  Konfiguration unter `/etc/valkey` liegt; die Rolle bearbeitet sie nicht.
 - **LCM**: keine `config.json`. Wer sie schreiben darf, hat die Kontrolle über
   LCM und alle verwalteten Server.
 - **Aptly**: keine `aptly.conf`, weil `aptly` als root läuft und von dort sein
@@ -191,8 +226,12 @@ Ebenso fehlt, was Zugangsdaten oder fremde Daten preisgäbe:
 
 Einige Rollen reichen weiter als der Dienst selbst, und ihre Beschreibung sagt
 das: **Seafile**, **Gitea/Forgejo** und **Odoo verwalten** handeln als deren
-Dienstkonto samt Daten, **PostgreSQL verwalten** kann sich zum
-Datenbank-Superuser machen. **nginx verwalten** und **Apache verwalten**
+Dienstkonto samt Daten, **PostgreSQL verwalten** kann sich auf RHEL zum
+Datenbank-Superuser machen. Über **DNS-Editor verwalten**, **Jellyfin
+verwalten**, **MinIO verwalten** und **Redis/Valkey verwalten** lässt sich
+eigener Code unter dem jeweiligen Dienstkonto starten; damit sind auch dessen
+Daten erreichbar (Zonen und Schlüssel, Mediendatenbank, gespeicherte Objekte,
+Inhalt des Zwischenspeichers). **nginx verwalten** und **Apache verwalten**
 schreiben ins Web-Verzeichnis und erreichen damit auch dort liegende
 Anwendungen als Web-Benutzer. **Pakete aktualisieren** erlaubt unter apt genau
 diesen Aufruf (`sudo -l` zeigt ihn):
@@ -214,7 +253,9 @@ Abgleich eines Servers zurück - mit dem System-Sync oder sofort über
 „Benutzer abgleichen". Dabei bleibt zweierlei liegen und ist selbst zu prüfen:
 **Geklonte Bausteine** behalten ihre Rechte, und Dateien, die jemand in einem
 solchen Verzeichnis selbst angelegt hat, gehören ihm weiter
-(`find /etc/nginx ! -user root`). Eingeschränkte Server mit einem Helper aus
+(`find /etc/nginx ! -user root`, bei PostgreSQL
+`find /etc/postgresql ! -user root ! -user postgres`, bei BIND
+`find /etc/bind ! -user root` - vor allem eine selbst angelegte `rndc.conf`). Eingeschränkte Server mit einem Helper aus
 einer früheren Fassung bekommen Kommandos mit Doppelpunkt (das apt-Upgrade,
 die `occ`-Aufrufe) erst nach **Neu verbinden**; bis dahin meldet der Abgleich
 das.
@@ -512,6 +553,10 @@ Server, der beim Deprovisionieren offline ist, fällt auf, statt still
 übersprungen zu werden. Mit dem Benutzer verschwinden auch seine
 hinterlegten Schlüssel und offene Aktivierungslinks.
 
+Offene Aktivierungslinks verfallen schon, wenn LCM einen Benutzer von Servern
+entfernt. Lehnt LCM dabei jeden genannten Server ab, weil der Benutzer dort nicht
+oder über eine Gruppe zugeordnet ist, bleiben die Links gültig.
+
 ### Was beim Sperren und Entfernen passiert
 
 LCM entzieht zuerst, was der Benutzer nicht beeinflussen kann: sudo-Regeln,
@@ -599,7 +644,10 @@ Direkt aus der Übersicht heraus lassen sich Konten verwalten:
 - **Sperren** sperrt das Passwort **und** lässt das Konto ablaufen -
   erst das Ablaufdatum blockiert auch SSH-Key-Logins (`usermod -L` allein
   tut das nicht). Offene Sitzungen und Prozesse des Kontos enden dabei.
-  Umkehrbar über **Entsperren**.
+  Umkehrbar über **Entsperren**. Beides gilt nur für lokale Konten: Ein Konto
+  aus LDAP oder Active Directory sperren Sie im Verzeichnisdienst (LCM
+  beendet nur seine Sitzungen). Wirkt Sperre oder Ablauf nicht, etwa auf
+  Alpine ohne das Paket `shadow`, meldet LCM einen Fehler.
 - **Entfernen** löscht das Konto endgültig, samt Home-Verzeichnis.
 - **LCM-Benutzer zuordnen**: einen Katalog-Benutzer direkt auf diesen
   Server zuordnen und sofort einrichten.

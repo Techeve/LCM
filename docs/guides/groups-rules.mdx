@@ -108,7 +108,9 @@ ist das mit der leeren Liste `[]` ausdrücklich anzugeben.
 
 - **Alle Pakete aktualisieren / Sicherheitsupdates / Bestimmte Pakete
   aktualisieren** - Paketaktualisierung über die erkannte Paketverwaltung;
-  „Bestimmte Pakete“ aktualisiert gezielt einzelne Pakete. Alle drei
+  „Bestimmte Pakete“ aktualisiert gezielt einzelne Pakete; was auf einem Server
+  nicht installiert oder per Pin eingefroren ist, überspringt der Lauf dort und
+  nennt es im Job. Alle drei
   frischen die Paketliste vorher selbst auf - ein Lauf gegen veraltete
   Metadaten meldet sonst „erfolgreich" und lässt ein gerade veröffentlichtes
   Paket liegen. Einzige Ausnahme ist **pacman mit benannten Paketen**: Dort
@@ -281,6 +283,10 @@ System-Sync) mit; ihre Regeln und Zeitpläne sind nicht löschbar, die
 Zeitpläne lassen sich nur ein- und ausschalten und von Hand ausführen. Ihre Schedules
 laufen auf **allen** Servern - unabhängig von der Gruppenzugehörigkeit. Details
 siehe [Monitoring](/guides/monitoring/).
+
+Jeder neue Server kommt in die System-Gruppe. Ihre Linux-Benutzer erreichen
+einen Server, den jemand ohne Admin-Rolle angebunden hat, erst nach der
+[Freigabe durch einen Admin](/guides/linux-users/#freigabe-für-die-system-gruppe).
 
 ## Alle Zeitpläne an einem Ort
 

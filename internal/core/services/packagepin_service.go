@@ -35,6 +35,8 @@ var (
 	// Bewusst getrennt von ErrProtectedPackage (fest eingebauter Schutz) -
 	// diesen hier kann der Anwender selbst aufheben.
 	ErrPinnedPackage = errors.New("dieses paket ist per pin vor dem entfernen geschuetzt - zuerst den pin loesen")
+	// ErrHeldPackage: ein Pin friert die Version ein.
+	ErrHeldPackage = errors.New("die version dieses pakets ist per pin eingefroren - zuerst den pin loesen")
 	// ErrGlobalPinScope: globale Pins wirken auf ALLE Server. Anlegen und
 	// loeschen darf sie nur, wer alle Server sieht - ein Gruppenverwalter
 	// aendert sonst das Verhalten fremder Server.
@@ -73,9 +75,10 @@ func (s *ServerService) ensurePinsAvailable(server *domain.Server) error {
 // validPinName prueft den Paketnamen eines Pins. Der Name landet in
 // Konfigurationsdateien und in Shell-Kommandos auf dem Ziel - hier wird er
 // deshalb streng gefiltert, nicht nur oberflaechlich getrimmt. Ein
-// abschliessendes '*' ist als Praefix-Muster erlaubt (linux-image-*).
+// abschliessendes '*' ist als Praefix-Muster erlaubt (linux-image-*). Die
+// Schreibung bleibt: RPM-Namen tragen Grossbuchstaben (NetworkManager).
 func validPinName(name string) (string, error) {
-	n := strings.TrimSpace(strings.ToLower(name))
+	n := strings.TrimSpace(name)
 	if n == "" || len(n) > 128 {
 		return "", ErrPackagePinName
 	}
@@ -87,7 +90,7 @@ func validPinName(name string) (string, error) {
 	}
 	for _, r := range base {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		case r == '.', r == '_', r == '+', r == '-':
 		default:
 			return "", ErrPackagePinName
@@ -280,6 +283,16 @@ func effectivePinsOf(repo *repositories.PackagePinRepository, server *domain.Ser
 		return nil
 	}
 	return pins
+}
+
+// holdPin liefert den Pin, der die Version des Pakets einfriert.
+func holdPin(pins []domain.PackagePin, name string) (domain.PackagePin, bool) {
+	for _, pin := range pins {
+		if pin.Hold && pin.Matches(name) {
+			return pin, true
+		}
+	}
+	return domain.PackagePin{}, false
 }
 
 // ApplyPackagePins schreibt die wirksamen Pins auf dem Server fest

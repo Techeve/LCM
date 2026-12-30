@@ -1,0 +1,6 @@
+Loading repository data...
+Reading installed packages...
+S | Repository | Name | Version | Arch
+--+------------+------+---------+-------
+i | repo-oss | nginx | 1.0-1.1 | x86_64
+i | repo-oss | vim-plugin-nginx | 1.0-1.1 | x86_64

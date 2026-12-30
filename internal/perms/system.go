@@ -49,6 +49,7 @@ func resolvePath(path string) string {
 var lcmMarkers = []string{
 	"lcm.key", "app.db", "config.json", "version.json",
 	"lcm-cert.pem", "lcm-key.pem", "backups", "tls",
+	"self-onboard.json", // legt das Paket vor dem ersten Start an
 }
 
 // looksLikeDataDir: leer, nicht vorhanden oder mit mindestens einem Marker.

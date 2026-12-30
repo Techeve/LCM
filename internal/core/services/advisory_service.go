@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -241,6 +242,9 @@ func (s *AdvisoryService) Poll(ctx context.Context) (string, error) {
 	// erster Linie Anfragen (querybatch bündelt ohnehin), sondern begrenzt,
 	// wie viel vom eigenen Bestand überhaupt einen fremden Dienst erreicht.
 	byPurl := map[string][]string{} // purl → Advisory-Kennungen
+	// modified ist der neueste Änderungsstempel je Kennung. Ihn nennen nur die
+	// frisch abgefragten purls.
+	modified := map[string]time.Time{}
 	for p, e := range cached {
 		byPurl[p] = splitIDs(e.AdvisoryIDs)
 	}
@@ -254,6 +258,9 @@ func (s *AdvisoryService) Poll(ctx context.Context) (string, error) {
 			ids := make([]string, 0, len(fresh[p]))
 			for _, a := range fresh[p] {
 				ids = append(ids, a.ID)
+				if a.Modified.After(modified[a.ID]) {
+					modified[a.ID] = a.Modified
+				}
 			}
 			sort.Strings(ids)
 			byPurl[p] = ids
@@ -271,7 +278,7 @@ func (s *AdvisoryService) Poll(ctx context.Context) (string, error) {
 		}
 	}
 
-	details, err := s.resolveDetails(ctx, byPurl)
+	details, err := s.resolveDetails(ctx, byPurl, modified)
 	if err != nil {
 		return "", err
 	}
@@ -404,24 +411,21 @@ func uniquePurls(targets []advisoryTarget) []string {
 	return out
 }
 
+// Grenzen der Erneuerung gespeicherter Beschreibungen.
+const (
+	// advisoryDetailRefreshBatch begrenzt die erneuerten Beschreibungen je
+	// Durchgang: Ändert sich viel auf einmal, verteilt sich das auf mehrere.
+	advisoryDetailRefreshBatch = 500
+	// advisoryDetailMaxAge gilt nur für Quellen ohne Änderungsstempel.
+	advisoryDetailMaxAge = 7 * 24 * time.Hour
+)
+
 // resolveDetails besorgt die Beschreibungen aller aufgetretenen Kennungen:
-// erst aus dem lokalen Bestand, nur die unbekannten von der Quelle.
-//
-// Anders als der purl-Befund verfallen Beschreibungen nicht über eine Uhr -
-// ein Advisory ändert seinen Titel nicht. Maßgeblich ist der
-// Änderungsstempel der Quelle, den die Abfrage ohnehin mitliefert.
-func (s *AdvisoryService) resolveDetails(ctx context.Context, byPurl map[string][]string) (map[string]domain.AdvisoryDetail, error) {
-	seen := map[string]bool{}
-	var ids []string
-	for _, list := range byPurl {
-		for _, id := range list {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
+// erst aus dem lokalen Bestand, von der Quelle die unbekannten und die
+// überholten. Maßgeblich sind der Speicherstand und der Änderungsstempel der
+// Quelle (modified), den die Abfrage mitliefert.
+func (s *AdvisoryService) resolveDetails(ctx context.Context, byPurl map[string][]string, modified map[string]time.Time) (map[string]domain.AdvisoryDetail, error) {
+	ids := uniqueIDs(byPurl)
 	if len(ids) == 0 {
 		return map[string]domain.AdvisoryDetail{}, nil
 	}
@@ -429,36 +433,100 @@ func (s *AdvisoryService) resolveDetails(ctx context.Context, byPurl map[string]
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
 	var unknown []string
+	var stale []domain.AdvisoryDetail
 	for _, id := range ids {
-		if _, ok := known[id]; !ok {
+		row, ok := known[id]
+		switch {
+		case !ok:
 			unknown = append(unknown, id)
+		case detailStale(row, modified[id], now):
+			stale = append(stale, row)
 		}
+	}
+	stale = oldestDetails(stale, advisoryDetailRefreshBatch)
+	for _, row := range stale {
+		unknown = append(unknown, row.AdvisoryID)
 	}
 	if len(unknown) == 0 {
 		return known, nil
 	}
-	fetched, err := s.activeSource().Details(ctx, unknown)
+	src := s.activeSource()
+	fetched, err := src.Details(ctx, unknown)
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	rows := make([]domain.AdvisoryDetail, 0, len(fetched))
 	for id, d := range fetched {
-		row := domain.AdvisoryDetail{
-			AdvisoryID: id, Source: s.activeSource().Name(), Kind: domain.AdvisoryKindFor(id),
-			Severity: d.Severity, Title: d.Title, URL: d.URL,
-			FixedVersions: joinFixedVersions(d.FixedVersions),
-			Aliases:       strings.Join(d.Aliases, ","),
-			Modified:      d.Modified, FetchedAt: now,
-		}
+		row := detailRow(id, src.Name(), d, modified[id], now)
 		known[id] = row
 		rows = append(rows, row)
+	}
+	// Was die Quelle nicht beschreiben konnte, behält seinen Stand und stellt
+	// sich hinten an.
+	for _, old := range stale {
+		if _, ok := fetched[old.AdvisoryID]; !ok {
+			old.FetchedAt = now
+			rows = append(rows, old)
+		}
 	}
 	if err := s.cache.PutDetails(rows); err != nil {
 		return nil, err
 	}
 	return known, nil
+}
+
+// uniqueIDs sammelt die Kennungen aller purls.
+func uniqueIDs(byPurl map[string][]string) []string {
+	seen := map[string]bool{}
+	var ids []string
+	for _, list := range byPurl {
+		for _, id := range list {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// detailStale meldet, ob eine gespeicherte Beschreibung neu zu holen ist: in
+// altem Format, bei neuerem Stand der Quelle, ohne jeden Änderungsstempel nach
+// dem Höchstalter. Verglichen wird auf die Sekunde, Datenbanken kürzen Bruchteile.
+func detailStale(row domain.AdvisoryDetail, modified, now time.Time) bool {
+	if row.Format < domain.AdvisoryDetailFormat {
+		return true
+	}
+	if modified.IsZero() {
+		return row.Modified.IsZero() && now.Sub(row.FetchedAt) > advisoryDetailMaxAge
+	}
+	return modified.Truncate(time.Second).After(row.Modified.Truncate(time.Second))
+}
+
+// oldestDetails liefert höchstens limit Beschreibungen, die am längsten nicht
+// geholten zuerst.
+func oldestDetails(rows []domain.AdvisoryDetail, limit int) []domain.AdvisoryDetail {
+	slices.SortFunc(rows, func(a, b domain.AdvisoryDetail) int {
+		return cmp.Or(a.FetchedAt.Compare(b.FetchedAt), cmp.Compare(a.AdvisoryID, b.AdvisoryID))
+	})
+	return rows[:min(len(rows), limit)]
+}
+
+// detailRow ist die gespeicherte Form einer Beschreibung. Als Stand zählt auch
+// der in der Abfrage genannte, sonst gälte sie sofort wieder als überholt.
+func detailRow(id, source string, d advisories.Detail, modified, now time.Time) domain.AdvisoryDetail {
+	if d.Modified.After(modified) {
+		modified = d.Modified
+	}
+	return domain.AdvisoryDetail{
+		AdvisoryID: id, Source: source, Kind: domain.AdvisoryKindFor(id),
+		Severity: d.Severity, Title: d.Title, URL: d.URL,
+		FixedVersions: joinFixedVersions(d.FixedVersions),
+		Aliases:       strings.Join(d.Aliases, ","),
+		Modified:      modified, FetchedAt: now, Format: domain.AdvisoryDetailFormat,
+	}
 }
 
 // findingsFor baut die Befunde eines Servers aus seinen purls.
@@ -469,11 +537,16 @@ func (s *AdvisoryService) findingsFor(t advisoryTarget, byPurl map[string][]stri
 		ecosystems := advisories.EcosystemsForPurl(purl)
 		for _, id := range byPurl[purl] {
 			d := details[id]
-			fixed := fixedFor(d.FixedVersions, ecosystems, source)
+			fixes, own := fixedFor(d, ecosystems, source)
 			// Die Modul-Ausgabe eines Pakets (dnf) hat eigene Meldungen und
 			// Versionen, ihr Fix behebt an der normalen nichts.
-			if fixed != "" && isModuleBuild(fixed) != isModuleBuild(pkg.Version) {
+			matching := sameBuild(fixes, pkg.Version)
+			if len(fixes) > 0 && len(matching) == 0 {
 				continue
+			}
+			fixed := ""
+			if own {
+				fixed = advisories.NextFix(purl, matching)
 			}
 			out = append(out, domain.AdvisoryFinding{
 				AdvisoryID:       id,
@@ -485,6 +558,18 @@ func (s *AdvisoryService) findingsFor(t advisoryTarget, byPurl map[string][]stri
 				Title:            d.Title,
 				URL:              d.URL,
 			})
+		}
+	}
+	return out
+}
+
+// sameBuild behält die Versionen, die wie die installierte aus einem dnf-Modul
+// stammen oder eben nicht.
+func sameBuild(versions []string, installed string) []string {
+	var out []string
+	for _, v := range versions {
+		if isModuleBuild(v) == isModuleBuild(installed) {
+			out = append(out, v)
 		}
 	}
 	return out
@@ -509,21 +594,28 @@ func joinFixedVersions(in map[string]string) string {
 	return strings.Join(parts, ",")
 }
 
-// fixedFor liest die behebende Version eines Pakets aus der serialisierten
-// Form zurück, die der eigenen Distributionsversion zuerst.
-func fixedFor(joined string, ecosystems []string, pkg string) string {
+// fixedFor liest die behebenden Versionen eines Pakets aus der serialisierten
+// Form zurück. own meldet, ob sie für die eigene Distributionsversion gelten. Der
+// Eintrag unter dem bloßen Paketnamen zählt dafür nur, wenn die Quelle gar keine
+// Distributionsversion nennt; in altem Speicherstand ist das nicht zu erkennen.
+func fixedFor(d domain.AdvisoryDetail, ecosystems []string, pkg string) (versions []string, own bool) {
 	fixes := map[string]string{}
-	for _, part := range strings.Split(joined, ",") {
+	releases := false
+	for _, part := range strings.Split(d.FixedVersions, ",") {
 		if key, version, ok := strings.Cut(part, "="); ok {
 			fixes[key] = version
+			releases = releases || strings.HasSuffix(key, "/"+pkg)
 		}
 	}
 	for _, eco := range ecosystems {
-		if version, ok := fixes[advisories.FixedKey(eco, pkg)]; ok {
-			return version
+		if list, ok := fixes[advisories.FixedKey(eco, pkg)]; ok {
+			versions, own = append(versions, strings.Fields(list)...), true
 		}
 	}
-	return fixes[pkg]
+	if own {
+		return versions, true
+	}
+	return strings.Fields(fixes[pkg]), !releases && d.Format >= domain.AdvisoryDetailFormat
 }
 
 // splitIDs zerlegt die kommagetrennte Kennungsliste eines Cache-Eintrags.

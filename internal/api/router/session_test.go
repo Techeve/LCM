@@ -473,7 +473,7 @@ func TestCSRFNichtFuerKopfzeilenSitzungUndAPIKey(t *testing.T) {
 	if r := doRequest(t, app, "PATCH", "/api/v1/auth/me/preferences", token, `{"language":"en"}`); r.StatusCode != 200 {
 		t.Errorf("Kopfzeilen-Sitzung: erwartet 200, bekam %d", r.StatusCode)
 	}
-	created := doRequest(t, app, "POST", "/api/v1/apikeys", token, `{"name":"csrf-test"}`)
+	created := doRequest(t, app, "POST", "/api/v1/apikeys", token, `{"name":"csrf-test","current_password":"`+adminPassword+`"}`)
 	if created.StatusCode != 201 {
 		t.Fatalf("apikey anlegen: %d", created.StatusCode)
 	}
@@ -745,7 +745,7 @@ func TestMeLiefertAllesFuerDieOberflaeche(t *testing.T) {
 	}
 
 	// API-Key: Profil ja, aber weder Sitzungsweg noch csrf_token (keine Sitzung dahinter).
-	key := createAPIKey(t, app, b.headers[sessionHeader], `{"name":"me"}`)
+	key := createAPIKey(t, app, b.headers[sessionHeader], `{"name":"me","current_password":"`+adminPassword+`"}`)
 	viaKey := decodeMap(t, newBrowser(t, app).do("GET", "/api/v1/auth/me", "", map[string]string{"X-API-Key": key}))
 	for _, field := range []string{"csrf_token", "session_mode"} {
 		if _, has := viaKey[field]; has {

@@ -22,6 +22,10 @@ const (
 	// lockBusyExit ist der Exit-Code „apt ist belegt" der LCM-Skripte (siehe
 	// aptLockBusyExit in services/aptlock.go).
 	lockBusyExit = 75
+	// ExitRemovalRefused beendet das gezielte Entfernen, wenn die Schutzprüfung
+	// nichts entfernen ließ. Dem Server fehlt dann nichts, anders als nach einem
+	// gescheiterten Probelauf oder einem abgelehnten Aufräumen.
+	ExitRemovalRefused = 77
 	// timeoutExit ist der Exit-Code von timeout(1).
 	timeoutExit = 124
 	// maxBrokenPackages begrenzt die Paketliste der Klasse broken_deps.

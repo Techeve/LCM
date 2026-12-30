@@ -11,6 +11,11 @@ vi.mock('../../api/settings', async (original) => ({
   ...(await original<typeof import('../../api/settings')>()),
   settingsApi: { patchGlobal: (body: unknown) => patchGlobal(body), configureBackups: (body: unknown) => configureBackups(body), testMail: () => testMail() },
 }));
+const getTls = vi.fn(() => Promise.resolve({ certificates: [] as unknown[] }));
+vi.mock('../../api/endpoints', async (original) => ({
+  ...(await original<typeof import('../../api/endpoints')>()),
+  endpointsApi: { getTls: () => getTls() },
+}));
 // Die Karten und Gruppen laden sonst ihre Daten; hier zählen die Schritte um sie herum.
 vi.mock('../settings/endpoints/acme-card', () => ({}));
 vi.mock('../settings/subscription', () => ({}));
@@ -239,6 +244,24 @@ describe('Schritt Zertifikat', () => {
     await step.updateComplete;
   };
 
+  it('nimmt ein eigenes Zertifikat, das alle Namen trägt, und lässt ohne weitere Eingabe weiter', async () => {
+    getTls.mockResolvedValueOnce({ certificates: [certificate({ source: 'config', expired: false, warnings: [] })] });
+    const step = await mount(SetupCertificate);
+    await vi.waitFor(() => expect(root(step).querySelector('[data-field="own-certificate"]')).not.toBeNull());
+    expect(root(step).querySelector('lcm-settings-acme')).toBeNull();
+    expect(button(step, 'save').hasAttribute('disabled')).toBe(false);
+    await click(step, 'save');
+    expect(patchGlobal).toHaveBeenCalledWith({ setup_step: 'onboarding' });
+  });
+
+  it('bleibt bei Let\'s Encrypt, wenn der Stand der Zertifikate nicht zu haben ist', async () => {
+    getTls.mockRejectedValueOnce(new Error('404'));
+    const step = await mount(SetupCertificate);
+    await step.updateComplete;
+    expect(root(step).querySelector('lcm-settings-acme')).not.toBeNull();
+    expect(root(step).querySelector('[data-field="own-certificate"]')).toBeNull();
+  });
+
   it('beginnt bei Let\'s Encrypt mit der geöffneten Karte im Assistenten-Modus, ohne Hinweis, dass es aus ist', async () => {
     const step = await mount(SetupCertificate);
     const card = root(step).querySelector('lcm-settings-acme')!;
@@ -409,7 +432,7 @@ describe('Schritt Backup', () => {
     await click(step, 'save');
     expect(configureBackups).not.toHaveBeenCalled();
     expect(patchGlobal).not.toHaveBeenCalled();
-    expect(root(step).querySelector('lcm-password')!.getAttribute('hint')).toBe('setup.backup.passphraseRequired');
+    expect(root(step).querySelector('lcm-password')!.getAttribute('error')).toBe('setup.backup.passphraseRequired');
   });
 
   it('speichert den Zeitplan und rückt zur Einführung vor', async () => {

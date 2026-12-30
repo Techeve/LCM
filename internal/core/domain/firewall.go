@@ -1,5 +1,11 @@
 package domain
 
+import (
+	"encoding/json"
+	"regexp"
+	"strconv"
+)
+
 // Firewall-Werkzeuge, die LCM je Distribution verwaltet. Die Zuordnung
 // (welche Distribution welches Werkzeug bekommt) liegt in
 // services/firewall_backend.go; hier stehen nur die Bezeichner.
@@ -77,3 +83,69 @@ const (
 	LcmRoleMCP   = "mcp"
 	LcmRoleACME  = "acme" // HTTP-01-Prüfung von Let's Encrypt
 )
+
+// Arten der Freigaben einer firewalld-Zone, die LCM nie selbst setzt. Die Werte
+// heißen wie die Optionen von firewall-cmd (--remove-forward-port=…).
+const (
+	FirewallForwardPort = "forward-port"
+	FirewallSourcePort  = "source-port"
+	FirewallProtocol    = "protocol"
+)
+
+// FirewallOpening ist eine solche Freigabe, so wie firewall-cmd sie ausgibt.
+type FirewallOpening struct {
+	Kind  string `json:"kind"`
+	Entry string `json:"entry"`
+	// SSH: Die Weiterleitung erfasst den SSH-Port. Über sie erreicht LCM den
+	// Server womöglich, deshalb entfernt LCM sie nicht.
+	SSH bool `json:"ssh,omitempty"`
+}
+
+// reForwardedTCP matcht Quell-Port bzw. -Bereich einer TCP-Weiterleitung.
+var reForwardedTCP = regexp.MustCompile(`^port=(\d+)(?:-(\d+))?:proto=tcp:`)
+
+// CoversSSH meldet, ob die Freigabe eine Weiterleitung ist, die den Port erfasst.
+func (o FirewallOpening) CoversSSH(sshPort int) bool {
+	m := reForwardedTCP.FindStringSubmatch(o.Entry)
+	if o.Kind != FirewallForwardPort || m == nil {
+		return false
+	}
+	first, _ := strconv.Atoi(m[1])
+	last, err := strconv.Atoi(m[2])
+	if err != nil {
+		last = first
+	}
+	return sshPort >= first && sshPort <= last
+}
+
+// FirewallOpenings sind die zuletzt ausgelesenen fremden Freigaben des Servers.
+// Das SSH-Kennzeichen folgt dem Port, den der Server jetzt hat.
+func (s *Server) FirewallOpenings() []FirewallOpening {
+	var openings []FirewallOpening
+	if json.Unmarshal([]byte(s.FirewallForeign), &openings) != nil {
+		return nil
+	}
+	port := s.SSHPort
+	if port == 0 {
+		port = 22
+	}
+	for i := range openings {
+		openings[i].SSH = openings[i].CoversSSH(port)
+	}
+	return openings
+}
+
+// removableFirewallOpenings zählt die fremden Freigaben, die jemand entfernen
+// kann. Ohne aktive Firewall ist ohnehin alles offen.
+func (s *Server) removableFirewallOpenings() int {
+	if !s.FirewallActive || s.IsProxmox() {
+		return 0
+	}
+	n := 0
+	for _, o := range s.FirewallOpenings() {
+		if !o.SSH {
+			n++
+		}
+	}
+	return n
+}

@@ -168,7 +168,7 @@ func (ctrl *ServerController) enrollAgent(c fiber.Ctx, name string, renew bool) 
 			return server, token, fiber.StatusOK, err
 		}
 	}
-	server, token, err := ctrl.servers.CreateAgentServer(name, actor(c), c.Hostname())
+	server, token, err := ctrl.servers.CreateAgentServer(scopeFor(c), name, actor(c), c.Hostname())
 	return server, token, fiber.StatusCreated, ctrl.servers.HidePendingOutsideScope(scopeFor(c), name, err)
 }
 
@@ -455,11 +455,14 @@ func (ctrl *ServerController) Get(c fiber.Ctx) error {
 	// firewall_backend: das wirksame Firewall-Backend (erkanntes Werkzeug,
 	// sonst das für die Distribution vorgesehene) - für den Badge im Dialog.
 	// is_lcm_host: der Server, auf dem LCM selbst läuft (wie in der Liste).
+	// firewall_openings: fremde Freigaben der firewalld-Zone, mit Kennzeichen
+	// für die nicht entfernbare SSH-Weiterleitung.
 	return c.JSON(struct {
 		*domain.Server
-		FirewallBackend string `json:"firewall_backend"`
-		IsLcmHost       bool   `json:"is_lcm_host"`
-	}{server, services.FirewallBackendFor(server), server.IsLcmHost()})
+		FirewallBackend  string                   `json:"firewall_backend"`
+		FirewallOpenings []domain.FirewallOpening `json:"firewall_openings"`
+		IsLcmHost        bool                     `json:"is_lcm_host"`
+	}{server, services.FirewallBackendFor(server), server.FirewallOpenings(), server.IsLcmHost()})
 }
 
 // ActiveJob - GET /api/v1/servers/:id/active-job (servers:read)
@@ -732,7 +735,8 @@ func (ctrl *ServerController) PackageVersions(c fiber.Ctx) error {
 // repos-revert-https), key (repos-add), cache_id (apt-cache-connect), servers
 // (kommagetrennt; dns, ntp), timezone, targets (JSON wie im Body von POST
 // hardened-paths/bulk; path-harden), path_id (path-restore), bouncer
-// (lcm-host-crowdsec-lapi), project/service (docker-compose-update), image
+// (lcm-host-crowdsec-lapi), openings (firewall-close: JSON wie im Body von POST
+// firewall/openings/remove), project/service (docker-compose-update), image
 // (docker-pull, docker-image-delete), username (user-*).
 func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 	id, err := paramID(c)
@@ -769,6 +773,11 @@ func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 		Service:       c.Query("service"),
 		Image:         c.Query("image"),
 		Username:      c.Query("username"),
+	}
+	if action == services.PreviewFirewallClose {
+		if err := json.Unmarshal([]byte(c.Query("openings", "[]")), &args.Openings); err != nil {
+			return apierr.InvalidBody
+		}
 	}
 	if action == services.PreviewPathHarden {
 		if err := json.Unmarshal([]byte(c.Query("targets", "[]")), &args.Paths); err != nil {
@@ -1567,6 +1576,33 @@ func (ctrl *ServerController) ConfigureFirewall(c fiber.Ctx) error {
 	})
 }
 
+// RemoveFirewallOpenings - POST /api/v1/servers/:id/firewall/openings/remove (servers:write)
+// Body {openings:[{kind,entry}]}: fremde Freigaben der firewalld-Zone
+// (kind forward-port|source-port|protocol), so wie GET /servers/:id sie unter
+// firewall_openings nennt. Entfernt genau diese, als asynchroner Job.
+func (ctrl *ServerController) RemoveFirewallOpenings(c fiber.Ctx) error {
+	id, err := paramID(c)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Openings []domain.FirewallOpening `json:"openings"`
+	}
+	if err := bindBody(c, &req); err != nil {
+		return err
+	}
+	if len(req.Openings) == 0 {
+		return missingFields("openings")
+	}
+	job, err := ctrl.servers.CloseFirewallOpenings(scopeFor(c), id, req.Openings, actor(c))
+	if err != nil {
+		return mapServerActionError(err)
+	}
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{
+		"status": "started", "job_id": job.ID, "job_name": job.Name,
+	})
+}
+
 // checkFirewallSources prüft die Quell-Adressen, bevor die Regeln im Job landen.
 // Der Service prüft erneut; hier gibt es den Fehler mit Feldnamen.
 func checkFirewallSources(rules []domain.FirewallRule, ssh *domain.FirewallSSHSources) error {
@@ -1956,6 +1992,7 @@ func (ctrl *ServerController) SecurityToolBans(c fiber.Ctx) error {
 // Decommission - POST /api/v1/servers/:id/decommission (servers:write)
 // Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge)
 // vor dem Löschen. Ohne purge wird der Server nur aus dem LCM entfernt.
+// Wer nicht alle Gruppen des Servers verwaltet, bekommt 403.
 func (ctrl *ServerController) Decommission(c fiber.Ctx) error {
 	id, err := paramID(c)
 	if err != nil {

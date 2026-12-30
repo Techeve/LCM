@@ -152,7 +152,7 @@ export class LcmLuUserAccess extends LitElement {
     const profile = this.#profileOf(ref.id);
     const note = this.#aclNote(ref.id, profile);
     return html`<li>
-        <span class="name grow">${ref.name} <lcm-badge>${t('linuxUsers.access.servers', { count: group?.server_count ?? servers.length })}</lcm-badge></span>
+        <span class="name grow">${ref.name} <lcm-badge>${t('linuxUsers.access.servers', { count: group?.has_members ? servers.length : (group?.server_count ?? 0) })}</lcm-badge></span>
         <lcm-select
           class="group-profile"
           label=${t('linuxUsers.access.profile')}

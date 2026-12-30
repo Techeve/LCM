@@ -403,8 +403,9 @@ Verbindungsaufbau des Agents an (sofort: `systemctl restart lcm-agent`).
   Audit-Log, die Sitzung selbst im SSH-Protokoll.
 - **Entzug**: Eine offene Konsole endet, sobald ihr Inhaber sie nicht mehr
   öffnen dürfte - Konto gesperrt oder gelöscht, abgemeldet oder Browser-Sitzung
-  abgelaufen, Passwort geändert, API-Schlüssel widerrufen, Konsolen-Recht oder
-  Server-Gruppe entzogen, Konsole abgeschaltet, Server in Wartung. Änderungen
+  abgelaufen, Passwort geändert oder Wechsel erzwungen, 2FA Pflicht, aber nicht
+  eingerichtet, API-Schlüssel widerrufen, Konsolen-Recht oder Server-Gruppe
+  entzogen, Konsole abgeschaltet, Server in Wartung. Änderungen
   über Oberfläche und REST-API wirken sofort, alles andere spätestens nach
   10 Sekunden; die Konsole nennt den Grund.
 

@@ -4,11 +4,12 @@
 
 import { api } from '../lib/api';
 import { normalisePreview, SERVERS_URL, type ActionPreviewData, type PreviewCommand } from './servers';
-import type { FirewallRulePayload, HardenTarget, ManageInput, SecurityToolInstall, SshSources } from './servers-security';
+import type { FirewallOpening, FirewallRulePayload, HardenTarget, ManageInput, SecurityToolInstall, SshSources } from './servers-security';
 
 export type ConfigPreviewAction =
   | 'firewall-apply'
   | 'firewall-disable'
+  | 'firewall-close'
   | 'ssh-port'
   | 'ssh-root-login-lock'
   | 'ssh-root-login-unlock'
@@ -49,6 +50,7 @@ export interface ConfigPreviewParams {
   port?: number;
   rules?: FirewallRulePayload[];
   sshSources?: SshSources | null;
+  openings?: FirewallOpening[];
   tool?: SecurityToolInstall | (Pick<ManageInput, 'tool' | 'action'> & Partial<ManageInput>);
   uris?: string[];
   key?: string;
@@ -100,6 +102,7 @@ export function configPreviewUrl(serverId: number, action: ConfigPreviewAction, 
   setIf(query, 'port', params.port);
   if (params.rules) query.set('rules', JSON.stringify(params.rules));
   if (params.sshSources) query.set('ssh_sources', JSON.stringify(params.sshSources));
+  if (params.openings) query.set('openings', JSON.stringify(params.openings));
   if (params.tool) toolQuery(query, params.tool);
   setIf(query, 'uri', list(params.uris));
   setIf(query, 'key', params.key);

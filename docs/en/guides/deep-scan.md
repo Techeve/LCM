@@ -112,3 +112,12 @@ alone. Lines that were already commented out, and the drop-ins themselves,
 also stay untouched. Every change runs with a backup, `sshd -t` and rollback -
 if sshd rejects the modified file, the previous state is restored immediately.
 Whatever was silenced appears with its line number in the job log.
+
+LCM does not change **Match blocks**. A `Match User root` or `Match Address`
+with `PermitRootLogin` can re-open the login despite the global block. LCM
+therefore also checks the value for a login by root and every occurrence inside
+a Match block, reports file and line and does not record the server as blocked.
+The same applies to SSH hardening: if a Match block still allows
+`PasswordAuthentication yes` - even for a single account - the server does not
+count as hardened. Adjust the block and run the action again. In restricted
+mode the check needs the current LCM helper (reconnect the server).

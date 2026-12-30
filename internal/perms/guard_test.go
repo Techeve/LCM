@@ -172,3 +172,17 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Errorf("%s: %04o, erwartet %04o", path, info.Mode().Perm(), want)
 	}
 }
+
+// Vor dem allerersten Start liegt im Datenverzeichnis nur, was das Paket
+// hinterlegt hat. Das ist kein fremdes Verzeichnis.
+func TestGuardKenntDasVerzeichnisVorDemErstenStart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "self-onboard.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range New(dir, "").Check() {
+		if !f.Fixed {
+			t.Errorf("Fehlalarm: %s", f)
+		}
+	}
+}

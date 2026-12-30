@@ -40,6 +40,9 @@ type Scanner interface {
 	// UpdateDB übernimmt einen neueren Stand der Schwachstellen-Datenbank,
 	// falls es einen gibt. Scans laufen währenddessen weiter (DBRefresher).
 	UpdateDB(ctx context.Context) (DBUpdate, error)
+	// CleanScanCache verwirft die zwischengespeicherten Ergebnisse der
+	// Image-Analyse; die Schwachstellen-Datenbank bleibt.
+	CleanScanCache(ctx context.Context) error
 }
 
 // Target bündelt die Eingaben eines Scans: Distribution, Paketverwaltung und
@@ -231,6 +234,21 @@ func (t *Trivy) UpdateDB(ctx context.Context) (DBUpdate, error) {
 	update, err := t.run.updateDB(ctx)
 	t.ForgetInfo()
 	return update, err
+}
+
+// CleanScanCache leert den Scan-Cache. Trivy legt dort je Image-Schicht ein
+// Ergebnis ab und räumt selbst nie auf. Läuft gerade ein Scan, wartet der
+// Aufruf auf ihn - beide brauchen den Cache.
+func (t *Trivy) CleanScanCache(ctx context.Context) error {
+	if !t.Available() {
+		return fmt.Errorf("trivy nicht verfügbar")
+	}
+	release, err := t.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return t.run.cleanScanCache(ctx)
 }
 
 // ScanImage lässt Trivy ein Container-Image aus der Registry prüfen

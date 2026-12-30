@@ -202,10 +202,10 @@ func New(deps Deps) *fiber.App {
 	eventHub := newEventHub(deps)
 	authCtrl.WithEvents(eventHub)
 	userCtrl := controllers.NewUserController(deps.Users, deps.TOTP, loginGuard).WithEvents(eventHub)
-	apiKeyCtrl := controllers.NewAPIKeyController(deps.APIKeys)
+	apiKeyCtrl := controllers.NewAPIKeyController(deps.APIKeys, deps.Users, loginGuard)
 	systemCtrl := controllers.NewSystemController(deps.System)
-	logsCtrl := controllers.NewLogsController(deps.LogFile, deps.Auth, deps.APIKeys)
-	terminalCtrl := controllers.NewTerminalController(deps.Servers, deps.Auth, deps.APIKeys)
+	logsCtrl := controllers.NewLogsController(deps.LogFile, deps.Auth, deps.APIKeys, deps.Settings)
+	terminalCtrl := controllers.NewTerminalController(deps.Servers, deps.Auth, deps.APIKeys, deps.Settings)
 	serverCtrl := controllers.NewServerController(deps.Servers)
 	jobCtrl := controllers.NewJobController(deps.Jobs, deps.Audit)
 	groupCtrl := controllers.NewGroupController(deps.Groups, deps.Scheduler)
@@ -479,6 +479,10 @@ func New(deps Deps) *fiber.App {
 	servers.Post("/:id/assign-user", middlewares.RequirePermission(domain.PermServersWrite), provCtrl.AssignUser)
 	servers.Post("/:id/remove-user", middlewares.RequirePermission(domain.PermServersWrite), provCtrl.RemoveUser)
 	servers.Post("/:id/sync-users", middlewares.RequirePermission(domain.PermServersWrite), provCtrl.SyncUsers)
+	servers.Get("/:id/system-users", middlewares.RequirePermission(domain.PermServersRead), provCtrl.SystemUsers)
+	// Zusätzlich nur für Admins (ApproveSystemUsers): Der Verwalter, der den
+	// Server angebunden hat, darf die Freigabe nicht selbst erteilen.
+	servers.Post("/:id/system-users/approve", middlewares.RequirePermission(domain.PermServersWrite), provCtrl.ApproveSystemUsers)
 	// Benutzer-Übersicht: die gescannten Linux-Konten des Zielsystems.
 	servers.Get("/:id/users", middlewares.RequirePermission(domain.PermServersRead), provCtrl.ServerUsers)
 	servers.Get("/:id/users/:username/logins", middlewares.RequirePermission(domain.PermServersRead), provCtrl.ServerUserLogins)
@@ -501,6 +505,7 @@ func New(deps Deps) *fiber.App {
 	servers.Post("/:id/ssh-root-login", middlewares.RequirePermission(domain.PermServersWrite), serverCtrl.SetSSHRootLogin)
 	servers.Post("/:id/ssh-port", middlewares.RequirePermission(domain.PermServersWrite), serverCtrl.ChangeSSHPort)
 	servers.Post("/:id/firewall", middlewares.RequirePermission(domain.PermServersWrite), serverCtrl.ConfigureFirewall)
+	servers.Post("/:id/firewall/openings/remove", middlewares.RequirePermission(domain.PermServersWrite), serverCtrl.RemoveFirewallOpenings)
 	servers.Post("/:id/listening-ports/scan", middlewares.RequirePermission(domain.PermServersWrite), serverCtrl.ScanListeningPorts)
 	// Portscan von LCM aus: Ziel ist immer die gespeicherte Adresse des Servers.
 	if deps.PortScans != nil {
@@ -799,6 +804,7 @@ func New(deps Deps) *fiber.App {
 	api.Get("/system/backups", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.ListBackups)
 	api.Post("/system/backups/trigger-now", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.TriggerBackup)
 	api.Patch("/system/backups/settings", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.ConfigureBackups)
+	api.Delete("/system/backups/settings/passphrase", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.RemoveBackupPassphrase)
 	// Restore: hochgeladenes Archiv (auch auf frischer Instanz) oder aus der
 	// Historie (Rollback). Download eines vorhandenen Backups.
 	api.Post("/system/backups/restore-upload", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.RestoreUpload)
@@ -882,7 +888,7 @@ func newEventHub(deps Deps) *controllers.EventHub {
 	if deps.Events == nil {
 		return nil
 	}
-	hub := controllers.NewEventHub(deps.Events, deps.Auth, deps.APIKeys, deps.Servers)
+	hub := controllers.NewEventHub(deps.Events, deps.Auth, deps.APIKeys, deps.Settings, deps.Servers)
 	if deps.System != nil {
 		hub.WithBuildInfo(func() (string, string) {
 			info := deps.System.Info()

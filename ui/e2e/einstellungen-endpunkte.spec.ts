@@ -404,7 +404,9 @@ test.describe('Let\'s Encrypt', () => {
     let bestaetigt = false;
     await page.route('**/api/v1/system/acme', async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
-      const antwort = await route.fetch();
+      // Ohne If-None-Match: Eine 304-Antwort hätte keinen Rumpf, den sich ändern ließe.
+      const { 'if-none-match': _ohne, ...kopf } = route.request().headers();
+      const antwort = await route.fetch({ headers: kopf });
       const koerper = await antwort.json();
       return route.fulfill({ response: antwort, json: { ...koerper, names_changed_notice: { old: ['alt.example.com'], new: ['lcm.example.com'], was_per_name: true } } });
     });

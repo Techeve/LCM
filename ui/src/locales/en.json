@@ -121,6 +121,11 @@
         "createHelpMcp": "Creates a key that only works on the MCP interface. It acts with your rights.",
         "createMeaning": "You see the key exactly once. Copy it to its place right away."
       },
+      "confirm": {
+        "title": "Create key “{name}”?",
+        "message": "Confirm with your current password. The key stays valid after you sign out.",
+        "password": "Your current password"
+      },
       "created": {
         "title": "Key “{name}” created.",
         "text": "Copy it now. LCM only stores a fingerprint and cannot show it to you again.",
@@ -283,6 +288,15 @@
         "impactFile": "File",
         "impactRestore": "Restore",
         "impactRestoreValue": "This state can no longer be restored afterwards"
+      },
+      "forget": {
+        "label": "Remove stored passphrase",
+        "title": "Remove the stored passphrase?",
+        "message": "LCM deletes the passphrase stored in the settings. A passphrase from the environment or a credential remains.",
+        "confirm": "Remove",
+        "done": "Stored passphrase removed",
+        "impactArchives": "Existing backups",
+        "impactArchivesValue": "Backups encrypted with it can still only be opened with it"
       },
       "deleted": "{name} deleted",
       "upload": {
@@ -515,6 +529,7 @@
         "port": "Port",
         "user": "User name (optional)",
         "password": "Password",
+        "passwordHint": "Enter it again after changing server, port, user or encryption.",
         "from": "Sender",
         "fromHint": "With display name: LCM <lcm@example.com>",
         "admins": "Admin recipients",
@@ -2255,11 +2270,14 @@
       "totp_locked": "Too many failed 2FA attempts – please try again later",
       "totp_not_setup": "2FA has not been set up yet",
       "totp_reused": "This 2FA code was just used. Wait a moment until your app shows the next one.",
+      "totp_setup_expired": "The setup has expired. Please start again.",
       "totp_setup_required": "Two-factor authentication is mandatory for your role – set it up first"
     },
     "backup": {
       "database_path": "The archive places the database outside the data directory, so LCM does not restore it.",
+      "directory_unavailable": "The directory of this backup is not available. Create or mount it and delete again.",
       "failed": "The backup failed",
+      "foreign_key": "The key in LCM_ENCRYPTION_KEY does not match this backup, nothing was changed. To restore it, use a fresh installation, either without the variable or with the key of the backup.",
       "incomplete": "The archive contains no database",
       "invalid_archive": "This is not a valid LCM backup archive",
       "invalid_recipient": "Invalid backup recipient key",
@@ -2299,7 +2317,8 @@
     },
     "crowdsec_lapi": {
       "invalid_input": "Invalid CrowdSec LAPI: {detail}",
-      "not_found": "CrowdSec LAPI not found"
+      "not_found": "CrowdSec LAPI not found",
+      "secret_renew": "Enter the password again after changing the address or login"
     },
     "custom_action": {
       "empty": "The custom action contains no command",
@@ -2351,7 +2370,9 @@
       "upgrade_failed": "The event channel could not be opened"
     },
     "firewall": {
-      "invalid_rules": "Invalid firewall rules"
+      "invalid_rules": "Invalid firewall rules",
+      "invalid_opening": "This opening does not exist on the server or LCM cannot remove it",
+      "ssh_forward": "This forward covers the SSH port. LCM may reach the server through it, so LCM does not remove it"
     },
     "group": {
       "agent_update_running": "An agent update is already running for this group",
@@ -2419,7 +2440,10 @@
       "invalid_name": "Invalid package name",
       "invalid_pin_name": "Invalid package name for the pin",
       "invalid_version": "Invalid package version",
+      "held": "The version of this package is frozen by a pin – remove the pin first",
+      "no_inventory": "No package inventory has been recorded for this server yet – refresh the package list first",
       "none_given": "No valid package names were given",
+      "not_installed": "This package is not in the recorded inventory of the server – if the inventory is outdated, refresh the package list",
       "pin_needs_effect": "A pin needs at least one effect (do not remove and/or freeze the version)",
       "pinned": "This package is protected by a pin – remove the pin first",
       "protected": "This package is protected and cannot be removed through LCM",
@@ -2526,9 +2550,11 @@
       "preview_unknown_action": "There is no command preview for this action",
       "probe_failed": "The server could not be reached: {detail}",
       "proxmox_restricted": "Blocked on Proxmox systems – Proxmox manages this itself",
+      "ssh_2fa_unsupported": "SSH 2FA is not supported for this server’s package manager",
       "repair_unsupported": "This repair is not supported for this server’s package manager",
       "repo_not_securable": "This package source is not an unencrypted source of this server",
       "restricted_sudo": "Not available in restricted mode – the action needs a root shell",
+      "shared_groups": "This server also belongs to groups you do not manage – only an administrator can remove it",
       "retry_unavailable": "Retrying is not available on this instance",
       "routeros_unsupported": "Not available for MikroTik RouterOS",
       "unknown_capability": "Unknown capability category",
@@ -2542,12 +2568,16 @@
       "managed": "This account is distributed by LCM – it can only be removed permanently through the Linux user management (locking works here)",
       "protected": "This account is protected and cannot be changed in the user overview",
       "sync_disabled": "Linux user sync is disabled for this server",
+      "system_approval_admin_only": "Only an administrator may approve the users of the System group",
       "unknown": "This account is not listed in the user overview of the server"
     },
     "settings": {
+      "login_user_invalid": "The user name contains characters that are not allowed, such as spaces or semicolons",
+      "backup_passphrase_in_use": "The stored passphrase encrypts the automatic backups – set recipient keys or switch the schedule off first",
       "backup_needs_passphrase": "Automatic backups need recipient keys or a passphrase – set them first",
       "browser_session_mode_invalid": "Browser sign-in only knows “Memory only” and “Session cookie”",
       "invalid_input": "Invalid setting value: {detail}",
+      "mail_password_renew": "Enter the SMTP password again after changing the mail server, port, user or encryption",
       "mail_test_failed": "The test email could not be sent: {detail}",
       "mailer_disabled": "The standard email sending is not enabled",
       "mailer_incomplete": "The SMTP configuration is incomplete – host and sender are required",
@@ -2800,7 +2830,11 @@
     "dsmDiskFailed": "Drive {name} has failed (DSM: {rawState}) - replace it (Storage Manager → HDD/SSD)",
     "dsmDiskSmart": "Drive {name}: SMART reports a problem - prepare a replacement (Storage Manager → HDD/SSD)",
     "dsmDiskBadSectors": "Drive {name}: bad sectors above the warning threshold - prepare a replacement",
-    "dsmDiskWearOut": "Drive {name}: remaining life below the warning threshold - prepare a replacement"
+    "dsmDiskWearOut": "Drive {name}: remaining life below the warning threshold - prepare a replacement",
+    "firewallOpenings": {
+      "one": "1 firewall opening that LCM did not set",
+      "other": "{count} firewall openings that LCM did not set"
+    }
   },
   "setup": {
     "title": "Setup",
@@ -2826,7 +2860,7 @@
       },
       "certificate": {
         "title": "Certificate",
-        "lead": "Without help, LCM has no valid certificate for your own names. Either Let's Encrypt issues one, or a reverse proxy in front of LCM takes care of it."
+        "lead": "Without help, LCM has no valid certificate for your own names. Either Let's Encrypt issues one, or a reverse proxy in front of LCM takes care of it. If you have already set up your own certificate for all names, it is preselected."
       },
       "onboarding": {
         "title": "Adding new servers",
@@ -2880,6 +2914,11 @@
         "title": "LCM is moving to the new address",
         "text": "The interface is now reachable at {address}, and the wizard forwards you there in a moment. If the name changes, you have to sign in again. Then the wizard continues at the step \"Adding new servers\".",
         "now": "Switch now"
+      },
+      "own": {
+        "title": "Own certificate",
+        "text": "It is already set up and covers all names. There is nothing else to do.",
+        "found": "Valid until {date} for {names}, issued by {issuer}. You renew it yourself before it expires."
       }
     },
     "onboarding": {
@@ -3940,15 +3979,17 @@
         "restricted_sudo": "Sudo is restricted on this server, only approved commands run.",
         "no_security_channel": "This server has no security channel of its own, so there are no security-only updates.",
         "nothing_pending": "Nothing to do: no pending updates.",
-        "package_not_installed": "{name} is not installed on this server.",
         "exact_version": "Exactly version {version} is installed, even if it is older.",
+        "removal_checked": "Before removing anything, LCM checks what would be removed along with it. If that includes a protected package or one pinned as “do not remove”, nothing is removed.",
         "config_kept": "Your own configuration files stay unchanged.",
         "autoremove_set_unknown": "Which packages are removed is only known when it runs.",
+        "autoremove_checked": "Before cleaning up, LCM checks what would be removed. If that includes a protected system package or a pinned one, nothing is removed.",
         "pins_enforced": {
           "one": "1 package pin is respected.",
           "other": "{count} package pins are respected."
         },
         "kernel_releases": "These kernels are removed: {releases}.",
+        "kernel_pinned": "{release} stays: {package} is protected by the pin “{pin}”.",
         "reboot_downtime": "The server is unreachable for up to {max_minutes} minutes while it restarts.",
         "snap_snapshot": "Before removing, snap takes a backup of the data.",
         "retry_connection_check": "Only the connection is checked, nothing is changed."
@@ -6036,6 +6077,16 @@
         "remove": "Remove account: {name}",
         "distribute": "Distribute users"
       },
+      "system": {
+        "title": "Users of the System group are waiting for an administrator to approve them",
+        "hint": "Someone without the admin role connected this server. The rules of the System group already apply, its Linux users arrive after approval.",
+        "approve": "Approve",
+        "heading": "Approve the users of the System group?",
+        "message": "LCM creates these accounts with their SSH keys and passwords on the server. Whoever has root there can capture both.",
+        "accounts": "New accounts",
+        "noAccounts": "none at the moment",
+        "done": "Users of the System group approved"
+      },
       "assign": {
         "title": "Assign LCM user",
         "label": "User",
@@ -6705,7 +6756,8 @@
       "vcpuCount": {
         "one": "1 vCPU",
         "other": "{count} vCPUs"
-      }
+      },
+      "firewallOwn": "active, own rules"
     },
     "kernels": {
       "title": "Installed kernels",
@@ -6980,7 +7032,23 @@
       "own": {
         "title": "LCM keeps its own ports open",
         "hint": "They follow the services that are switched on. A rule of your own for one of these ports replaces the release."
-      }
+      },
+      "openings": {
+        "title": "Open although not configured in LCM",
+        "hint": "LCM leaves these openings in place until you remove them. Check first whether a service needs them.",
+        "forwardPort": "Port {port} is forwarded to {toport}",
+        "forwardAddress": "Port {port} is forwarded to {address}",
+        "forwardBoth": "Port {port} is forwarded to {address}, port {toport}",
+        "sourcePort": "Whoever sends from port {entry} may reach every port",
+        "protocol": "The protocol {entry} is allowed completely",
+        "locked": "Stays: LCM may reach the server through it.",
+        "view": "View",
+        "remove": "Remove",
+        "removeHelp": "Removes exactly this opening from the server, immediately and permanently.",
+        "confirm": "Remove the opening on {name}?"
+      },
+      "ownRules": "own rules",
+      "ownRulesHint": "Your own nftables rules already block everything they do not allow. LCM does not manage them. If you enable the firewall here, the rules of LCM apply in addition."
     },
     "install": {
       "title": "Set up security tools",
@@ -7138,7 +7206,8 @@
         "relative": "The path must start with /.",
         "meta": "No special characters or wildcards such as ; | & $ * ? [ ] in the path.",
         "unit": "A service name without spaces, slashes and special characters."
-      }
+      },
+      "restricted": "In restricted mode LCM cannot lock down directories or undo a lock-down. The server needs full rights for that: reconnect it and switch off \"Restricted rights\"."
     },
     "cve": {
       "unused": "unused",
@@ -7302,6 +7371,7 @@
       "firewall_disable_open": "The firewall then filters nothing, all ports are open again. The rules stay saved.",
       "firewall_install": "If the tool is missing, LCM installs {backend} first.",
       "firewall_default_deny": "Everything not allowed is then blocked. Ports {ports} stay open.",
+      "firewall_zone_reset": "The default zone of firewalld is re-set: existing ports, rich rules and services that do not come from these rules are removed. Forward ports, source ports and protocols stay. LCM reports them, and you can remove them one by one afterwards.",
       "firewall_warning": "{detail}",
       "ssh_port_unchanged": "The server already uses port {port}, nothing changes.",
       "ssh_port_verify": "LCM first tests port {port} with a new connection. If that fails, the old port stays.",
@@ -7355,7 +7425,8 @@
       "docker_cve_rescan": "LCM then checks the images again for updates and CVEs.",
       "user_lock": "{user} can no longer log in, not even with a key.",
       "user_unlock": "{user} can log in again.",
-      "user_remove_home": "The account {user} is deleted together with its home directory."
+      "user_remove_home": "The account {user} is deleted together with its home directory.",
+      "firewall_close": "Only this opening is removed, immediately and permanently. What ran through it is no longer reachable afterwards, and LCM cannot restore it."
     }
   }
 }

@@ -80,7 +80,7 @@ export class SetupBackup extends SetupStep {
 
   #passphrase(draft: Draft): TemplateResult | typeof nothing {
     if (!needsPassphrase(draft, this.settings)) return nothing;
-    return passwordField(t('settings.backups.keys.passphrase'), String(draft.backup_passphrase ?? ''), (value) => this.#set('backup_passphrase', value), this._errors.backup_passphrase ?? t('setup.backup.passphraseHint'));
+    return passwordField(t('settings.backups.keys.passphrase'), String(draft.backup_passphrase ?? ''), (value) => this.#set('backup_passphrase', value), t('setup.backup.passphraseHint'), undefined, undefined, this._errors.backup_passphrase);
   }
 
   protected override body(): TemplateResult {

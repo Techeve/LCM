@@ -2,7 +2,7 @@
 // Schutz vor dem Aussperren und die Nutzlast für `POST /servers/:id/firewall`. Die Zeilen selbst teilt sich der Editor
 // mit den Firewall-Regeln der Gruppen (`groups/rule-model`).
 
-import type { FirewallRulePayload, ListeningPort, ServerSecurity, SshSources } from '../../api/servers-security';
+import type { FirewallOpening, FirewallRulePayload, ListeningPort, ServerSecurity, SshSources } from '../../api/servers-security';
 import { splitList } from '../../api/servers-security';
 import { t } from '../../lib/i18n';
 import { emptyFirewallRow, firewallErrors, firewallRules, hasRowErrors, parseFirewall, protoSuffix, type FirewallRow, type FirewallRowErrors } from '../groups/rule-model';
@@ -109,4 +109,16 @@ export function sshPayload(form: SshSourcesForm): SshSources {
 /** Kurzfassung der offenen Ports für die Bestätigung: „22/tcp, 80/tcp, 443/udp“. */
 export function openPortsSummary(rows: readonly FirewallRow[], sshPort: number): string {
   return [`${sshPort}/tcp`, ...rows.map((row) => `${row.port}/${protoSuffix(row.proto)}`)].join(', ');
+}
+
+const FORWARD = /^port=([^:]*):proto=([^:]*):toport=([^:]*):toaddr=(.*)$/;
+
+/** Eine fremde Freigabe in Worten; Unbekanntes steht so da, wie firewalld es nennt. */
+export function openingText(o: FirewallOpening, translate: (key: string, params?: Record<string, string>) => string = t): string {
+  if (o.kind === 'source-port') return translate('serverSecurity.firewall.openings.sourcePort', { entry: o.entry });
+  if (o.kind === 'protocol') return translate('serverSecurity.firewall.openings.protocol', { entry: o.entry });
+  const [, port = '', proto = '', toport = '', address = ''] = FORWARD.exec(o.entry) ?? [];
+  if (!port) return o.entry;
+  const key = address ? (toport ? 'serverSecurity.firewall.openings.forwardBoth' : 'serverSecurity.firewall.openings.forwardAddress') : 'serverSecurity.firewall.openings.forwardPort';
+  return translate(key, { port: `${port}/${proto}`, toport, address });
 }

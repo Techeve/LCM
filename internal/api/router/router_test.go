@@ -98,7 +98,7 @@ func buildTestAppDB(t *testing.T, ratePerMinute int, frontendFS fs.FS, opt func(
 	jobs := services.NewJobService(repositories.NewJobRepository(db)).WithAudit(audit)
 	linuxRepo := repositories.NewLinuxUserRepository(db)
 	servers := services.NewServerService(serverRepo, jobs, audit, cipher, sshx.NewClient())
-	prov := services.NewProvisioningService(linuxRepo, serverRepo, cipher, servers.Connect)
+	prov := services.NewProvisioningService(linuxRepo, serverRepo, cipher, servers.Connect).WithAudit(audit)
 	executor := services.NewExecutor(serverRepo, groupRepo, jobs, audit, prov,
 		services.NewBackupService(repositories.NewDatabaseRepository(db), settingsRepo, t.TempDir(), ":memory:", ""), settingsRepo, servers.Connect)
 	scheduler := services.NewScheduler(groupRepo, settingsRepo, executor)
@@ -437,7 +437,7 @@ func apiKeyRequest(t *testing.T, app *fiber.App, method, path, key, body string)
 func TestAPIKeyAuthentication(t *testing.T) {
 	app := newTestApp(t)
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, app, admin, `{"name":"ci"}`)
+	key := createAPIKey(t, app, admin, `{"name":"ci","current_password":"test-admin-passwort"}`)
 
 	if resp := apiKeyRequest(t, app, "GET", "/api/v1/users", key, ""); resp.StatusCode != 200 {
 		t.Errorf("API-Key-Request: erwartet 200, bekam %d", resp.StatusCode)
@@ -448,7 +448,7 @@ func TestAPIKeyAuthentication(t *testing.T) {
 func TestAPIKeyReadScope(t *testing.T) {
 	app := newTestApp(t)
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
-	readKey := createAPIKey(t, app, admin, `{"name":"monitor","scope":"read"}`)
+	readKey := createAPIKey(t, app, admin, `{"name":"monitor","scope":"read","current_password":"test-admin-passwort"}`)
 
 	// Lesen: erlaubt (RBAC des Admin-Kontexts greift weiterhin).
 	if resp := apiKeyRequest(t, app, "GET", "/api/v1/users", readKey, ""); resp.StatusCode != 200 {
@@ -466,7 +466,7 @@ func TestAPIKeyReadScope(t *testing.T) {
 	}
 
 	// Ungültiger Scope beim Anlegen => 422.
-	resp = doRequest(t, app, "POST", "/api/v1/apikeys", admin, `{"name":"x","scope":"superadmin"}`)
+	resp = doRequest(t, app, "POST", "/api/v1/apikeys", admin, `{"name":"x","scope":"superadmin","current_password":"test-admin-passwort"}`)
 	if resp.StatusCode != 422 {
 		t.Errorf("ungültiger Scope: erwartet 422, bekam %d", resp.StatusCode)
 	}
@@ -476,7 +476,7 @@ func TestAPIKeyReadScope(t *testing.T) {
 func TestAPIKeyRateLimit(t *testing.T) {
 	app := newTestAppWithRateLimit(t, 3)
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, app, admin, `{"name":"limited"}`)
+	key := createAPIKey(t, app, admin, `{"name":"limited","current_password":"test-admin-passwort"}`)
 
 	for i := 1; i <= 3; i++ {
 		if resp := apiKeyRequest(t, app, "GET", "/api/v1/health", key, ""); resp.StatusCode != 200 {
@@ -644,7 +644,7 @@ func TestStilleVerwerfungAbgewiesen(t *testing.T) {
 	}
 	// Positivprobe: befristeter Key entsteht weiterhin.
 	if r := doRequest(t, app, "POST", "/api/v1/apikeys", admin,
-		`{"name":"befristet","expires_in_days":1}`); r.StatusCode != 201 {
+		`{"name":"befristet","expires_in_days":1,"current_password":"test-admin-passwort"}`); r.StatusCode != 201 {
 		t.Errorf("R2-050 Positivprobe: erwartet 201, bekam %d", r.StatusCode)
 	}
 

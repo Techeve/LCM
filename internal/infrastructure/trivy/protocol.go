@@ -24,6 +24,8 @@ const (
 	PathScanImage = "/scan/image"
 	// PathUpdateDB lädt die Schwachstellen-Datenbank.
 	PathUpdateDB = "/db/update"
+	// PathCleanCache leert den Scan-Cache.
+	PathCleanCache = "/cache/clean"
 )
 
 // ImageRequest ist die Anfrage an PathScanImage.

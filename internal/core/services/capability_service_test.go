@@ -669,3 +669,26 @@ func TestAktualisierenHeiltGescheitertePaketliste(t *testing.T) {
 	svc.RecordJob(successJob(JobTypeFullRefresh, zypperRefreshPartialOutput))
 	requireState(t, repo, domain.CapabilityPackages, domain.CapabilityFailed)
 }
+
+// Lehnt der Schutz ein Entfernen ab, fehlt dem Server nichts: Die Kategorie
+// bleibt, wie sie war. Ein gescheiterter Probelauf zählt dagegen.
+func TestAbgelehntesEntfernenMachtPaketeNichtRot(t *testing.T) {
+	cases := []struct {
+		name  string
+		exit  int
+		state string
+	}{
+		{"vom Schutz abgelehnt", domain.ExitRemovalRefused, domain.CapabilityOK},
+		{"Probelauf gescheitert", 1, domain.CapabilityFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, _ := newCapabilityTest(t)
+			svc.RecordJob(successJob(domain.RuleTypeAutoremove, "ok"))
+
+			svc.RecordJob(failedJob(domain.RuleTypeAutoremove, "LCM-FEHLER: Es wurde nichts entfernt.", tc.exit))
+
+			requireState(t, repo, domain.CapabilityPackages, tc.state)
+		})
+	}
+}

@@ -166,3 +166,36 @@ func TestRefreshHardwareIncludesDNS(t *testing.T) {
 		t.Error("dns_test_at wurde nicht gesetzt")
 	}
 }
+
+// Im eingeschränkten Modus darf nur der Helper `sshd -T` aufrufen. Ohne ihn
+// galt jeder solche Server als nicht gehärtet. Ein veralteter Helper kennt die
+// Frage nicht, dann bleibt der bisherige Stand.
+func TestRefreshMisstSSHHaertungEingeschraenkt(t *testing.T) {
+	cases := []struct {
+		name, answer string
+		before, want bool
+	}{
+		{"wirkt", "yes\n", false, true},
+		{"wirkt nicht", "no\n", true, false},
+		{"alter helper", "lcm-helper: unbekanntes kommando: ssh-hardened\n", true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			repo := repositories.NewServerRepository(env.DB())
+			if err := repo.UpdateFields(id, map[string]any{"restricted_sudo": true, "ssh_hardened": c.before}); err != nil {
+				t.Fatal(err)
+			}
+			env.Dialer.Responses["lcm-helper ssh-hardened"] = sshx.FakeResponse{Output: c.answer}
+
+			if _, err := env.Servers.RefreshAll(repositories.ScopeAll(), id, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			waitServerJob(t, env, id, services.JobTypeFullRefresh)
+			if srv, _ := env.Servers.Get(repositories.ScopeAll(), id); srv.SSHHardened != c.want {
+				t.Errorf("gehärtet %v, erwartet %v", srv.SSHHardened, c.want)
+			}
+		})
+	}
+}

@@ -95,6 +95,12 @@ func (r *remoteRunner) updateDB(ctx context.Context) (DBUpdate, error) {
 	return DBUpdate{Output: resp.Output, Updated: resp.Updated}, nil
 }
 
+// cleanScanCache: Ein Sidecar ohne diesen Endpunkt antwortet mit 404.
+func (r *remoteRunner) cleanScanCache(ctx context.Context) error {
+	_, err := r.post(ctx, PathCleanCache, "application/json", []byte("{}"))
+	return err
+}
+
 func (r *remoteRunner) get(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+path, nil)
 	if err != nil {

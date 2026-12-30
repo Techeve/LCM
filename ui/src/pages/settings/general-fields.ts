@@ -32,7 +32,7 @@ export function mailFields(input: InputRenderer, security: string, onSecurity: (
       ${input('mail_port', t('settings.general.mail.port'), { width: 'xs', disabled })}
     </div>
     ${mailSecurityField(security, onSecurity, disabled)} ${input('mail_username', t('settings.general.mail.user'), { disabled })}
-    ${input('mail_password', t('settings.general.mail.password'), { type: 'password', autocomplete: 'new-password', disabled, placeholder: t('settings.form.unchangedSecret') })}
+    ${input('mail_password', t('settings.general.mail.password'), { type: 'password', autocomplete: 'new-password', disabled, placeholder: t('settings.form.unchangedSecret'), hint: t('settings.general.mail.passwordHint') })}
     ${input('mail_from', t('settings.general.mail.from'), { placeholder: 'lcm@example.com', width: 'l', disabled, hint: t('settings.general.mail.fromHint') })}
     ${input('mail_admin_recipients', t('settings.general.mail.admins'), { placeholder: 'admin@example.com', width: 'l', disabled, hint: t('settings.general.mail.adminsHint') })}`;
 }

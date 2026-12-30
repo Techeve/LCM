@@ -329,3 +329,31 @@ func needProc(t *testing.T) {
 		t.Skip("kein /proc - der Test läuft auf Linux (CI)")
 	}
 }
+
+// Scheitert chgrp oder chmod, scheitert auch das Abschotten. Sonst meldete LCM
+// ein offenes Verzeichnis als geschützt.
+func TestGescheitertesAbschottenIstEinFehler(t *testing.T) {
+	needGNUStat(t)
+	dir := filepath.Join(t.TempDir(), "daten")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hardened := &domain.HardenedPath{Path: dir, PrevMode: "755", PrevGroup: "root"}
+	for _, broken := range []string{"chmod", "chgrp"} {
+		bin := t.TempDir()
+		stub := "#!/bin/sh\necho 'Operation not permitted' >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, broken), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, script := range map[string]string{
+			"abschotten":   hardenScript(dir, otherGroup(t, pathStat(t, dir)), ""),
+			"zurücknehmen": restoreScript(hardened),
+		} {
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Errorf("%s ohne %s gilt als gelungen:\n%s", name, broken, out)
+			}
+		}
+	}
+}

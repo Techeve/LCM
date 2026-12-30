@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -77,6 +78,20 @@ func LoadOrCreateMasterKey(dataDir string) (key []byte, source KeySource, err er
 		return nil, "", err
 	}
 	return key, SourceGenerated, nil
+}
+
+// EnvKeyConflicts meldet, ob LCM_ENCRYPTION_KEY gesetzt ist und nicht den
+// Schlüssel aus keyFile (Inhalt einer lcm.key) nennt. Die Variable hat Vorrang,
+// eine Datenbank zu keyFile wäre dann nicht lesbar. Lässt sich einer der beiden
+// Werte nicht lesen, gilt das als Widerspruch.
+func EnvKeyConflicts(keyFile []byte) bool {
+	env := os.Getenv(EnvKeyName)
+	if env == "" {
+		return false
+	}
+	envKey, envErr := decodeKey(env)
+	fileKey, fileErr := decodeKey(string(keyFile))
+	return envErr != nil || fileErr != nil || subtle.ConstantTimeCompare(envKey, fileKey) != 1
 }
 
 // CredentialStale meldet, dass der Schlüssel aus der Datei kam, obwohl ein

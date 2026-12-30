@@ -19,6 +19,7 @@ var (
 	reNftDport   = regexp.MustCompile(`\b(tcp|udp) dport (\{[^}]*\}|[^ ]+)`)
 	reNftSaddr   = regexp.MustCompile(`\bip6? saddr (\{[^}]*\}|[^ ]+)`)
 	reNftComment = regexp.MustCompile(` comment "([^"]*)"$`)
+	reNftDropAll = regexp.MustCompile(`^(?:counter (?:packets \d+ bytes \d+ )?)?(?:drop|reject)\b`)
 	reNftJump    = regexp.MustCompile(`\b(?:jump|goto) ([^ ]+)`)
 )
 
@@ -49,6 +50,35 @@ func nftChains(out string) (chains map[string][]string, inputs []string) {
 		}
 	}
 	return chains, inputs
+}
+
+// nftOwnDrop meldet, ob eine Tabelle des Betreibers eingehend sperrt, was sie
+// nicht freigibt: per Vorgabe der Kette oder mit einer letzten Regel ohne
+// Bedingung. Nur für IPv6 genügt nicht, und LCMs eigene Tabelle zählt hier
+// nicht (nftablesActiveFromOutput).
+func nftOwnDrop(out string) bool {
+	table, last := "", ""
+	input := false
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, "table "):
+			table = strings.TrimSuffix(strings.TrimPrefix(line, "table "), " {")
+		case strings.HasPrefix(line, "type filter "):
+			input = strings.Contains(line, " hook input ") && table != "inet lcm" && !strings.HasPrefix(table, "ip6 ")
+			if input && strings.Contains(line, "policy drop;") {
+				return true
+			}
+		case line == "}":
+			if input && reNftDropAll.MatchString(last) {
+				return true
+			}
+			input, last = false, ""
+		default:
+			last = line
+		}
+	}
+	return false
 }
 
 // nftInputLines sammelt die Regeln, die eingehende Pakete durchlaufen: die

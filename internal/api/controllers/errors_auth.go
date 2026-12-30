@@ -15,6 +15,7 @@ var (
 	errPasswordLocked     = apierr.Define(429, "auth.password_locked", "too many failed password attempts, try again later")
 	errTOTPReused         = apierr.Define(401, "auth.totp_reused", "this 2FA code was already used, wait for the next one")
 	errTOTPNotSetup       = apierr.Define(409, "auth.totp_not_setup", "2FA has not been set up yet")
+	errTOTPSetupExpired   = apierr.Define(409, "auth.totp_setup_expired", "the 2FA setup has expired, start again")
 	errTOTPAlreadyOn      = apierr.Define(409, "auth.totp_already_enabled", "2FA is already enabled")
 	errPasswordIncorrect  = apierr.Define(401, "auth.password_incorrect", "the current password is incorrect")
 	errPasswordForEmail   = apierr.Define(401, "auth.password_required_for_email", "the current password is required to change the email address")
@@ -63,6 +64,7 @@ var twoFactorErrors = []sentinelCode{
 	{services.ErrTOTPInvalid, errTOTPInvalid},
 	{services.ErrTOTPNotSetup, errTOTPNotSetup},
 	{services.ErrTOTPAlreadyOn, errTOTPAlreadyOn},
+	{services.ErrTOTPSetupExpired, errTOTPSetupExpired},
 }
 
 // activationErrors ordnet die Fehler der Aktivierungslinks zu.

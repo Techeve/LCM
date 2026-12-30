@@ -656,7 +656,11 @@ type Backup struct {
 	ID        uint      `gorm:"primarykey" json:"id"`
 	CreatedAt time.Time `json:"created_at"`
 
-	FileName  string `gorm:"not null" json:"file_name"`
+	FileName string `gorm:"not null" json:"file_name"`
+	// Dir ist das Verzeichnis, in dem die Sicherung angelegt wurde - die
+	// Einstellung kann sich später ändern. Leer bei Einträgen aus früheren
+	// Versionen, deren Datei nicht gefunden wurde.
+	Dir       string `json:"-"`
 	SizeBytes int64  `json:"size_bytes"`
 	Trigger   string `json:"trigger"` // "scheduler" oder Username
 	// Encryption sagt, womit sich das Archiv öffnen lässt: mit der Passphrase

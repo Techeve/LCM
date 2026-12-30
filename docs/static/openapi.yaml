@@ -360,6 +360,7 @@ paths:
 
 
         Nur mit Browser-Sitzung: Mit API-Key antwortet der Aufruf mit 400 `apikey.needs_session`.
+        Verlangt das aktuelle Passwort (`current_password`) mit derselben Fehlversuchs-Sperre wie beim Passwortwechsel.
 
         Benötigte Berechtigung: `apikeys:manage`.'
       requestBody:
@@ -368,6 +369,9 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+              - name
+              - current_password
               properties:
                 name:
                   type: string
@@ -375,15 +379,19 @@ paths:
                   type: string
                 expires_in_days:
                   type: integer
+                current_password:
+                  type: string
       security:
       - sessionAuth: []
       responses:
         '200':
           description: Erfolgreich.
         '401':
-          description: Nicht angemeldet.
+          description: Nicht angemeldet oder das aktuelle Passwort ist falsch.
         '403':
           description: Keine Berechtigung.
+        '429':
+          description: Zu viele falsche Passworteingaben.
   /api/v1/apikeys/{id}:
     delete:
       tags:
@@ -634,6 +642,7 @@ paths:
       - Auth
       summary: Enable T O T P
       operationId: authCtrl_EnableTOTP
+      description: 'Bestätigt die Einrichtung mit einem Code. Älter als 15 Minuten: 409 `auth.totp_setup_expired`, die Einrichtung beginnt neu.'
       requestBody:
         required: true
         content:
@@ -4920,7 +4929,8 @@ paths:
       summary: Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem Löschen.
       operationId: serverCtrl_Decommission
       description: 'Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem
-        Löschen. Ohne purge wird der Server nur aus dem LCM entfernt.
+        Löschen. Ohne purge wird der Server nur aus dem LCM entfernt. Wer nicht alle Gruppen des
+        Servers verwaltet (außer der System-Gruppe), bekommt 403 `server.shared_groups`.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -6292,6 +6302,36 @@ paths:
           description: Nicht angemeldet.
         '403':
           description: Keine Berechtigung.
+  /api/v1/servers/{id}/firewall/openings/remove:
+    post:
+      tags:
+      - Server
+      summary: Fremde Freigaben der firewalld-Zone entfernen.
+      operationId: serverCtrl_RemoveFirewallOpenings
+      description: 'Body {openings:[{kind,entry}]} mit kind forward-port|source-port|protocol und entry wie firewall-cmd ihn ausgibt - GET /servers/{id} nennt sie unter firewall_openings. Entfernt genau diese, dauerhaft und zur Laufzeit; eine Weiterleitung des SSH-Ports lehnt LCM ab. Asynchroner Job, Antwort 202 {status, job_id, job_name}.
+
+
+        Benötigte Berechtigung: `servers:write`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '202':
+          description: Job gestartet ({status, job_id, job_name}).
+        '400':
+          description: Keine gültige Freigabe oder kein firewalld.
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+        '409':
+          description: Die Weiterleitung erfasst den SSH-Port, oder ein Job läuft bereits.
   /api/v1/servers/{id}/harden-ssh:
     post:
       tags:
@@ -6650,7 +6690,8 @@ paths:
       description: 'Entfernt automatisch installierte Pakete, die von keinem anderen
         Paket mehr benötigt werden (verwaiste Abhängigkeiten) - `apt autoremove`,
         `dnf autoremove`, zypper `packages --unneeded`, pacman-Orphans. Asynchroner
-        Job (202 {status, job_id, job_name}).
+        Job (202 {status, job_id, job_name}). Wäre ein geschütztes Systempaket
+        dabei, wird nichts entfernt und der Job schlägt fehl.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -6948,7 +6989,7 @@ paths:
       summary: Entfernt die nicht mehr benötigten Kernel samt ihrer Begleitpakete.
       operationId: serverCtrl_RemoveOldKernels
       description: 'Entfernt die nicht mehr benötigten Kernel samt ihrer Begleitpakete. Laufender Kernel,
-        neuere und eine Rückfallebene bleiben erhalten; der Aufruf braucht keine Liste.
+        neuere und eine Rückfallebene bleiben erhalten; der Aufruf braucht keine Liste. Nähme apt dabei ein angepinntes oder geschütztes Paket mit, wird nichts entfernt und der Job schlägt fehl.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -6979,7 +7020,9 @@ paths:
       description: 'Body {names:[…]}. Deinstalliert gezielt die genannten Pakete
         (`apt remove` und Pendants). Kritische Systempakete (SSH-Server, sudo,
         Paketverwaltung, Kernel, libc …) sind geschützt und werden mit 422
-        abgelehnt. Asynchroner Job (202 {status, job_id, job_name}).
+        abgelehnt. Asynchroner Job (202 {status, job_id, job_name}). Nähme die
+        Paketverwaltung ein geschütztes oder mit „nicht entfernen" angepinntes
+        Paket mit, entfernt der Job nichts und endet als Fehler.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -8176,6 +8219,58 @@ paths:
       - sessionAuth: []
       - apiKeyAuth: []
       description: 'Benötigte Berechtigung: `servers:write`.'
+      responses:
+        '200':
+          description: Erfolgreich.
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+  /api/v1/servers/{id}/system-users:
+    get:
+      tags:
+      - Server
+      summary: Ob die Linux-Benutzer der System-Gruppe auf die Freigabe warten.
+      operationId: provCtrl_SystemUsers
+      description: 'Ob die Linux-Benutzer der System-Gruppe auf diesem Server auf die Freigabe durch einen Admin warten (`pending`) und ob das eigene Konto sie erteilen darf (`may_approve`). Die Namen der wartenden Benutzer (`linux_users`) bekommt nur ein Admin.
+
+
+        Benötigte Berechtigung: `servers:read`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          description: Erfolgreich.
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+  /api/v1/servers/{id}/system-users/approve:
+    post:
+      tags:
+      - Server
+      summary: Gibt die Linux-Benutzer der System-Gruppe für den Server frei.
+      operationId: provCtrl_ApproveSystemUsers
+      description: 'Gibt die Linux-Benutzer der System-Gruppe für einen Server frei, den jemand ohne Admin-Rolle angebunden hat, und verteilt sie.
+
+
+        Benötigte Berechtigung: `servers:write`, zusätzlich nur für Admins.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           description: Erfolgreich.
@@ -9466,7 +9561,7 @@ paths:
       description: 'Bereitet die Wiederherstellung aus einem HOCHGELADENEN Archiv vor. Damit lässt sich
         ein Backup auch auf einer frischen/leeren Instanz einspielen (nach Anmeldung mit dem Admin-Konto).
         Multipart: Feld "archive" + "passphrase" - im Passphrase-Feld steht bei Empfänger-verschlüsselten
-        Archiven der private age-Schlüssel (AGE-SECRET-KEY-1…).
+        Archiven der private age-Schlüssel (AGE-SECRET-KEY-1…). Passt `LCM_ENCRYPTION_KEY` nicht zum Schlüssel des Archivs: 400 `backup.foreign_key`.
 
 
         Benötigte Berechtigung: `backups:manage`.'
@@ -9526,6 +9621,28 @@ paths:
       responses:
         '200':
           description: Erfolgreich.
+        '401':
+          description: Nicht angemeldet.
+        '403':
+          description: Keine Berechtigung.
+  /api/v1/system/backups/settings/passphrase:
+    delete:
+      tags:
+      - System
+      summary: Entfernt die gespeicherte Backup-Passphrase.
+      operationId: opsCtrl_RemoveBackupPassphrase
+      description: |-
+        Entfernt die in den Einstellungen gespeicherte Passphrase. Passphrasen aus Umgebung oder Credential bleiben. Abgelehnt (400), solange der eingeschaltete Zeitplan keinen anderen Verschlüsselungsweg hat.
+
+        Benötigte Berechtigung: `backups:manage`.
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Entfernt.
+        '400':
+          description: Zeitplan ohne anderen Verschlüsselungsweg.
         '401':
           description: Nicht angemeldet.
         '403':
@@ -9704,7 +9821,7 @@ paths:
         Stand).
       operationId: opsCtrl_RestoreBackup
       description: 'Bereitet die Wiederherstellung aus einem Backup der Historie vor (Rollback auf einen
-        früheren Stand). Passphrase im Body.
+        früheren Stand). Passphrase im Body. Passt `LCM_ENCRYPTION_KEY` nicht zum Schlüssel des Archivs: 400 `backup.foreign_key`.
 
 
         Benötigte Berechtigung: `backups:manage`.'

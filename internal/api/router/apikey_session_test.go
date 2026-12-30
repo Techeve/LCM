@@ -13,7 +13,7 @@ import (
 func TestAPISchluesselNurMitSitzung(t *testing.T) {
 	app := newTestApp(t)
 	session := loginToken(t, app, "admin", "test-admin-passwort")
-	r := doRequest(t, app, "POST", "/api/v1/apikeys", session, `{"name":"skript"}`)
+	r := doRequest(t, app, "POST", "/api/v1/apikeys", session, `{"name":"skript","current_password":"test-admin-passwort"}`)
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("anlegen mit sitzung: %d", r.StatusCode)
 	}

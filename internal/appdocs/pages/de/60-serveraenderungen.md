@@ -274,6 +274,10 @@ LCM benutzt das vorhandene Werkzeug - `ufw`, `firewalld` oder `nftables` - und
 öffnet die freigegebenen Ports dort. Bei nftables liegt die eigene Regeldatei
 unter `/etc/nftables.d/lcm.nft`.
 
+Bei firewalld setzt LCM die Ports, Rich-Rules und Dienste der Standard-Zone
+neu. Port-Weiterleitungen, Quell-Ports und Protokolle entfernt es nur, wenn du
+das am Server bestätigst.
+
 ```sh
 ufw status numbered && ufw delete <nummer>          # ufw
 firewall-cmd --permanent --remove-port=<port>/tcp && firewall-cmd --reload

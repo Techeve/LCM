@@ -256,7 +256,8 @@ export function agentCommands(
     repo: 'curl -fsSL https://repo.techeve.de/setup.sh | sudo sh',
     install: INSTALL_COMMANDS[system],
     enroll,
-    manual: `${agentDownload(location.origin, downloadPin)} && sudo chmod +x /usr/local/bin/lcm-agent && ${enroll}`,
+    // Voller Pfad: Auf der RHEL-Familie sucht sudo nicht in /usr/local/bin.
+    manual: `${agentDownload(location.origin, downloadPin)} && sudo chmod +x /usr/local/bin/lcm-agent && ${enroll.replace('sudo lcm-agent', 'sudo /usr/local/bin/lcm-agent')}`,
   };
 }
 

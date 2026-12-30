@@ -60,12 +60,44 @@ func TestCrowdSecLapiValidation(t *testing.T) {
 func TestCrowdSecLapiEditKeepsPassword(t *testing.T) {
 	svc, _ := newSettingsService(t)
 	lapi, _ := svc.SaveCrowdSecLapi(lapiInput("A", "http://10.0.0.1:8080"), "admin")
-	if _, err := svc.SaveCrowdSecLapi(services.CrowdSecLapiInput{ID: lapi.ID, Name: "A neu", URL: lapi.URL, Login: "anderer"}, "admin"); err != nil {
+	if _, err := svc.SaveCrowdSecLapi(services.CrowdSecLapiInput{ID: lapi.ID, Name: "A neu", URL: lapi.URL + "/", Login: lapi.Login}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _ := svc.CrowdSecConfig(lapi.ID, true)
-	if cfg.LapiLogin != "anderer" || cfg.LapiPassword != "geheim" {
+	if cfg.LapiPassword != "geheim" {
 		t.Errorf("nach dem bearbeiten: %+v", cfg)
+	}
+}
+
+// TestCrowdSecLapiTargetChangeNeedsPassword: Eine andere Adresse oder ein
+// anderer Login bekommt nie das gespeicherte Passwort.
+func TestCrowdSecLapiTargetChangeNeedsPassword(t *testing.T) {
+	svc, _ := newSettingsService(t)
+	lapi, _ := svc.SaveCrowdSecLapi(lapiInput("A", "http://10.0.0.1:8080"), "admin")
+	edit := func(url, login, password string) error {
+		_, err := svc.SaveCrowdSecLapi(services.CrowdSecLapiInput{ID: lapi.ID, Name: "A", URL: url, Login: login, Password: password}, "admin")
+		return err
+	}
+	for name, target := range map[string][2]string{
+		"anderer host":   {"http://10.0.0.2:8080", lapi.Login},
+		"anderer port":   {"http://10.0.0.1:9090", lapi.Login},
+		"anderes schema": {"https://10.0.0.1:8080", lapi.Login},
+		"anderer pfad":   {"http://10.0.0.1:8080/lapi", lapi.Login},
+		"anderer login":  {lapi.URL, "anderer"},
+	} {
+		if err := edit(target[0], target[1], ""); !errors.Is(err, services.ErrCrowdSecLapiSecretRenew) {
+			t.Errorf("%s ohne passwort: %v", name, err)
+		}
+	}
+	cfg, _ := svc.CrowdSecConfig(lapi.ID, true)
+	if cfg.LapiURL != lapi.URL || cfg.LapiLogin != lapi.Login {
+		t.Errorf("abgelehnte änderung gespeichert: %+v", cfg)
+	}
+	if err := edit("http://10.0.0.2:8080", "anderer", "neu"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := svc.CrowdSecConfig(lapi.ID, true); cfg.LapiURL != "http://10.0.0.2:8080" || cfg.LapiPassword != "neu" {
+		t.Errorf("mit neuem passwort: %+v", cfg)
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 // den laufenden Kernel gewechselt haben - deshalb sitzt die Sicherung auch
 // im Skript, nicht nur davor.
 func TestRemoveKernelsScriptGuardsRunning(t *testing.T) {
-	script := removeKernelsScript([]string{"6.1.0-10-amd64", "6.1.0-11-amd64"})
+	script := removeKernelsScript([]string{"6.1.0-10-amd64", "6.1.0-11-amd64"}, nil)
 
 	if !strings.Contains(script, "RUNNING=$(uname -r)") {
 		t.Errorf("das Skript fragt den laufenden Kernel nicht ab:\n%s", script)
@@ -28,11 +28,6 @@ func TestRemoveKernelsScriptGuardsRunning(t *testing.T) {
 		if !strings.Contains(script, rel) {
 			t.Errorf("Fassung %q fehlt im Skript:\n%s", rel, script)
 		}
-	}
-	// Begleitpakete unter dem verkuerzten Namen (Ubuntu: linux-headers-6.8.0-40)
-	// muessen mitgehen - sonst bleibt der groesste Teil liegen.
-	if !strings.Contains(script, "BASE=${REL%-*}") {
-		t.Errorf("die verkuerzte Fassung fuer Header/Tools fehlt:\n%s", script)
 	}
 }
 

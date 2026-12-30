@@ -64,6 +64,7 @@ const ACTIONS: Record<string, InsightAction> = {
   repoWarning: REPOSITORIES,
   aptWarning: REPOSITORIES,
   deepScanWarnings: DEEP_SCAN,
+  firewallOpenings: SECURITY,
 };
 
 /** Die passende Stelle zum Befund; ohne Befund oder ohne `jobs:read` für den Reiter Jobs führt der Link zur Übersicht des Servers. */

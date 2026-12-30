@@ -40,6 +40,8 @@ eine Regel nutzt.
 Verschlüsselung) oder den SMTP-Benutzer, gibst du Passwort bzw. URL neu ein. Das
 gespeicherte Geheimnis geht so nie an ein anderes Ziel.
 
+Dasselbe gilt für den Standard-E-Mail-Versand unter *Einstellungen → Allgemein*.
+
 ### Webhook-Ziel im eigenen Netz
 
 Ein öffentlicher Dienst wie Teams bringt sein Zertifikat mit - bei einem

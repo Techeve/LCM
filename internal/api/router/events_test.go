@@ -132,7 +132,7 @@ func closedWith(t *testing.T, ch <-chan map[string]any, end <-chan error) int {
 func TestEventsOriginPruefung(t *testing.T) {
 	s := startEventsServer(t)
 	token := loginToken(t, s.app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, s.app, token, `{"name":"ereignisse"}`)
+	key := createAPIKey(t, s.app, token, `{"name":"ereignisse","current_password":"test-admin-passwort"}`)
 	own := "http://" + s.host
 	query := func() string { return "?ticket=" + s.ticketFor(t, token) }
 
@@ -205,7 +205,7 @@ func TestEventsFahrkarteGiltEinmalUndNurMitSitzung(t *testing.T) {
 		t.Errorf("Fahrkarte ohne Anmeldung: %d", r.StatusCode)
 	}
 	admin := loginToken(t, s.app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, s.app, admin, `{"name":"ereignisse"}`)
+	key := createAPIKey(t, s.app, admin, `{"name":"ereignisse","current_password":"test-admin-passwort"}`)
 	b := newBrowser(t, s.app)
 	r := b.do("POST", "/api/v1/events/ticket", "", map[string]string{"X-API-Key": key})
 	if r.StatusCode != 400 || decodeMap(t, r)["code"] != "events.ticket_needs_session" {
@@ -265,7 +265,7 @@ func TestEventsWechselDesSitzungswegsSchliesstAlles(t *testing.T) {
 	t.Cleanup(func() { _ = s.app.Shutdown() })
 
 	admin := loginToken(t, s.app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, s.app, admin, `{"name":"ereignisse"}`)
+	key := createAPIKey(t, s.app, admin, `{"name":"ereignisse","current_password":"test-admin-passwort"}`)
 	conn, _, err := s.dialSession(t, admin)
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +409,7 @@ func TestEventsAbmeldungUndRollenwechselSchliessen(t *testing.T) {
 func TestEventsGrenzeJeSitzung(t *testing.T) {
 	s := startEventsServer(t)
 	token := loginToken(t, s.app, "admin", "test-admin-passwort")
-	key := createAPIKey(t, s.app, token, `{"name":"ereignisse"}`)
+	key := createAPIKey(t, s.app, token, `{"name":"ereignisse","current_password":"test-admin-passwort"}`)
 
 	open := func(conn *websocket.Conn, err error) (<-chan map[string]any, <-chan error) {
 		if err != nil {
@@ -433,4 +433,30 @@ func TestEventsGrenzeJeSitzung(t *testing.T) {
 	conn, _, err := s.dial(http.Header{"X-API-Key": {key}}, "")
 	ch, _ = open(conn, err)
 	nextFrame(t, ch, "hello")
+}
+
+// TestEventsFahrkarteImPflichtschritt: Wird 2FA Pflicht, nachdem die Fahrkarte
+// ausgestellt ist, öffnet sie keine Verbindung mehr.
+func TestEventsFahrkarteImPflichtschritt(t *testing.T) {
+	s := startEventsServer(t)
+	admin := loginToken(t, s.app, "admin", "test-admin-passwort")
+	if r := doRequest(t, s.app, "POST", "/api/v1/users", admin,
+		`{"username":"ohne-2fa","password":"Anker5-Leuchtturm!Wind","roles":["manager"]}`); r.StatusCode != 201 {
+		t.Fatalf("user anlegen: %d", r.StatusCode)
+	}
+	if err := s.db.Model(&domain.User{}).Where("username = ?", "ohne-2fa").Update("must_change_password", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	ticket := s.ticketFor(t, loginToken(t, s.app, "ohne-2fa", "Anker5-Leuchtturm!Wind"))
+	if r := doRequest(t, s.app, "PATCH", "/api/v1/settings/global", admin, `{"require_2fa_roles":"manager"}`); r.StatusCode != 200 {
+		t.Fatalf("2FA-Pflicht setzen: %d", r.StatusCode)
+	}
+	conn, resp, err := s.dial(originHeader("http://"+s.host), "?ticket="+ticket)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("die Fahrkarte öffnet im Pflichtschritt noch den Ereigniskanal")
+	}
+	if resp.StatusCode != 401 {
+		t.Errorf("Status %d, erwartet 401", resp.StatusCode)
+	}
 }

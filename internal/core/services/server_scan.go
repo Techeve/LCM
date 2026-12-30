@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -129,6 +130,9 @@ type scanResult struct {
 	RouterOSLatestVersion   string
 	RouterOSUpdateAvailable bool
 	Output                  string // gesammelter Konsolen-Output für das Job-Protokoll
+	// Err: Die Verbindung riss ab, oder der Kern der Bestandsaufnahme kam nicht
+	// an. Dann fehlen Angaben, und der gespeicherte Stand muss bleiben.
+	Err error
 	// UpdateCheckError: Die Update-Prüfung ist gescheitert, der Stand ist unbekannt.
 	UpdateCheckError string
 }
@@ -140,15 +144,20 @@ type scanResult struct {
 // Kommandos brauchen root; im eingeschränkten Modus (restricted) laufen die
 // privilegierten Scan-Kommandos über die sudo-Whitelist statt über einen
 // root-Shell-Wrap. Einzelne fehlschlagende Kommandos brechen den Scan nicht
-// ab - was lesbar ist, wird übernommen.
+// ab - was lesbar ist, wird übernommen. Reißt die Verbindung ab, sagt das Err.
 func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResult {
 	res := &scanResult{}
 	var log strings.Builder
+	var last error // Transportfehler des letzten Kommandos
 
 	run := func(label, cmd string) string {
 		out, code, err := conn.Run(cmd)
+		last = err
 		log.WriteString("$ " + cmd + "\n")
 		if err != nil {
+			if scanCore[label] {
+				res.Err = err
+			}
 			log.WriteString("(transportfehler: " + err.Error() + ")\n")
 			return ""
 		}
@@ -258,8 +267,30 @@ func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResu
 	// eingeschränkten Modus vollständig.
 	scanTimeState(res, run)
 
+	if res.Err == nil {
+		res.Err = connectionLost(conn, last)
+	}
 	res.Output = log.String()
 	return res
+}
+
+// scanCore sind die Kommandos, ohne deren Antwort die Bestandsaufnahme nichts
+// taugt. Ein Agent kann nach einem Abriss mitten im Scan wieder antworten.
+var scanCore = map[string]bool{"os": true, "pkgmgr": true, "packages": true}
+
+// connectionLost unterscheidet eine abgerissene Verbindung von einem einzelnen
+// Kommando, das nicht zurückkam: last ist der Fehler des letzten Kommandos.
+func connectionLost(conn sshx.Conn, last error) error {
+	if last == nil {
+		return nil
+	}
+	_, _, err := conn.Run("true")
+	return err
+}
+
+// scanInterrupted ist die Meldung zu scanResult.Err.
+func scanInterrupted(cause error) error {
+	return fmt.Errorf("die Verbindung brach während der Bestandsaufnahme ab, der bisherige Stand bleibt: %w", cause)
 }
 
 // detectPackageManager ermittelt die auf dem Zielsystem vorhandene
@@ -344,7 +375,10 @@ func scanPackagesAndRepos(mgr string, run func(label, cmd string) string) ([]dom
 	case pkgDnf:
 		pkgs = parseRPMList(run("packages", rpmInstalledCommand))
 		var list string
-		list, problem = upgradeList(run, dnfBin(mgr)+" -q list --upgrades")
+		// -y: Bei Quellen mit signierten Metadaten (repo_gpgcheck, etwa CrowdSec)
+		// fragt dnf je Benutzer nach dem Schlüssel und bräche ohne Antwort ab. Er
+		// landet nur im Zwischenspeicher des Benutzers, nicht im System.
+		list, problem = upgradeList(run, dnfBin(mgr)+" -q -y list --upgrades")
 		applyDnfUpgrades(pkgs, list)
 	case pkgZypper:
 		pkgs = parseRPMList(run("packages", rpmInstalledCommand))

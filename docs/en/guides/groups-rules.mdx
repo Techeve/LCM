@@ -103,7 +103,8 @@ really want **only SSH** open, say so explicitly with the empty list `[]`.
 
 - **Update all packages / Security updates / Update specific packages** -
   package upgrade via the detected package manager; "Update specific packages"
-  updates individual packages.
+  updates individual packages; whatever is not installed on a server or is
+  frozen by a pin is skipped there and named in the job.
 - **Refresh package list** - reloads the package lists and records the
   inventory; installs nothing.
 - **Remove unneeded packages** - removes packages nothing needs any more
@@ -260,6 +261,10 @@ system sync); its rules and schedules cannot be deleted, and the schedules can
 only be switched on and off and run by hand. Its schedules
 run on **all** servers - regardless of group membership. For details
 see [Monitoring](/en/guides/monitoring/).
+
+Every new server joins the System group. Its Linux users reach a server that was
+connected by someone without the admin role only after
+[an admin approves them](/en/guides/linux-users/#approval-for-the-system-group).
 
 ## All schedules in one place
 

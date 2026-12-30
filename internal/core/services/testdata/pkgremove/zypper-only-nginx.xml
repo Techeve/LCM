@@ -1,0 +1,8 @@
+<?xml version='1.0'?>
+<stream>
+<install-summary download-size="0" space-usage-diff="-4194304" packages-to-change="1">
+<to-remove>
+<solvable type="package" name="nginx" edition="1.27.2-1.1" arch="x86_64" repository="@System" summary="A HTTP server"/>
+</to-remove>
+</install-summary>
+</stream>

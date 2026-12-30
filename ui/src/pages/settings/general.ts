@@ -104,6 +104,7 @@ export class SettingsGeneral extends SettingsForm {
   }
 
   protected override fieldForCode(code: string): string | undefined {
+    if (code === 'settings.mail_password_renew') return 'mail_password';
     return code === 'settings.mailer_incomplete' ? 'mail_host' : undefined;
   }
 

@@ -65,6 +65,39 @@ lcm_expire_account() {
   fi
   echo "LCM-WARNUNG: Ohne usermod und chage (Paket shadow) laeuft $1 nicht ab; das Passwort ist gesperrt."
 }
+# Sperren und Freigeben aus der Benutzer-Uebersicht gelten nur fuer lokale
+# Konten: usermod und chage kennen Konten aus LDAP, SSSD oder Winbind nicht.
+lcm_is_local_account() { awk -F: -v u="$1" '$1==u{found=1} END{exit !found}' /etc/passwd 2>/dev/null; }
+lcm_shadow_field() { awk -F: -v u="$1" -v f="$2" '$1==u{print $f}' /etc/shadow 2>/dev/null; }
+# lcm_disable_account <name>: Passwort gesperrt UND Konto abgelaufen - erst das
+# Ablaufdatum sperrt auch die Anmeldung per Schluessel. Offene Sitzungen enden
+# in jedem Fall; ein zweites Konto mit UID 0 behaelt sie, seine Prozesse sind
+# von denen root nicht zu unterscheiden.
+lcm_disable_account() {
+  lcm_rc=0
+  if lcm_is_local_account "$1"; then
+    lcm_lock_password "$1" || lcm_rc=1
+    lcm_expire_account "$1" >/dev/null || lcm_rc=1
+    [ "$(lcm_shadow_field "$1" 8)" = 1 ] || { echo "LCM: $1 laeuft nicht ab, Schluessel-Login bleibt moeglich. Paket shadow pruefen." >&2; lcm_rc=1; }
+  else
+    echo "LCM: $1 ist kein lokales Konto - bitte im Verzeichnisdienst (LDAP/AD) sperren." >&2
+    lcm_rc=1
+  fi
+  [ "$(id -u "$1")" = 0 ] || lcm_end_sessions "$1" || lcm_rc=1
+  return "$lcm_rc"
+}
+# lcm_enable_account <name>: hebt Passwortsperre und Ablaufdatum auf. usermod -U
+# lehnt Konten ohne Passwort ab; ein Fehler ist nur ein weiterhin gesperrter
+# Passwort-Hash.
+lcm_enable_account() {
+  lcm_is_local_account "$1" || { echo "LCM: $1 ist kein lokales Konto - bitte im Verzeichnisdienst (LDAP/AD) freigeben." >&2; return 1; }
+  usermod -U "$1" >/dev/null 2>&1 || passwd -u "$1" >/dev/null 2>&1
+  usermod -e '' "$1" >/dev/null 2>&1 || chage -E -1 "$1" >/dev/null 2>&1
+  lcm_rc=0
+  case $(lcm_shadow_field "$1" 2) in '!'*'$'*) echo "LCM: Das Passwort von $1 liess sich nicht entsperren." >&2; lcm_rc=1 ;; esac
+  [ -z "$(lcm_shadow_field "$1" 8)" ] || { echo "LCM: $1 ist weiterhin abgelaufen. Paket shadow pruefen." >&2; lcm_rc=1; }
+  return "$lcm_rc"
+}
 # lcm_require_sftp_only <name>: Belegt sshd fuer das Konto die Beschraenkung
 # auf Dateizugriff nicht, darf es sich nicht anmelden. Der naechste gelungene
 # Abgleich hebt das Ablaufdatum wieder auf. Ohne sshd gibt es keine Anmeldung.

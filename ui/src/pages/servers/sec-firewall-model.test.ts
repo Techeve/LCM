@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ListeningPort } from '../../api/servers-security';
 import { emptyFirewallRow } from '../groups/rule-model';
-import { hasEditorErrors, initialRows, listeningLabel, listeningSuggestions, openPortsSummary, ownPorts, ruleFromListening, rulesPayload, sshLocksOut, sshPayload, sshSourceErrors, withLcmAddress } from './sec-firewall-model';
+import { hasEditorErrors, initialRows, listeningLabel, listeningSuggestions, openingText, openPortsSummary, ownPorts, ruleFromListening, rulesPayload, sshLocksOut, sshPayload, sshSourceErrors, withLcmAddress } from './sec-firewall-model';
 import { emptyInstallForm, installPayload } from './sec-tool-install';
 import { chosenTargets } from './sec-harden';
 
@@ -158,5 +158,18 @@ describe('chosenTargets', () => {
       { path: '/opt', mode: '755', group: 'root', serviceGroup: '', kind: 'data' as const },
     ];
     expect(chosenTargets(suggestions, ['/srv'])).toEqual([{ path: '/srv', group: 'www-data', unit: '' }]);
+  });
+});
+
+describe('openingText', () => {
+  const say = (kind: string, entry: string) => openingText({ kind, entry, ssh: false }, (key, params) => `${key.split('.').pop()} ${JSON.stringify(params)}`);
+
+  it('describes forwards, source ports and protocols', () => {
+    expect(say('forward-port', 'port=80:proto=tcp:toport=8080:toaddr=')).toBe('forwardPort {"port":"80/tcp","toport":"8080","address":""}');
+    expect(say('forward-port', 'port=80:proto=tcp:toport=:toaddr=10.0.0.5')).toMatch(/^forwardAddress /);
+    expect(say('forward-port', 'port=80:proto=tcp:toport=8080:toaddr=fd00::5')).toBe('forwardBoth {"port":"80/tcp","toport":"8080","address":"fd00::5"}');
+    expect(say('source-port', '53/udp')).toBe('sourcePort {"entry":"53/udp"}');
+    expect(say('protocol', 'gre')).toBe('protocol {"entry":"gre"}');
+    expect(say('forward-port', 'something else')).toBe('something else');
   });
 });

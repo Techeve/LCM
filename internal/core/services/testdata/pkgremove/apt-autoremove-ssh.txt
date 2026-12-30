@@ -1,0 +1,9 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages will be REMOVED:
+  less openssh-server busybox:i386
+0 upgraded, 0 newly installed, 3 to remove and 0 not upgraded.
+Remv less [668-1]
+Remv openssh-server [1:10.0p1-7]
+Remv busybox:i386 [1:1.37.0-6]

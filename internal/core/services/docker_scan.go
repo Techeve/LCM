@@ -307,8 +307,17 @@ func withDefaultTag(ref string) string {
 // (best effort, nach Docker-Aktionen - Pendant zu rescanPackagesInto).
 func rescanDockerInto(servers *repositories.ServerRepository, conn sshx.Conn, server *domain.Server) {
 	res := &scanResult{}
-	run := func(_, cmd string) string { out, _, _ := conn.Run(cmd); return out }
+	run := func(_, cmd string) string {
+		out, _, err := conn.Run(cmd)
+		if err != nil {
+			res.Err = err
+		}
+		return out
+	}
 	scanDocker(res, server.ServiceUser, server.RestrictedSudo, run)
+	if res.Err != nil {
+		return // unvollständig, der bisherige Stand bleibt
+	}
 	// has_docker/has_compose IMMER mitschreiben - auch wenn Docker gerade
 	// nicht (mehr) vorhanden ist. Der dedizierte Docker-Refresh ließ die
 	// Flags sonst auf dem alten Stand, sodass er isoliert genutzt

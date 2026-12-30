@@ -1,0 +1,25 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Solving dependencies...
+Some packages could not be installed. This may mean that you have
+requested an impossible situation or if you are using the unstable
+distribution that some required packages have not yet been created
+or been moved out of Incoming.
+The following information may help to resolve the situation:
+
+The following packages have unmet dependencies:
+ libpam-runtime : Depends: libpam-modules (>= 1.0.1-6) but it is not going to be installed
+ login : Depends: libpam-modules but it is not going to be installed
+         Recommends: util-linux-extra but it is not going to be installed
+ openssh-server : Depends: libpam-modules but it is not going to be installed
+                  Recommends: ncurses-term but it is not going to be installed
+                  Recommends: ssh-import-id but it is not going to be installed
+ passwd : Depends: libpam-modules but it is not going to be installed
+ sudo : Depends: libpam-modules but it is not going to be installed
+ util-linux : PreDepends: libpam-modules but it is not going to be installed
+E: Unable to satisfy dependencies. Reached two conflicting assignments:
+   1. util-linux:amd64 is selected for install
+   2. util-linux:amd64 PreDepends libpam-modules
+      but none of the choices are installable:
+      - libpam-modules:amd64 is selected for removal

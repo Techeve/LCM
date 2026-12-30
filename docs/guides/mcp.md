@@ -30,7 +30,8 @@ Beispiel.
 2. **Adresse und Port** stellst du in *Einstellungen → Allgemein* im Block
    **Öffentliche Adressen** ein, nicht auf dieser Seite (Vorgabe Port `9330`). Die
    Seite zeigt nur, was daraus folgt.
-3. Einen **MCP-API-Key** erzeugen (eigene, getrennte Liste auf derselben Seite).
+3. Einen **MCP-API-Key** erzeugen (eigene, getrennte Liste auf derselben Seite)
+   und mit deinem Passwort bestätigen.
    Der Klartext wird **nur einmal** angezeigt.
 
 Im Adressmodus C hat MCP einen eigenen Namen am gemeinsamen Port. Fehlt der Name,

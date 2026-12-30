@@ -263,6 +263,10 @@ on a server. Without `users:read` or `linuxusers:read` the group view names othe
 people without addresses and sign-in data. Without `settings:manage`, secrets in
 the commands of custom actions are masked.
 
+**Removing a server** affects every group the server belongs to - including its history and, with cleanup, their accounts. A manager may therefore only do this when they manage all groups of the server (the System group does not count); otherwise it is reserved for an administrator.
+
+**Linux users of the System group** reach a server that was connected by someone without the admin role only after an admin approves them: that person has root there and could capture passwords and keys. The rules of the System group apply right away (see [Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group)).
+
 **The right `system:endpoints`** manages LCM's endpoints: allowed networks per service and certificates (upload, removal, reload, Let's Encrypt). It belongs to **`admin` alone** and is part of neither `settings:manage` nor the manager's rights: whoever changes it decides who can reach LCM and whom browsers and agents accept LCM from.
 
 **`admin` only, although `servers:write` is enough otherwise:** signing in with the system SSH key when adding or reconnecting a server. It opens every server prepared for it, and the target address can be chosen freely. The same applies to an address that points to the LCM host itself (`localhost`, `127.0.0.1`, `::1` and equivalent spellings): that entry on port 22 counts as the LCM host and gets tasks that affect the whole instance. If several entries point there, LCM runs none of these tasks until only one is left.
@@ -280,6 +284,7 @@ For processes without a browser (CI, cron, other services) there are API keys (`
 
 - Creating and revoking needs a browser session: an API key cannot issue or remove keys.
 - Created via `POST /api/v1/apikeys` (permission `apikeys:manage`); the plaintext key (`lcm_…`) is included **only in this one response**.
+- Creating a key requires the current password (`current_password`), with the same lock after failed attempts as a password change: a key stays valid after sign-out, so a session alone must not be able to issue one.
 - Only the SHA-256 hash is stored. A DB leak does not reveal any valid keys.
 - Each key runs in the permission context of the user who created it - RBAC applies unchanged.
 - Keys can expire (`expires_in_days`) and be revoked.
@@ -314,7 +319,8 @@ The package inventory of all servers, centrally recorded in the DB, is checked d
 During onboarding (or later via *restrict privileges*) the LCM user can be
 moved from `NOPASSWD:ALL` to a sudoers whitelist: package management (apt,
 dnf/yum, zypper, pacman, apk), Docker, ufw and the strictly validating
-`lcm-helper`. Free-form scripts, custom actions and SSH 2FA are then blocked.
+`lcm-helper`. Free-form scripts, custom actions, SSH 2FA
+and locking down directories are then blocked.
 
 The helper is the only place for everything that needs root and is not on the
 whitelist: package channel of the LCM host, repositories, APT cache, SSH, users,
@@ -603,6 +609,10 @@ host key - there only an encrypted container backup closes the gap. What it
 does not buy: whoever has root on the running machine still reaches the key;
 that is the price of unattended restarts.
 
+If the key found does not match the database, LCM aborts the start before it
+writes anything, see
+[If the key does not match the database](/en/guides/backups/#if-the-key-does-not-match-the-database).
+
 Order at start: `LCM_ENCRYPTION_KEY` (explicit override), then `lcm.key`, then
 the credential. The file deliberately wins over the credential: after a
 restore or `rotate-db-key` it is back and belongs to the database. LCM then
@@ -636,6 +646,8 @@ Large console output (job/SSH output) as well as the server host/name go through
 Values of 512 bytes and more are compressed with zstd **before** encryption - encrypted data cannot be compressed afterwards, and console output shrinks to about a sixth. The price: the length of a value reveals something about its content. Following the CRIME/BREACH pattern, this is only exploitable if an attacker can place their own text next to a secret in the **same** field and observe the length repeatedly. Console output is redacted before storage and kept at rest; no such observation channel exists.
 
 **Rotation:** the subcommand `lcm rotate-db-key` generates a new master key and re-encrypts all registered fields in **one** transaction - the DB never ends up in a mixed state. The server-name blind index is recomputed with the new key. Newly introduced encrypted columns must be registered in `encryptedColumns` (or `serializerColumns`) so that rotation picks them up.
+
+The command only runs while no service is running on the data directory (a lock on the directory, `flock`): a running service would keep writing with the old key. The service does not start while a rotation is in progress. If the key comes from `LCM_ENCRYPTION_KEY`, the command aborts without changing anything - the variable would take precedence over the new key in `lcm.key`.
 
 ## LCM Remote (agent listener)
 

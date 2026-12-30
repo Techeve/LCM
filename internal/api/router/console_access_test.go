@@ -163,7 +163,7 @@ func (s *consoleStage) addOperator(t *testing.T, name string) operator {
 	}
 	addServerToGroup(t, s.db, "Gruppe "+name, s.serverID, user)
 	op := operator{id: user.ID, name: name, session: loginToken(t, s.app, name, tenantPassword)}
-	op.key = createAPIKey(t, s.app, op.session, `{"name":"konsole"}`)
+	op.key = createAPIKey(t, s.app, op.session, `{"name":"konsole","current_password":"`+tenantPassword+`"}`)
 	if err := s.db.Table("api_keys").Where("user_id = ?", user.ID).Select("id").Scan(&op.keyID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -367,9 +367,17 @@ var revocations = []revocation{
 	{"API-Schlüssel widerrufen", byAPIKey, func(t *testing.T, s *consoleStage, op operator) {
 		s.call(t, "DELETE", "/api/v1/apikeys/"+strconv.FormatUint(uint64(op.keyID), 10), "", 204)
 	}, accessRevoked},
+	{"2FA-Pflicht eingeschaltet", bySession, require2FAForManagers, accessRevoked},
+	{"2FA-Pflicht eingeschaltet, mit Schlüssel", byAPIKey, require2FAForManagers, accessRevoked},
 	{"Konsole des Servers abgeschaltet", bySession, func(t *testing.T, s *consoleStage, _ operator) {
 		s.call(t, "PUT", s.serverPath()+"/console", `{"disabled":true}`, 204)
 	}, "terminal.unsupported"},
+}
+
+// require2FAForManagers schiebt das Konto in den Pflichtschritt: Es hat noch
+// keinen zweiten Faktor.
+func require2FAForManagers(t *testing.T, s *consoleStage, _ operator) {
+	s.call(t, "PATCH", "/api/v1/settings/global", `{"require_2fa_roles":"manager"}`, 200)
 }
 
 // TestKonsoleEndetSofortMitDemEntzug: Der Takt der Nachprüfung steht hier auf
@@ -427,6 +435,9 @@ func TestKonsoleEndetBeiDerNachpruefung(t *testing.T) {
 		}, accessRevoked},
 		{"Gruppe entzogen", func(s *consoleStage, op operator) error {
 			return s.db.Exec("DELETE FROM server_group_managers WHERE user_id = ?", op.id).Error
+		}, accessRevoked},
+		{"Passwortwechsel erzwungen", func(s *consoleStage, op operator) error {
+			return s.db.Model(&domain.User{}).Where("id = ?", op.id).Update("must_change_password", true).Error
 		}, accessRevoked},
 		{"Konsole global abgeschaltet", func(s *consoleStage, _ operator) error {
 			return s.db.Model(&domain.GlobalSettings{}).Where("id = 1").Update("terminal_enabled", false).Error

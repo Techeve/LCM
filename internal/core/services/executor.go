@@ -971,10 +971,11 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 			_ = e.servers.UpdateFields(server.ID, map[string]any{
 				"firewall_active": true, "firewall_tool": backend,
 				"firewall_rules": firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV, "firewall_found": firewallRulesJSON(applied),
+				"firewall_foreign": firewallForeignValue(status),
 			})
-			return fmt.Sprintf("  [%s] firewall ok - regel umgesetzt (ports: %s)%s", rule.Name, want, warnSuffix), nil
+			return fmt.Sprintf("  [%s] firewall ok - regel umgesetzt (ports: %s)%s%s", rule.Name, want, firewalldOpenNote(status), warnSuffix), nil
 		}
-		_, usedBackend, err := applyFirewallRules(conn, server, ssh, applied, true)
+		output, usedBackend, appliedStatus, err := applyFirewallRules(conn, server, ssh, applied, true)
 		if err != nil {
 			return fmt.Sprintf("  [%s] ABWEICHUNG - durchsetzung fehlgeschlagen: %v", rule.Name, err), err
 		}
@@ -982,12 +983,14 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 			"firewall_active": true, // durch applyFirewallRules verifiziert
 			"firewall_tool":   usedBackend,
 			"firewall_rules":  firewallRulesJSON(rules), "firewall_allowed_ports": portsCSV, "firewall_found": firewallRulesJSON(applied),
+			"firewall_foreign": firewallForeignValue(appliedStatus),
 		})
 		// Eine Grundsatz-Regel, die WIRKLICH eingreift, ändert den Zustand
 		// eines Produktivsystems - das gehört ins Log und ins Audit, nicht nur
 		// in den Output eines fremden Jobs (R2-082 Punkt 4).
-		e.recordEnforcement(server, rule, fmt.Sprintf("Firewall (%s) neu angewendet - Ports: %s", usedBackend, want))
-		return fmt.Sprintf("  [%s] abweichung erkannt - firewall (%s) neu angewendet (ports: %s)%s", rule.Name, usedBackend, want, warnSuffix), nil
+		removed := firewalldRemovedNote(output)
+		e.recordEnforcement(server, rule, fmt.Sprintf("Firewall (%s) neu angewendet - Ports: %s%s", usedBackend, want, removed))
+		return fmt.Sprintf("  [%s] abweichung erkannt - firewall (%s) neu angewendet (ports: %s)%s%s%s", rule.Name, usedBackend, want, removed, firewalldOpenNote(appliedStatus), warnSuffix), nil
 
 	case domain.RuleTypeScript:
 		// Ein Shell-Kommando hat keinen Soll-Zustand - es lief hier
@@ -1195,7 +1198,7 @@ func (e *Executor) runFirewallRule(job *domain.Job, server *domain.Server, rule 
 		e.jobs.Complete(job, "", nil, fmt.Errorf("allowlists auflösen: %w", err))
 		return
 	}
-	output, usedBackend, runErr := applyFirewallRules(conn, server, ssh, applied, true)
+	output, usedBackend, status, runErr := applyFirewallRules(conn, server, ssh, applied, true)
 	if len(warnings) > 0 {
 		output += "\n\n" + strings.Join(warnings, "\n")
 	}
@@ -1205,7 +1208,8 @@ func (e *Executor) runFirewallRule(job *domain.Job, server *domain.Server, rule 
 			"firewall_tool":   usedBackend,
 			// Ehrlicher Portbestand: nur tatsächlich angewandte Regeln (R2-071).
 			"firewall_rules": firewallRulesJSON(rules), "firewall_allowed_ports": firewallRulesPortsCSV(applied),
-			"firewall_found": firewallRulesJSON(applied),
+			"firewall_found":   firewallRulesJSON(applied),
+			"firewall_foreign": firewallForeignValue(status),
 		})
 	}
 	e.finishWithHealth(job, server, output, runErr)
@@ -1840,6 +1844,9 @@ func (e *Executor) runCleanup() (string, error) {
 		}
 	}
 	routine := e.cleanupRoutineLogs(settings.RoutineLogRetentionDays)
+	if note := e.cleanScanCache(time.Now()); note != "" {
+		routine += "\n" + note
+	}
 	// Backups über der Aufbewahrungsgrenze ebenfalls entfernen.
 	e.backups.Prune(settings.BackupRetention)
 	// Speicher-Verlauf nach der (auf 90-365 Tage begrenzten) Frist bereinigen.
@@ -1857,6 +1864,29 @@ func (e *Executor) runCleanup() (string, error) {
 	// Verdichten erst NACH dem Löschen: Erst dann sind die Seiten frei, die
 	// ein VACUUM zurückgeben kann.
 	return e.compactDatabase(report)
+}
+
+// scanCacheCleanDay: nur wöchentlich. Ein täglich leerer Cache hieße, vor
+// jeder Docker-Prüfung alle Image-Schichten neu zu laden.
+const scanCacheCleanDay = time.Sunday
+
+// scanCacheCleanTimeout deckt das Warten auf einen laufenden Image-Scan ab.
+const scanCacheCleanTimeout = 30 * time.Minute
+
+// cleanScanCache leert die Ergebnisse der Container-Scans, die sonst
+// unbegrenzt wachsen. Ein Fehlschlag (etwa ein Trivy ohne „clean“) steht im
+// Protokoll, lässt die Bereinigung aber nicht scheitern.
+func (e *Executor) cleanScanCache(now time.Time) string {
+	if now.Weekday() != scanCacheCleanDay || e.scanner == nil || !e.scanner.Available() {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scanCacheCleanTimeout)
+	defer cancel()
+	if err := e.scanner.CleanScanCache(ctx); err != nil {
+		slog.Warn("trivy scan cache not cleaned", "error", err)
+		return fmt.Sprintf("container-scan-cache nicht geleert: %v", err)
+	}
+	return "container-scan-cache geleert"
 }
 
 // cleanupRoutineLogs entfernt die Ausgaben der Routine-Protokolle nach ihrer

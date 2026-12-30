@@ -108,6 +108,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST "+trivy.PathScanSBOM, s.auth(s.handleScanSBOM))
 	mux.Handle("POST "+trivy.PathScanImage, s.auth(s.handleScanImage))
 	mux.Handle("POST "+trivy.PathUpdateDB, s.auth(s.handleUpdateDB))
+	mux.Handle("POST "+trivy.PathCleanCache, s.auth(s.handleCleanCache))
 	return mux
 }
 
@@ -209,6 +210,16 @@ func (s *server) handleUpdateDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, mustJSON(trivy.UpdateResponse{Output: update.Output, Updated: update.Updated}))
+}
+
+// handleCleanCache leert den Scan-Cache, nicht die Datenbank. runTrivy sorgt
+// dafür, dass dabei kein Scan läuft.
+func (s *server) handleCleanCache(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.runTrivy(r, sbomTimeout, "clean", "--scan-cache", "--cache-dir", s.cache); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, []byte("{}"))
 }
 
 // downloadDB lädt die Datenbank in ein eigenes Cache-Verzeichnis. Das geht an

@@ -41,6 +41,7 @@ import { effectImpacts } from './preview';
 import './preview-panel';
 import './set-action';
 import './srv-action';
+import './srv-system-users';
 import { opsStyles } from './ops-styles';
 import { tabStyles } from './srv-styles';
 import { SrvTab, plainLabels, whenLoaded } from './srv-tab';
@@ -299,6 +300,7 @@ export class SrvUsers extends SrvTab {
     const fromLcm = users.find((u) => u.username === loginsFor)?.loginsFromLcm ?? false;
     return html`${this.#renderToolbar()}
       <div class="stack">
+        <lcm-srv-system-users server-id=${this.server.id} server-name=${this.server.name}></lcm-srv-system-users>
         ${this.#renderPending()} ${this.#renderAssign(users)}
         ${users.length === 0
           ? html`<lcm-empty-state level="3" icon="users" heading=${t('serverOps.users.empty.title')} text=${t('serverOps.users.empty.text')}></lcm-empty-state>`

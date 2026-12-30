@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,13 +56,16 @@ type LocalOSV struct {
 
 // localEntry ist eine betroffene Versionsspanne eines Pakets.
 type localEntry struct {
-	AdvisoryID string   `json:"id"`
-	Introduced string   `json:"introduced"`
-	Fixed      string   `json:"fixed"`
-	Severity   string   `json:"severity"`
-	Title      string   `json:"title"`
-	Aliases    []string `json:"aliases,omitempty"`
-	Modified   string   `json:"modified,omitempty"`
+	AdvisoryID string `json:"id"`
+	Introduced string `json:"introduced"`
+	Fixed      string `json:"fixed"`
+	// LastAffected steht statt Fixed, wenn nur die letzte betroffene Version
+	// bekannt ist.
+	LastAffected string   `json:"last_affected,omitempty"`
+	Severity     string   `json:"severity"`
+	Title        string   `json:"title"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Modified     string   `json:"modified,omitempty"`
 }
 
 const osvBucketURL = "https://storage.googleapis.com/osv-vulnerabilities"
@@ -127,12 +131,12 @@ func (l *LocalOSV) Refresh(ctx context.Context, purls []string) (string, error) 
 	if l.dir == "" {
 		return "", fmt.Errorf("kein verzeichnis für die lokale kopie gesetzt")
 	}
-	wanted := map[string]bool{} // indexKey(Ökosystem, Paket)
+	wanted := map[string]string{} // indexKey(Ökosystem, Paket) → Pakettyp
 	ecosystems, parents := map[string]bool{}, map[string]bool{}
 	for _, purl := range purls {
 		p, _ := parsePurl(purl)
 		for _, eco := range p.ecosystems {
-			wanted[indexKey(eco, p.name)] = true
+			wanted[indexKey(eco, p.name)] = p.pkgType
 			ecosystems[eco] = true
 			parents[parentEcosystem(eco)] = true
 		}
@@ -190,7 +194,7 @@ func (l *LocalOSV) writeIndex(index map[string][]localEntry) error {
 
 // mirrorEcosystem lädt den Dump eines Eltern-Ökosystems und übernimmt daraus
 // die Einträge der gewünschten Pakete.
-func (l *LocalOSV) mirrorEcosystem(ctx context.Context, parent string, wanted map[string]bool, index map[string][]localEntry) (int, error) {
+func (l *LocalOSV) mirrorEcosystem(ctx context.Context, parent string, wanted map[string]string, index map[string][]localEntry) (int, error) {
 	url := l.baseURL + "/" + parent + "/all.zip"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -264,11 +268,8 @@ type osvRecord struct {
 			Ecosystem string `json:"ecosystem"`
 		} `json:"package"`
 		Ranges []struct {
-			Type   string `json:"type"`
-			Events []struct {
-				Introduced string `json:"introduced"`
-				Fixed      string `json:"fixed"`
-			} `json:"events"`
+			Type   string     `json:"type"`
+			Events []osvEvent `json:"events"`
 		} `json:"ranges"`
 		EcosystemSpecific struct {
 			Urgency string `json:"urgency"`
@@ -298,39 +299,70 @@ func readOSVRecord(file *zip.File) (*osvRecord, error) {
 
 // addRecord übernimmt die passenden Versionsspannen eines Datensatzes in den
 // Index. Rückgabe: ob überhaupt etwas übernommen wurde.
-func addRecord(rec *osvRecord, wanted map[string]bool, index map[string][]localEntry) bool {
+func addRecord(rec *osvRecord, wanted map[string]string, index map[string][]localEntry) bool {
 	if rec.Withdrawn != "" {
 		return false
 	}
 	used := false
 	for _, aff := range rec.Affected {
 		key := indexKey(aff.Package.Ecosystem, aff.Package.Name)
-		if !wanted[key] {
+		pkgType, ok := wanted[key]
+		if !ok {
 			continue
 		}
+		severity := recordSeverity(rec, aff.EcosystemSpecific.Urgency)
 		for _, rng := range aff.Ranges {
-			introduced, fixed := "", ""
-			for _, ev := range rng.Events {
-				if ev.Introduced != "" {
-					introduced = ev.Introduced
-				}
-				if ev.Fixed != "" {
-					fixed = ev.Fixed
-				}
+			if rng.Type == rangeGit {
+				continue
 			}
-			index[key] = append(index[key], localEntry{
-				AdvisoryID: rec.ID,
-				Introduced: introduced,
-				Fixed:      fixed,
-				Severity:   recordSeverity(rec, aff.EcosystemSpecific.Urgency),
-				Title:      rec.Summary,
-				Aliases:    rec.Aliases,
-				Modified:   rec.Modified,
-			})
-			used = true
+			for _, entry := range spans(pkgType, rng.Events) {
+				entry.AdvisoryID, entry.Severity, entry.Title = rec.ID, severity, rec.Summary
+				entry.Aliases, entry.Modified = rec.Aliases, rec.Modified
+				index[key] = append(index[key], entry)
+				used = true
+			}
 		}
 	}
 	return used
+}
+
+// spans zerlegt die Ereignisse einer Spanne in die betroffenen Abschnitte. OSV
+// sichert keine Reihenfolge zu, deshalb wird zuerst nach Version sortiert. Ein
+// Abschnitt ohne Ende bleibt offen.
+func spans(pkgType string, events []osvEvent) []localEntry {
+	slices.SortStableFunc(events, func(a, b osvEvent) int {
+		return compareEventVersions(pkgType, a.version(), b.version())
+	})
+	var out []localEntry
+	var current localEntry
+	// Ohne jeden Anfang gilt alles ab der ersten Version.
+	open := !slices.ContainsFunc(events, func(e osvEvent) bool { return e.Introduced != "" })
+	for _, ev := range events {
+		switch {
+		case !open && ev.Introduced != "":
+			current, open = localEntry{Introduced: ev.Introduced}, true
+		case open && (ev.Fixed != "" || ev.LastAffected != ""):
+			current.Fixed, current.LastAffected = ev.Fixed, ev.LastAffected
+			out, open = append(out, current), false
+		}
+	}
+	if open {
+		out = append(out, current)
+	}
+	return out
+}
+
+// compareEventVersions vergleicht wie CompareVersions; „0" steht vor allem.
+func compareEventVersions(pkgType, a, b string) int {
+	switch {
+	case a == b:
+		return 0
+	case a == "0":
+		return -1
+	case b == "0":
+		return 1
+	}
+	return CompareVersions(pkgType, a, b)
 }
 
 // recordSeverity bestimmt die Schwere eines Datensatzes. Die Dringlichkeit
@@ -359,7 +391,7 @@ func (l *LocalOSV) Query(_ context.Context, purls []string) (map[string][]Adviso
 		for _, eco := range p.ecosystems {
 			for _, entry := range index[indexKey(eco, p.name)] {
 				if affected(p.pkgType, p.version, entry) {
-					out[purl] = appendAdvisory(out[purl], Advisory{ID: entry.AdvisoryID})
+					out[purl] = appendAdvisory(out[purl], Advisory{ID: entry.AdvisoryID, Modified: entry.modifiedAt()})
 				}
 			}
 		}
@@ -394,9 +426,14 @@ func (l *LocalOSV) Details(_ context.Context, ids []string) (map[string]Detail, 
 					Aliases:       e.Aliases,
 					FixedVersions: map[string]string{},
 				}
-				if t, err := time.Parse(time.RFC3339, e.Modified); err == nil {
-					d.Modified = t
-				}
+			}
+			// Die Einträge kommen in zufälliger Reihenfolge und aus mehreren
+			// Dumps: Es zählen die höchste Schwere und der neueste Stand.
+			if !domain.SeverityAtLeast(d.Severity, e.Severity) {
+				d.Severity = e.Severity
+			}
+			if t := e.modifiedAt(); t.After(d.Modified) {
+				d.Modified = t
 			}
 			addFixed(d.FixedVersions, ecosystem, pkg, e.Fixed)
 			out[e.AdvisoryID] = d
@@ -405,10 +442,19 @@ func (l *LocalOSV) Details(_ context.Context, ids []string) (map[string]Detail, 
 	return out, nil
 }
 
+// modifiedAt ist der Änderungsstempel als Zeitpunkt (Nullzeit = keiner).
+func (e *localEntry) modifiedAt() time.Time {
+	t, err := time.Parse(time.RFC3339, e.Modified)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
 // affected entscheidet, ob eine installierte Version in die Spanne fällt.
 //
-// Die Auslegung folgt OSV: „introduced" ist einschließend, „fixed"
-// ausschließend. Fehlt „fixed", ist die Lücke offen - dann gilt alles ab
+// Die Auslegung folgt OSV: „introduced" und „last_affected" sind einschließend,
+// „fixed" ist ausschließend. Fehlt ein Ende, ist die Lücke offen - dann gilt alles ab
 // „introduced" als betroffen. Genau dieser Fall ist der wichtige: Ein Paket
 // ohne verfügbaren Fix darf nicht durchrutschen, nur weil keine Obergrenze
 // dasteht.
@@ -420,6 +466,9 @@ func affected(pkgType, installed string, e localEntry) bool {
 		if CompareVersions(pkgType, installed, e.Introduced) < 0 {
 			return false
 		}
+	}
+	if e.LastAffected != "" {
+		return CompareVersions(pkgType, installed, e.LastAffected) <= 0
 	}
 	if e.Fixed == "" {
 		return true

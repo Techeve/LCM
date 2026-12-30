@@ -1,0 +1,11 @@
+( 1/10) Purging my-meta (1.0-r0)
+( 2/10) Purging openssh-server-common (10.0_p1-r7)
+( 3/10) Purging openssh-server (10.0_p1-r7)
+( 4/10) Purging openssh-keygen (10.0_p1-r7)
+( 5/10) Purging a (1-r0)
+( 6/10) Purging b (1-r0)
+( 7/10) Purging c (1-r0)
+( 8/10) Purging d (1-r0)
+( 9/10) Purging e (1-r0)
+(10/10) Purging f (1-r0)
+OK: 15.0 MiB in 28 packages

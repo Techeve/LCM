@@ -37,10 +37,17 @@ contents:
       mode: 0644
   # Startskript des Dienstes: zaehlt Starts und faellt auf das vorige Binary
   # zurueck, wenn ein neues nicht hochkommt (siehe Kopf des Skripts).
+  # /usr/libexec wegen SELinux: Von dort startet systemd das Skript als
+  # gewoehnlichen Dienst. Unter /usr/lib bliebe es im Bereich von systemd, der
+  # das vorige Binary in /var/lib nicht ausfuehren darf - der Rueckfall fiele
+  # aus. Der Verweis haelt den bisherigen Pfad, den Unit und Agent nennen.
   - src: ./packaging/lcm-agent-start.sh
-    dst: /usr/lib/lcm-agent/lcm-agent-start
+    dst: /usr/libexec/lcm-agent/lcm-agent-start
     file_info:
       mode: 0755
+  - src: /usr/libexec/lcm-agent/lcm-agent-start
+    dst: /usr/lib/lcm-agent/lcm-agent-start
+    type: symlink
   # needrestart (Debian, Ubuntu) startet den Agent nach einem Paket-Upgrade
   # nicht neu: Er wechselt selbst aufs neue Binary (exec), sobald er untaetig
   # ist. Ein Neustart von aussen riss laufende Kommandos mit.

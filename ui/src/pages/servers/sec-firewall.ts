@@ -11,7 +11,7 @@ import { toast } from '../../components/lcm-toaster';
 import { baseStyles } from '../../components/shared';
 import { IP_ALLOWLISTS_URL, normalizeAllowlists, type IpAllowlist } from '../../api/groups';
 import { dockerUrl, normaliseDocker } from '../../api/server-data';
-import { normaliseServerSecurity, publishedPorts, securityApi, serverDetailUrl, splitList, type ListeningPort, type ServerSecurity } from '../../api/servers-security';
+import { normaliseServerSecurity, publishedPorts, securityApi, serverDetailUrl, splitList, type FirewallOpening, type ListeningPort, type ServerSecurity } from '../../api/servers-security';
 import { I18nController } from '../../lib/controllers';
 import { errorText, t } from '../../lib/i18n';
 import { LiveData } from '../../lib/live-data';
@@ -25,6 +25,7 @@ import {
   initialSshSources,
   listeningLabel,
   listeningSuggestions,
+  openingText,
   openPortsSummary,
   ownPorts,
   ruleFromListening,
@@ -38,6 +39,7 @@ import type { ActionPreviewData } from '../../api/servers';
 import type { ConfigPreviewParams } from '../../api/servers-previews';
 import { effectImpacts } from './preview';
 import './preview-panel';
+import './set-action';
 import { startJob } from './sec-run';
 import { secStyles } from './sec-styles';
 
@@ -85,6 +87,19 @@ export class SrvFirewall extends LitElement {
         font-family: var(--font-mono);
         font-weight: var(--fw-semibold);
       }
+      .openings {
+        margin: var(--space-2) 0 0;
+        padding: 0;
+        list-style: none;
+      }
+      .openings li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2) var(--space-3);
+        padding-block: var(--space-1);
+      }
       .footer-start {
         margin-inline-end: auto;
       }
@@ -106,7 +121,11 @@ export class SrvFirewall extends LitElement {
   declare _scanning: boolean;
 
   #base = '';
-  readonly #security = new LiveData<ServerSecurity>(this, { url: () => (this.open && this.serverId ? serverDetailUrl(this.serverId) : null), transform: normaliseServerSecurity });
+  readonly #security = new LiveData<ServerSecurity>(this, {
+    url: () => (this.open && this.serverId ? serverDetailUrl(this.serverId) : null),
+    topics: () => (this.open && this.serverId ? [`server:${this.serverId}`] : []),
+    transform: normaliseServerSecurity,
+  });
   readonly #allowlists = new LiveData<IpAllowlist[]>(this, { url: () => (this.open ? IP_ALLOWLISTS_URL : null), transform: normalizeAllowlists });
   readonly #docker = new LiveData<number[]>(this, { url: () => (this.open && this.serverId ? dockerUrl(this.serverId) : null), transform: (raw) => publishedPorts(normaliseDocker(raw).containers) });
 
@@ -315,6 +334,38 @@ export class SrvFirewall extends LitElement {
     </section>`;
   }
 
+  #renderOpening(opening: FirewallOpening): TemplateResult {
+    const text = openingText(opening);
+    if (opening.ssh) return html`<li><span>${text}</span><span class="muted">${t('serverSecurity.firewall.openings.locked')}</span></li>`;
+    return html`<li>
+      <span>${text}</span>
+      <lcm-set-action
+        icon="x"
+        danger
+        server-id=${this.serverId}
+        server-name=${this.serverName}
+        action="firewall-close"
+        label=${t('serverSecurity.firewall.openings.remove')}
+        help=${t('serverSecurity.firewall.openings.removeHelp')}
+        heading=${t('serverSecurity.firewall.openings.confirm', { name: this.serverName })}
+        message=${text}
+        .params=${{ openings: [opening] }}
+        .run=${() => securityApi.removeFirewallOpenings(this.serverId, [opening])}
+      ></lcm-set-action>
+    </li>`;
+  }
+
+  /** Was die Firewall zusätzlich durchlässt und nur auf Bestätigung verschwindet. */
+  #renderOpenings(security: ServerSecurity): TemplateResult | typeof nothing {
+    if (security.openings.length === 0) return nothing;
+    return html`<section class="section">
+      <lcm-notice tone="warn" heading=${t('serverSecurity.firewall.openings.title')}>${t('serverSecurity.firewall.openings.hint')}</lcm-notice>
+      <ul class="openings">
+        ${security.openings.map((opening) => this.#renderOpening(opening))}
+      </ul>
+    </section>`;
+  }
+
   #renderDocker(security: ServerSecurity): TemplateResult | typeof nothing {
     const ports = this.#dockerPorts(security);
     if (ports.length === 0) return nothing;
@@ -329,10 +380,13 @@ export class SrvFirewall extends LitElement {
     const allowlists = this.#allowlists.data ?? [];
     return html`<p class="lead">${t('serverSecurity.firewall.lead', { port: security.sshPort })}</p>
       <div class="status">
-        <lcm-badge tone=${security.firewallActive ? 'ok' : 'neutral'}>${t(security.firewallActive ? 'serverSecurity.firewall.active' : 'serverSecurity.firewall.inactive')}</lcm-badge>
+        ${security.firewallOwnDrop
+          ? html`<lcm-badge tone="ok">${t('serverSecurity.firewall.ownRules')}</lcm-badge>`
+          : html`<lcm-badge tone=${security.firewallActive ? 'ok' : 'neutral'}>${t(security.firewallActive ? 'serverSecurity.firewall.active' : 'serverSecurity.firewall.inactive')}</lcm-badge>`}
         <lcm-badge>${t('serverSecurity.firewall.tool', { tool: security.firewallBackend })}</lcm-badge>
         ${security.firewallTool ? nothing : html`<span class="muted">${t('serverSecurity.firewall.willInstall')}</span>`}
       </div>
+      ${security.firewallOwnDrop ? html`<p class="muted">${t('serverSecurity.firewall.ownRulesHint')}</p>` : nothing} ${this.#renderOpenings(security)}
       <section class="section">
         <lcm-groups-firewall-editor
           .rows=${rows}

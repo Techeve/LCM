@@ -3,6 +3,8 @@ package services
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -263,19 +265,20 @@ func aptRepairScript(action string) string {
 //     eigenen nicht mehr gebrauchten Abhängigkeiten. Ohne Treffer No-op.
 //   - apk hat KEINEN autoremove-Begriff: Abhängigkeiten werden beim
 //     Deinstallieren automatisch mit entfernt. Ehrliche No-op-Meldung.
+//
+// Vor dem Entfernen läuft überall ein Probelauf gegen die Schutzliste, siehe
+// autoremoveGuardScript.
 func pkgAutoremoveScript(mgr string) string {
 	switch pkgFamily(mgr) {
 	case pkgDnf:
-		return dnfBin(mgr) + " -y autoremove"
+		return autoremoveGuardScript(mgr, "", nil) + "\n" + dnfBin(mgr) + " -y autoremove"
 	case pkgZypper:
 		return "pkgs=$(zypper --non-interactive packages --unneeded 2>/dev/null | " +
 			"awk -F'|' 'NR>2 && $1 ~ /i/ {gsub(/^[ \\t]+|[ \\t]+$/,\"\",$3); if ($3!=\"\" && $3!=\"Name\") print $3}' | sort -u); " +
-			"if [ -n \"$pkgs\" ]; then zypper --non-interactive remove --clean-deps $pkgs; " +
-			"else echo 'LCM: keine nicht mehr benötigten Pakete gefunden'; fi"
+			removeOrphansStep(mgr, "pkgs", "LCM: keine nicht mehr benötigten Pakete gefunden", nil)
 	case pkgPacman:
 		return "orphans=$(pacman -Qdtq 2>/dev/null); " +
-			"if [ -n \"$orphans\" ]; then pacman -Rns --noconfirm $orphans; " +
-			"else echo 'LCM: keine verwaisten Pakete'; fi"
+			removeOrphansStep(mgr, "orphans", "LCM: keine verwaisten Pakete", nil)
 	case pkgApk:
 		return "echo 'LCM: apk entfernt nicht mehr benötigte Abhängigkeiten automatisch beim Deinstallieren - einen separaten autoremove-Befehl gibt es nicht'"
 	default:
@@ -328,11 +331,22 @@ func isProtectedPackage(name string) bool {
 	return false
 }
 
+// protectedPackagePatterns sind beide Listen in der Schreibweise der Pins
+// (abschließendes "*" = Präfix), für den Vergleich auf dem Server (pin_match).
+func protectedPackagePatterns() []string {
+	patterns := slices.Sorted(maps.Keys(protectedPackageExact))
+	for _, prefix := range protectedPackagePrefixes {
+		patterns = append(patterns, prefix+"*")
+	}
+	return patterns
+}
+
 // pkgRemovePackagesScript deinstalliert gezielt die genannten Pakete je
 // Paketverwaltung (die Namen sind vorvalidiert und shell-sicher). Bewusst
-// ohne Kaskaden-/Purge-Optionen - es werden GENAU die genannten Pakete
-// entfernt, damit die Aktion vorhersehbar bleibt (verwaiste Abhängigkeiten
-// räumt danach separat der Autoremove-Lauf ab).
+// ohne Kaskaden-/Purge-Optionen; verwaiste Abhängigkeiten räumt separat der
+// Autoremove-Lauf ab. Pakete, die eines der genannten brauchen, nimmt die
+// Paketverwaltung trotzdem mit: Für eine Auswahl des Benutzers gehört deshalb
+// pkgGuardedRemoveScript davor.
 func pkgRemovePackagesScript(mgr string, names []string) string {
 	joined := strings.Join(names, " ")
 	switch pkgFamily(mgr) {
@@ -443,7 +457,7 @@ func pkgVersionsCommand(mgr, name string) string {
 func pkgVersionsQuery(mgr, name string) string {
 	switch pkgFamily(mgr) {
 	case pkgDnf:
-		return dnfBin(mgr) + " -q --showduplicates list " + name
+		return dnfBin(mgr) + " -q -y --showduplicates list " + name
 	case pkgZypper:
 		return "zypper --non-interactive search -s " + name
 	case pkgPacman:

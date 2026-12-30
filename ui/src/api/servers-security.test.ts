@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { filterVulns, normaliseBans, normaliseSecurityVulns, normaliseServerSecurity, normaliseSuggestions, parseVulnSource, publishedPorts, splitList } from './servers-security';
 
 describe('normaliseServerSecurity', () => {
+  it('reads the firewall openings LCM did not set', () => {
+    const s = normaliseServerSecurity({ firewall_openings: [{ kind: 'protocol', entry: 'gre' }, { kind: 'forward-port', entry: 'x', ssh: true }] });
+    expect(s.openings).toEqual([{ kind: 'protocol', entry: 'gre', ssh: false }, { kind: 'forward-port', entry: 'x', ssh: true }]);
+    expect(normaliseServerSecurity({ firewall_openings: null }).openings).toEqual([]);
+  });
+
   it('reads the firewall, the SSH sources and the listening services from their JSON fields', () => {
     const s = normaliseServerSecurity({
       name: 'web01',
@@ -26,6 +32,12 @@ describe('normaliseServerSecurity', () => {
     ]);
     expect(s.installed).toEqual({ fail2ban: true, crowdsec: false });
     expect(s.active).toEqual({ fail2ban: false, crowdsec: true });
+  });
+
+  it('names own nftables rules only while the firewall of LCM is off', () => {
+    expect(normaliseServerSecurity({ firewall_own_drop: true }).firewallOwnDrop).toBe(true);
+    expect(normaliseServerSecurity({ firewall_own_drop: true, firewall_active: true }).firewallOwnDrop).toBe(false);
+    expect(normaliseServerSecurity({}).firewallOwnDrop).toBe(false);
   });
 
   it('survives broken JSON and prefers the detected tool', () => {

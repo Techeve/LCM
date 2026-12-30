@@ -127,6 +127,9 @@ func (s *ProvisioningService) SyncServer(server *domain.Server, ctx SessionConte
 
 	// 1. Hardware-/Paket-Scan aktualisieren.
 	scan := scanServerMode(conn, server.ServiceUser, server.RestrictedSudo)
+	if scan.Err != nil {
+		return scan.Output, scanInterrupted(scan.Err)
+	}
 	fresh := *server
 	applyScan(&fresh, scan)
 	// Dieselbe Quelle wie der Voll-Refresh (siehe scanFields). Vorher stand
@@ -369,7 +372,7 @@ func provisionScript(u *domain.LinuxUser, password string, effect profileEffect)
 		fmt.Sprintf("usermod -s %s %s 2>/dev/null || true", shell, u.Username),
 	)
 	if u.FullName != "" {
-		steps = append(steps, fmt.Sprintf("chfn -f %s %s 2>/dev/null || true", shellQuote(u.FullName), u.Username))
+		steps = append(steps, fmt.Sprintf("chfn -f %[1]s %[2]s 2>/dev/null || usermod -c %[1]s %[2]s 2>/dev/null || true", shellQuote(u.FullName), u.Username))
 	}
 	// Passwort setzen (falls per Aktivierungslink hinterlegt) und Account
 	// entsperren, damit Passwort-Login möglich ist.

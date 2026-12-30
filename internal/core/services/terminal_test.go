@@ -176,7 +176,7 @@ func TestFahrkarteGiltNurVonIhrerAdresse(t *testing.T) {
 func TestKonsoleAgentNachFaehigkeit(t *testing.T) {
 	env := newTestEnv(t)
 	schalteKonsole(t, env, true)
-	server, _, err := env.Servers.CreateAgentServer("agent01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestKonsoleAgentNachFaehigkeit(t *testing.T) {
 func TestKonsoleAgentUnterMindestversion(t *testing.T) {
 	env := newTestEnv(t)
 	schalteKonsole(t, env, true)
-	server, _, err := env.Servers.CreateAgentServer("agent01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestKonsoleAgentUnterMindestversion(t *testing.T) {
 // was der Agent kann und wie er zu diesem LCM passt (SSH-Server: nichts).
 func TestServerTraegtDieEinordnungDesAgents(t *testing.T) {
 	env := newTestEnv(t)
-	server, _, err := env.Servers.CreateAgentServer("agent01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestVerbindungsbilanzFaerbtDiePille(t *testing.T) {
 	env := newTestEnv(t)
 	hub := &fakeHub{links: map[string]domain.AgentLink{}}
 	env.Servers.WithAgentHub(hub)
-	server, _, err := env.Servers.CreateAgentServer("agent01", "tester", "lcm.example")
+	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
 		t.Fatal(err)
 	}

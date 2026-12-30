@@ -33,7 +33,7 @@ IP-Wechsel des LCM-Hosts (z. B. nach Umzug) den Aussperr-Schutz nicht aushebelt.
 Server-Detail → **Aktionen → „Sicherheits-Tools"**. Im Modal das Tool wählen:
 
 - **fail2ban** - nur die Allowlist-IPs abfragen. LCM installiert fail2ban, schreibt
-  sein eigenes Drop-in `/etc/fail2ban/jail.d/99-lcm.local` (`backend = systemd`,
+  sein eigenes Drop-in `/etc/fail2ban/jail.d/99-lcm.local` (unter systemd `backend = systemd`,
   `ignoreip` mit der Allowlist, sshd-Jail aktiv) und startet den Dienst. Eine
   vorhandene `jail.local` bleibt dabei **unangetastet** - dort gepflegte eigene
   Jails und Verschärfungen (`bantime`, `maxretry`) gelten weiter.
@@ -52,10 +52,16 @@ denselben Skriptteilen, Parameter streng geprüft). Die Aktion läuft als
 **asynchroner, protokollierter Job**; danach liest LCM den Ist-Zustand
 (installiert + aktiv) frisch nach und speichert ihn.
 
+Läuft das Werkzeug danach nicht, endet der Job als Fehler und zeigt die letzten
+Meldungen des Dienstes. LCM misst dafür einige Sekunden lang nach, denn CrowdSec
+beendet sich zum Beispiel erst kurz nach dem Start, wenn es die zentrale LAPI
+nicht erreicht.
+
 ### Was fail2ban schreibt
 
 Das erzeugte Drop-in `/etc/fail2ban/jail.d/99-lcm.local` ist bewusst minimal und
-distributionsübergreifend robust (`backend = systemd`):
+distributionsübergreifend robust. Auf Servern ohne systemd (Alpine) fehlt die Zeile
+`backend = systemd`, dort liest fail2ban die Protokolldateien:
 
 ```ini
 [DEFAULT]
@@ -154,7 +160,8 @@ konfigurierter Server hinterlassen.
 
 - **Zentrale LAPIs** - eine Liste, je LAPI eine **Bezeichnung** (z. B. „LAPI
   Techeve", „LAPI Service 2000"), URL, Maschinen-Login und Passwort
-  (verschlüsselt gespeichert, beim Bearbeiten leer = unverändert). So lassen
+  (verschlüsselt gespeichert, beim Bearbeiten leer = unverändert; wer Adresse
+  oder Login ändert, gibt das Passwort neu ein). So lassen
   sich mehrere Standorte oder Kunden mit je eigener LAPI betreuen.
 - **CrowdSec Console** - Enrollment-Key (verschlüsselt gespeichert).
 
@@ -181,6 +188,10 @@ verdrahten. Schritt für Schritt:
    `http://203.0.113.5:8080`, Login `lcm-managed`.
 4. Ab jetzt können verwaltete Server ohne weitere Eingaben im **Remote-Modus**
    enrollen: einfach *Aktionen → Sicherheits-Tools → CrowdSec → Zentrale LAPI*.
+
+Läuft CrowdSec nach der Einrichtung nicht, endet der Job als Fehler. Die neuen
+Zugangsdaten trägt LCM trotzdem ein, weil das alte Passwort auf dem LCM-Host
+nicht mehr gilt. Behebe die Ursache oder starte die Einrichtung erneut.
 
 Das Klartext-Passwort wird im Job-Protokoll und im SSH-Protokoll geschwärzt - es
 steht danach nur noch verschlüsselt in den Einstellungen. (Nur auf dem
@@ -235,12 +246,21 @@ typischerweise dann, wenn man die Maschine gerade **nicht** mehr erreicht.
 | **Dienst** | Starten, Stoppen, Neu starten sowie Autostart an/aus. Deckt systemd, SysV und OpenRC ab. |
 | **Allowlist** | Schreibt `ignoreip` (fail2ban) bzw. die Parser-Whitelist (CrowdSec) neu und lädt sie nach - ohne Neuinstallation. Freie IPs und die zentral gepflegten [IP-Allowlists](/guides/allowlists) per Mehrfachauswahl. |
 | **Sperrliste** | Zeigt die aktuell gesperrten Adressen (fail2ban: Jail, CrowdSec: Szenario, Grund und Restdauer) und hebt eine Sperre per Klick auf. |
-| **Deinstallieren** | Entfernt Paket, Dienst und Konfiguration (bei CrowdSec auch den Bouncer). Nur nach ausdrücklicher Rückfrage. |
+| **Deinstallieren** | Entfernt Paket, Dienst und Konfiguration (bei CrowdSec auch den Bouncer). Nur nach ausdrücklicher Rückfrage. Lässt sich das Paket nicht entfernen (gehalten, Paketverwaltung belegt), bleibt die Konfiguration und der Job meldet den Fehler; der Dienst ist dann angehalten. |
 
 Jede Aktion läuft als **Job** auf dem Server. Die Knöpfe der Karte bleiben
 gesperrt, solange der Job läuft; die Meldung „abgeschlossen" erscheint erst,
 wenn der Job tatsächlich durch ist - ein fehlgeschlagener Job wird als Fehler
 gemeldet. Danach werden Zustand und Sperrliste automatisch neu geladen.
+
+Beim Dienst zählt, was LCM danach misst: Läuft er nach Starten oder Neustarten
+nicht, oder läuft er nach Stoppen noch, schlägt der Job fehl und zeigt die
+Meldungen. Autostart an/aus schlägt fehl, wenn der Dienstverwalter den Befehl
+ablehnt.
+
+Nach dem Entsperren sieht LCM in der Sperrliste nach: Steht die Adresse dort noch,
+schlägt der Job fehl und nennt bei fail2ban die Jails. Die Allowlist gilt erst als
+übernommen, wenn der Dienst sie geladen hat und läuft.
 
 :::note[Aussperr-Schutz gilt auch hier]
 Beim Übernehmen der Allowlist ergänzt LCM immer die IP, mit der es den Server
