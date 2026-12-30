@@ -90,7 +90,8 @@ func nftRuleset(ssh domain.FirewallRule, rules []domain.FirewallRule) string {
 // Anwenden, wendet ihn atomar an und richtet die Persistenz ein: Glob-Include
 // in der vorhandenen Distributions-Konfiguration ergänzen (ein Glob ohne
 // Treffer ist für nft legal - ein späteres Deaktivieren bricht den Boot also
-// nie) und den Dienst aktivieren (systemd, sonst OpenRC/Alpine).
+// nie) und den Dienst aktivieren (systemd, sonst OpenRC/Alpine), siehe
+// nftBootScript.
 //
 // Der Regelsatz steht base64-kodiert (keine Quoting-Fallen) in $RULESET_B64.
 // Im eingeschränkten Modus übergibt LCM ihn dem Helper (firewall-apply), der
@@ -116,7 +117,7 @@ func nftablesApplyBody() string {
 		"nft -f " + nftConfigPath,
 		nftEnsureIncludeScript("/etc/nftables.conf", "/etc/nftables.nft"),
 		`if [ ! -f /etc/nftables.conf ] && [ ! -f /etc/nftables.nft ]; then printf '#!/usr/sbin/nft -f\ninclude "/etc/nftables.d/*.nft"\n' > /etc/nftables.conf; fi`,
-		"systemctl enable nftables >/dev/null 2>&1 || rc-update add nftables default >/dev/null 2>&1 || true",
+		nftBootScript(),
 		"nft list table inet lcm",
 	}, "\n")
 }
@@ -136,12 +137,13 @@ func nftEnsureIncludeScript(cfgs ...string) string {
 }
 
 // nftablesDisableScript entfernt die LCM-Tabelle und die Regelsatz-Datei.
-// Der nftables-Dienst bleibt aktiviert - er kann fremde Regelwerke tragen.
+// Der nftables-Dienst bleibt aktiviert, wenn er fremde Regelwerke trägt.
 func nftablesDisableScript() string {
 	return strings.Join([]string{
 		"command -v nft >/dev/null 2>&1 || { echo '" + firewallToolMissingMarker(domain.FirewallToolNftables) + "'; exit 1; }",
 		"nft list table inet lcm >/dev/null 2>&1 && nft delete table inet lcm || true",
 		"rm -f " + nftConfigPath,
+		nftBootOffScript(),
 		"echo 'LCM: nftables-Regelwerk entfernt'",
 	}, "\n")
 }

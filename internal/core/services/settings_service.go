@@ -700,6 +700,7 @@ func (s *SettingsService) UpdateGlobal(in GlobalSettingsInput, actor string) (*d
 	}
 
 	// System-Mailer: Passwort ist write-only (nil/leer = unverändert).
+	mailBefore := mailAccess(settings)
 	if in.MailEnabled != nil {
 		settings.MailEnabled = *in.MailEnabled
 		touch("mail_enabled")
@@ -743,6 +744,9 @@ func (s *SettingsService) UpdateGlobal(in GlobalSettingsInput, actor string) (*d
 		touch("mail_security")
 	}
 	settings.NormalizeMail()
+	if mailPasswordOutdated(mailBefore, settings, in.MailPassword) {
+		return nil, ErrMailPasswordRenew
+	}
 	if in.MailAdminRecipients != nil {
 		settings.MailAdminRecipients = strings.TrimSpace(*in.MailAdminRecipients)
 		touch("mail_admin_recipients")
@@ -954,6 +958,34 @@ func (s *SettingsService) UpdateBackupSettings(in BackupSettingsInput, actor str
 	return settings, nil
 }
 
+// ErrBackupPassphraseInUse: Ohne die gespeicherte Passphrase hätte der
+// eingeschaltete Zeitplan keinen Verschlüsselungsweg mehr.
+var ErrBackupPassphraseInUse = errors.New(
+	"die gespeicherte Passphrase verschlüsselt die automatischen Backups - erst Empfänger-Schlüssel hinterlegen oder den Zeitplan ausschalten")
+
+// RemoveBackupPassphrase löscht die in den Einstellungen gespeicherte
+// Passphrase. Ohne gespeicherte ist nichts zu tun.
+func (s *SettingsService) RemoveBackupPassphrase(actor string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	settings, err := s.settings.Get()
+	if err != nil {
+		return err
+	}
+	if settings.BackupPassphraseEnc == "" {
+		return nil
+	}
+	if settings.BackupEnabled && settings.BackupRecipients == "" && !BackupPassphraseSet() {
+		return ErrBackupPassphraseInUse
+	}
+	settings.BackupPassphraseEnc = ""
+	if err := s.settings.Save(settings); err != nil {
+		return err
+	}
+	s.audit.Log(actor, "settings.backup.passphrase_removed", "settings", 1, "")
+	return nil
+}
+
 // ---- Standard-E-Mail-Versand (System-Mailer) ---------------------------------
 
 var (
@@ -961,9 +993,28 @@ var (
 	ErrMailerDisabled = errors.New("der standard-e-mail-versand ist nicht aktiviert")
 	// ErrMailerIncomplete: Pflichtfelder (Host, Absender, Port) fehlen.
 	ErrMailerIncomplete = errors.New("smtp-konfiguration unvollständig (host und absender sind erforderlich)")
+	// ErrMailPasswordRenew: Das gespeicherte SMTP-Passwort gehört zu dem
+	// Zugang, für den es eingegeben wurde. Nach einem Wechsel darf es nicht an
+	// den neuen gehen.
+	ErrMailPasswordRenew = fmt.Errorf("%w: beim wechsel von mailserver, port, benutzer oder verschlüsselung das passwort neu eingeben", ErrSettingInvalid)
 	// ErrMailerNoRecipients: für Admin-Hinweise sind keine Empfänger hinterlegt.
 	ErrMailerNoRecipients = errors.New("keine admin-empfänger für den standard-e-mail-versand hinterlegt")
 )
+
+// mailAccess ist der Zugang, an den das SMTP-Passwort geht.
+func mailAccess(st *domain.GlobalSettings) notify.EmailConfig {
+	return notify.EmailConfig{
+		Host: st.MailHost, Port: st.MailPort, Username: st.MailUsername,
+		Security: st.MailSecurity, UseTLS: st.MailUseTLS,
+	}
+}
+
+// mailPasswordOutdated meldet, dass das gespeicherte Passwort nach der Änderung
+// an einen anderen Zugang ginge. Ohne Benutzer meldet sich LCM nicht an.
+func mailPasswordOutdated(before notify.EmailConfig, st *domain.GlobalSettings, password *string) bool {
+	given := password != nil && *password != ""
+	return !given && st.MailPasswordEnc != "" && st.MailUsername != "" && !before.SameAccess(mailAccess(st))
+}
 
 // SystemMailProvider baut den E-Mail-Provider aus den GlobalSettings -
 // derselbe Versandkern wie beim E-Mail-Benachrichtigungskanal. Als

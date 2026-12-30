@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestBackupCreateBundlesAndEncrypts(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dataDir, "config.json")
-	if err := os.WriteFile(configPath, []byte(`{"jwt_secret":"streng-geheim"}`), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte(`{"jwt_secret":"streng-geheim","admin_initial_password":"nur-fuer-den-start"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// CA und Server-Zertifikat gehören dazu: Ohne die CA vertrauten die
@@ -79,6 +80,9 @@ func TestBackupCreateBundlesAndEncrypts(t *testing.T) {
 	names := map[string]bool{}
 	for _, f := range files {
 		names[f.Name] = true
+		if f.Name == "config.json" && strings.Contains(string(f.Data), "nur-fuer-den-start") {
+			t.Errorf("das Anfangspasswort gehört nicht ins Archiv: %s", f.Data)
+		}
 	}
 	for _, want := range []string{"app.db", crypto.KeyFileName, "config.json",
 		tlsx.CertFileName, tlsx.KeyFileName, tlsx.CAFileName, tlsx.CAKeyFileName,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeGroup } from '../../api/groups';
+import { normalizeGroup, normalizeGroups } from '../../api/groups';
 import { normalizeProfile, normalizeUser } from '../../api/linux-users';
 import {
   aclShortfall,
@@ -13,6 +13,7 @@ import {
   userBody,
   userFormOf,
   userServers,
+  groupServers,
   userStatus,
   validateUserForm,
 } from './user-model';
@@ -68,6 +69,13 @@ describe('servers of a user', () => {
     const servers = userServers(user, groups);
     expect(servers.map((s) => s.name)).toEqual(['web01', 'web02']);
     expect(servers[0]?.user_sync_disabled).toBe(true); // die direkte Angabe gewinnt
+  });
+
+  it('lässt Server weg, auf denen die System-Gruppe noch auf die Freigabe wartet', () => {
+    const system = normalizeGroups([{ id: 1, name: 'System', is_system: true, servers: [{ id: 1, name: 'web01' }, { id: 2, name: 'web02', system_users_pending: true }] }]);
+    const user = normalizeUser({ id: 1, groups: [{ id: 1, name: 'System' }] });
+    expect(userServers(user, system).map((s) => s.name)).toEqual(['web01']);
+    expect(groupServers(system[0]).map((s) => s.name)).toEqual(['web01']);
   });
 
   it('knows when a user must be removed from the servers first', () => {

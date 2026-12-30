@@ -22,6 +22,8 @@ var ohneMarke = map[string]bool{
 	"GET /servers/consoles": true,
 	// Befehlsvorschau und Vorschläge nennen Befehle, keine Objekttexte.
 	"GET /servers/{id}/actions/{action}/preview": true, "GET /servers/{id}/harden-suggestions": true,
+	// Nennt nur Benutzer der System-Gruppe, die auf eine Freigabe warten.
+	"GET /servers/{id}/system-users": true,
 }
 
 // listenRouten sind die GET-Routen, die A aufrufen darf, mit dem Konto dafür.

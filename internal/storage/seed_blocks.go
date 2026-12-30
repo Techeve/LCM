@@ -258,22 +258,25 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "postgresql-verwalten", Name: "PostgreSQL verwalten",
-			NameEN: "Manage PostgreSQL", DescriptionEN: "Everything from \"Operate PostgreSQL\" plus write access to the configuration: on Debian/Ubuntu and SUSE the directory /etc/postgresql, on RHEL the files postgresql.conf, pg_hba.conf and pg_ident.conf. CAUTION: whoever may write them can become database superuser and thereby run commands as the user postgres - that is, read and change all data.",
-			Description: "Alles aus „PostgreSQL betreiben“ plus Schreibrecht auf die Konfiguration: auf " +
-				"Debian/Ubuntu und SUSE das Verzeichnis /etc/postgresql, auf RHEL die Dateien postgresql.conf, " +
+			NameEN: "Manage PostgreSQL", DescriptionEN: "On RHEL everything from \"Operate PostgreSQL\" plus editing the files postgresql.conf, pg_hba.conf and pg_ident.conf. CAUTION: whoever may write them can become database superuser and thereby run commands as the user postgres - that is, read and change all data. On Debian/Ubuntu and SUSE currently the same as \"Operate PostgreSQL\", DELIBERATELY WITHOUT write access to the configuration: on Debian/Ubuntu pg_ctlcluster runs as root and takes from /etc/postgresql which account and environment the server is started with - write access there would be root. On SUSE the server configuration is not stored there.",
+			Description: "Auf RHEL alles aus „PostgreSQL betreiben“ plus Bearbeiten der Dateien postgresql.conf, " +
 				"pg_hba.conf und pg_ident.conf. ACHTUNG: Wer sie schreiben darf, kann sich zum " +
 				"Datenbank-Superuser machen und darüber Kommandos als Benutzer postgres ausführen - also " +
-				"alle Daten lesen und ändern.",
+				"alle Daten lesen und ändern. Auf Debian/Ubuntu und SUSE derzeit gleich „PostgreSQL betreiben“, " +
+				"BEWUSST OHNE Schreibrecht auf die Konfiguration: Auf Debian/Ubuntu läuft pg_ctlcluster als " +
+				"root und nimmt aus /etc/postgresql, unter welchem Konto und mit welcher Umgebung der Server " +
+				"startet - Schreibrecht dort wäre Root. Auf SUSE liegt die Serverkonfiguration nicht dort.",
 			Variants: []domain.ProfileBlockVariant{
-				serviceVariant("apt", "postgresql", "", "readwrite /etc/postgresql\nread /var/log/postgresql"),
+				serviceVariant("apt", "postgresql", "", "read /var/log/postgresql"),
 				// Auf RHEL liegt die Konfiguration im Datenverzeichnis: einzelne
-				// Dateien statt des Verzeichnisses.
+				// Dateien statt des Verzeichnisses. Der Dienst läuft dort ganz als
+				// postgres.
 				serviceVariant("dnf", "postgresql",
 					"/var/lib/pgsql/data/postgresql.conf\n"+
 						"/var/lib/pgsql/data/pg_hba.conf\n"+
 						"/var/lib/pgsql/data/pg_ident.conf",
 					"read /var/lib/pgsql/data/log"),
-				serviceVariant("zypper", "postgresql", "", "readwrite /etc/postgresql\nread /var/log/postgresql"),
+				serviceVariant("zypper", "postgresql", "", "read /var/log/postgresql"),
 			},
 		},
 		{
@@ -302,12 +305,32 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "redis-betreiben", Name: "Redis/Valkey betreiben",
-			NameEN: "Operate Redis/Valkey", DescriptionEN: "Operate the cache service, read its journal and edit the configuration. The unit is called redis-server on Debian/Ubuntu, redis elsewhere.",
-			Description: "Den Zwischenspeicher-Dienst bedienen, sein Journal lesen und die Konfiguration bearbeiten. " +
-				"Die Unit heißt auf Debian/Ubuntu redis-server, sonst redis.",
+			NameEN: "Operate Redis/Valkey", DescriptionEN: "Operate the cache service, read its journal and log directory. The unit is called redis-server on Debian/Ubuntu, redis elsewhere. DELIBERATELY WITHOUT configuration access: redis.conf can load a module, which runs code as the Redis service account and reaches all stored data. On Alpine the start of the service also evaluates the file as root. Whoever should edit it gets \"Manage Redis/Valkey\".",
+			Description: "Den Zwischenspeicher-Dienst bedienen, sein Journal und Protokollverzeichnis lesen. " +
+				"Die Unit heißt auf Debian/Ubuntu redis-server, sonst redis. BEWUSST OHNE Konfigurationszugriff: " +
+				"Über die redis.conf lässt sich ein Modul laden, also Code als Redis-Dienstkonto ausführen, der " +
+				"alle gespeicherten Daten erreicht. Auf Alpine wertet der Dienststart die Datei außerdem als " +
+				"root aus. Wer sie bearbeiten soll, bekommt „Redis/Valkey verwalten“.",
+			Variants: []domain.ProfileBlockVariant{
+				serviceVariant("apt", "redis-server", "", "read /var/log/redis"),
+				serviceVariant(allFamilies, "redis", "", "read /var/log/redis"),
+			},
+		},
+		{
+			Slug: "redis-verwalten", Name: "Redis/Valkey verwalten",
+			NameEN: "Manage Redis/Valkey", DescriptionEN: "Everything from \"Operate Redis/Valkey\" plus editing redis.conf on Debian/Ubuntu and RHEL up to 9. CAUTION: redis.conf can load a module. Whoever has this role can run their own code as the Redis service account and thereby reaches all stored data. Elsewhere currently the same as \"Operate Redis/Valkey\", DELIBERATELY WITHOUT editing: on Alpine the start of the service evaluates the file as root, on SUSE every instance has its own file. Where the distribution ships Valkey (Arch, Fedora, RHEL 10), the configuration is under /etc/valkey and this role does not edit it.",
+			Description: "Alles aus „Redis/Valkey betreiben“ plus Bearbeiten der redis.conf auf Debian/Ubuntu " +
+				"und RHEL bis 9. ACHTUNG: Über die redis.conf lässt sich ein Modul laden. Wer die Rolle hat, " +
+				"kann eigenen Code als Redis-Dienstkonto ausführen und erreicht damit alle gespeicherten " +
+				"Daten. Sonst derzeit gleich „Redis/Valkey betreiben“, BEWUSST OHNE Bearbeiten: Auf Alpine " +
+				"wertet der Dienststart die Datei als root aus, auf SUSE hat jede Instanz ihre eigene Datei. " +
+				"Wo die Distribution Valkey ausliefert (Arch, Fedora, RHEL 10), liegt die Konfiguration unter " +
+				"/etc/valkey und wird mit dieser Rolle nicht bearbeitet.",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant("apt", "redis-server", "/etc/redis/redis.conf", "read /var/log/redis"),
-				serviceVariant(allFamilies, "redis", "/etc/redis.conf", "read /var/log/redis"),
+				// RHEL 9 liest die erste Datei, RHEL 8 die zweite.
+				serviceVariant("dnf", "redis", "/etc/redis/redis.conf\n/etc/redis.conf", "read /var/log/redis"),
+				serviceVariant(allFamilies, "redis", "", "read /var/log/redis"),
 			},
 		},
 
@@ -386,16 +409,18 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "bind-verwalten", Name: "BIND (named) verwalten",
-			NameEN: "Manage BIND (named)", DescriptionEN: "Everything from \"Operate BIND\" plus reloading zones and write access to the zone directory: on Debian/Ubuntu /etc/bind including the configuration (named runs as the user bind there), elsewhere /var/named. DELIBERATELY WITHOUT named.conf outside Debian/Ubuntu: starting the service checks it as root and loads its modules. Also without named-checkconf and named-checkzone as root: one loads modules from the file it checks, the other writes any file - both check without sudo too.",
+			NameEN: "Manage BIND (named)", DescriptionEN: "Everything from \"Operate BIND\" plus reloading zones and write access to the zone directory: on Debian/Ubuntu /var/lib/bind, on SUSE and Arch /var/named. DELIBERATELY WITHOUT /etc/bind: rndc runs as root, reads its configuration there and prints the contents of included files. DELIBERATELY WITHOUT zone files on RHEL: starting the service checks them as root and writes their contents into the journal. Also without named.conf outside Debian/Ubuntu, and without named-checkconf and named-checkzone as root: one loads modules from the file it checks, the other writes any file - both check without sudo too.",
 			Description: "Alles aus „BIND betreiben“ plus Zonen neu laden und Schreibrecht auf das " +
-				"Zonen-Verzeichnis: auf Debian/Ubuntu /etc/bind samt Konfiguration (named läuft dort als " +
-				"Benutzer bind), sonst /var/named. BEWUSST OHNE named.conf außerhalb von Debian/Ubuntu: Der " +
-				"Dienststart prüft sie als root und lädt dabei ihre Module. Ebenso ohne named-checkconf und " +
-				"named-checkzone als root: Das eine lädt Module aus der geprüften Datei, das andere schreibt " +
-				"beliebige Dateien - beide prüfen auch ohne sudo.",
+				"Zonen-Verzeichnis: auf Debian/Ubuntu /var/lib/bind, auf SUSE und Arch /var/named. BEWUSST OHNE " +
+				"/etc/bind: rndc läuft als root, liest dort seine Konfiguration und gibt Inhalte eingebundener " +
+				"Dateien aus. BEWUSST OHNE Zonendateien auf RHEL: Der Dienststart prüft sie als root und " +
+				"schreibt Inhalte daraus ins Journal. Ebenso ohne named.conf außerhalb von Debian/Ubuntu und " +
+				"ohne named-checkconf und named-checkzone als root: Das eine lädt Module aus der geprüften " +
+				"Datei, das andere schreibt beliebige Dateien - beide prüfen auch ohne sudo.",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant("apt", "named", "/etc/bind/named.conf.local",
-					"readwrite /etc/bind\nread /var/log/named"),
+				plus(serviceVariant("apt", "named", "", "readwrite /var/lib/bind\nread /var/log/named"),
+					"/usr/sbin/rndc status", "/usr/sbin/rndc reload"),
+				plus(serviceVariant("dnf", "named", "", "read /var/named/data"),
 					"/usr/sbin/rndc status", "/usr/sbin/rndc reload"),
 				plus(serviceVariant(allFamilies, "named", "",
 					"readwrite /var/named\nread /var/named/data"),
@@ -533,9 +558,12 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "jellyfin-verwalten", Name: "Jellyfin verwalten",
-			NameEN: "Manage Jellyfin", DescriptionEN: "Everything from \"Operate Jellyfin\" plus write access to the configuration and data directory (libraries, metadata).",
+			NameEN: "Manage Jellyfin", DescriptionEN: "Everything from \"Operate Jellyfin\" plus write access to the configuration and data directory (libraries, metadata, plugins). CAUTION: plugins are program code that Jellyfin executes. Whoever has this role acts as the Jellyfin service account and thereby reaches the database with user accounts and access keys, and all media the service may access.",
 			Description: "Alles aus „Jellyfin betreiben“ plus Schreibrecht auf Konfigurations- und " +
-				"Datenverzeichnis (Bibliotheken, Metadaten).",
+				"Datenverzeichnis (Bibliotheken, Metadaten, Plugins). ACHTUNG: Plugins sind Programmcode, den " +
+				"Jellyfin ausführt. Wer die Rolle hat, handelt als Dienstkonto von Jellyfin und erreicht damit " +
+				"die Datenbank mit Benutzerkonten und Zugangsschlüsseln und alle Medien, auf die der Dienst " +
+				"zugreifen darf.",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant(allFamilies, "jellyfin", "",
 					"readwrite /etc/jellyfin\nreadwrite /var/lib/jellyfin\nread /var/log/jellyfin"),
@@ -569,13 +597,14 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "prometheus-verwalten", Name: "Prometheus verwalten",
-			NameEN: "Manage Prometheus", DescriptionEN: "Everything from \"Operate Prometheus\" plus configuration check and write access to the configuration directory (targets, alerting rules).",
-			Description: "Alles aus „Prometheus betreiben“ plus Konfigurationsprüfung und Schreibrecht auf " +
-				"das Konfigurationsverzeichnis (Ziele, Alarmregeln).",
+			NameEN: "Manage Prometheus", DescriptionEN: "Everything from \"Operate Prometheus\" plus write access to the configuration directory (targets, alerting rules). DELIBERATELY WITHOUT promtool as root: it prints the contents of files the configuration names. The check works without sudo: promtool check config /etc/prometheus/prometheus.yml",
+			Description: "Alles aus „Prometheus betreiben“ plus Schreibrecht auf das Konfigurationsverzeichnis " +
+				"(Ziele, Alarmregeln). BEWUSST OHNE promtool als root: Es gibt Inhalte der Dateien aus, die die " +
+				"Konfiguration nennt. Die Prüfung geht ohne sudo: " +
+				"promtool check config /etc/prometheus/prometheus.yml",
 			Variants: []domain.ProfileBlockVariant{
-				plus(serviceVariant(allFamilies, "prometheus", "/etc/prometheus/prometheus.yml",
+				serviceVariant(allFamilies, "prometheus", "/etc/prometheus/prometheus.yml",
 					"readwrite /etc/prometheus"),
-					"/usr/bin/promtool check config /etc/prometheus/prometheus.yml"),
 			},
 		},
 
@@ -763,9 +792,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "dnseditor-verwalten", Name: "DNS-Editor verwalten",
-			NameEN: "Manage DNS Editor", DescriptionEN: "Everything from \"Operate DNS Editor\" plus editing the environment file. The data directory stays out - that is where zones and keys live.",
-			Description: "Alles aus „DNS-Editor betreiben“ plus Bearbeiten der Umgebungsdatei. Das " +
-				"Datenverzeichnis bleibt außen vor - dort liegen Zonen und Schlüssel.",
+			NameEN: "Manage DNS Editor", DescriptionEN: "Everything from \"Operate DNS Editor\" plus editing the environment file. CAUTION: through it you can start your own code as the service's account, and it can hold credentials. Whoever has this role acts as the DNS Editor service account and thereby also reaches zones, keys and user data.",
+			Description: "Alles aus „DNS-Editor betreiben“ plus Bearbeiten der Umgebungsdatei. ACHTUNG: Über " +
+				"sie lässt sich eigener Code unter dem Konto des Dienstes starten, und dort können " +
+				"Zugangsdaten stehen. Wer die Rolle hat, handelt als Dienstkonto des DNS-Editors und erreicht " +
+				"damit auch Zonen, Schlüssel und Benutzerdaten.",
 			Params: "service",
 			Variants: []domain.ProfileBlockVariant{{
 				Family: allFamilies,
@@ -945,9 +976,11 @@ func builtinProfileBlocks() []domain.ProfileBlock {
 		},
 		{
 			Slug: "minio-verwalten", Name: "MinIO verwalten",
-			NameEN: "Manage MinIO", DescriptionEN: "Everything from \"Operate MinIO\" plus editing the environment file /etc/default/minio. CAUTION: it holds the access key and the root password.",
+			NameEN: "Manage MinIO", DescriptionEN: "Everything from \"Operate MinIO\" plus editing the environment file /etc/default/minio. CAUTION: it holds the access key and the root password, and through it you can start your own code as the service's account. Whoever has this role acts as the MinIO service account and thereby reaches all stored objects.",
 			Description: "Alles aus „MinIO betreiben“ plus Bearbeiten der Umgebungsdatei " +
-				"/etc/default/minio. ACHTUNG: Dort stehen Zugangsschlüssel und Wurzelkennwort.",
+				"/etc/default/minio. ACHTUNG: Dort stehen Zugangsschlüssel und Wurzelkennwort, und über die " +
+				"Datei lässt sich eigener Code unter dem Konto des Dienstes starten. Wer die Rolle hat, " +
+				"handelt als Dienstkonto von MinIO und erreicht damit alle gespeicherten Objekte.",
 			Variants: []domain.ProfileBlockVariant{
 				serviceVariant(allFamilies, "minio", "/etc/default/minio", ""),
 			},

@@ -2,6 +2,7 @@ package sshx
 
 import (
 	"fmt"
+	"io"
 	"sync"
 	"time"
 )
@@ -35,6 +36,9 @@ type FakeDialer struct {
 	// für den Portwechsel-Test: die Verifikation auf dem neuen Port schlägt
 	// fehl, die bestehende Verbindung auf dem alten Port bleibt möglich.
 	FailKeyPort int
+	// DropAt reißt die Verbindung bei dem Kommando ab, das diesen Text enthält:
+	// Es und alle folgenden derselben Verbindung scheitern. Leer = nie.
+	DropAt string
 	// DialedPorts protokolliert die Ports aller DialKey-Aufrufe.
 	DialedPorts []int
 	// Commands zeichnet alle ausgeführten Kommandos auf (Test-Assertions).
@@ -123,6 +127,7 @@ func (d *FakeDialer) DialKey(host string, port int, user, privateKeyPEM, expecte
 type fakeConn struct {
 	dialer     *FakeDialer
 	closed     bool
+	dropped    bool // siehe FakeDialer.DropAt
 	onActivity func()
 }
 
@@ -159,6 +164,10 @@ func (c *fakeConn) RunStdin(cmd, stdin string) (string, int, error) {
 	c.activity()
 	defer c.activity()
 	c.dialer.record(cmd, stdin)
+	c.dropped = c.dropped || contains(cmd, c.dialer.DropAt)
+	if c.dropped {
+		return "", 0, io.EOF
+	}
 	if d := c.dialer.Delay; d > 0 {
 		time.Sleep(d)
 	}

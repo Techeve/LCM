@@ -119,9 +119,15 @@ func autoremoveScript(restricted bool, mgr string, pins []domain.PackagePin) str
 	return pkgPinScript(restricted, mgr, pins) + "\n" + pkgAutoremoveScriptWithPins(mgr, pins)
 }
 
+// removePackagesJobPrefix beginnt den Namen eines gezielten Entfernens. Es
+// trägt den Job-Typ des Aufräumens; am Namen unterscheidet retryPlanFor beides.
+const removePackagesJobPrefix = "Pakete entfernen: "
+
 // planRemove: Geschützte Systempakete werden abgelehnt, ebenso Pakete, auf
 // denen ein Pin „nicht entfernen" liegt - sonst schützte er nur gegen den
-// Aufräum-Lauf und der Klick daneben entfernte das Paket doch.
+// Aufräum-Lauf und der Klick daneben entfernte das Paket doch. Was die
+// Paketverwaltung darüber hinaus mitnähme, prüft das Skript selbst
+// (pkgGuardedRemoveScript).
 func (s *ServerService) planRemove(server *domain.Server, names []string) (packagePlan, error) {
 	clean, err := parsePackageNames(strings.Join(names, " "))
 	if err != nil {
@@ -132,7 +138,8 @@ func (s *ServerService) planRemove(server *domain.Server, names []string) (packa
 			return packagePlan{}, fmt.Errorf("%w: %s", ErrProtectedPackage, n)
 		}
 	}
-	for _, pin := range s.effectivePins(server) {
+	pins := s.effectivePins(server)
+	for _, pin := range pins {
 		if !pin.NoRemove {
 			continue
 		}
@@ -142,9 +149,12 @@ func (s *ServerService) planRemove(server *domain.Server, names []string) (packa
 			}
 		}
 	}
-	build := func(mgr string) string { return pkgRemovePackagesScript(mgr, clean) }
+	if err := s.checkInstalled(server, clean); err != nil {
+		return packagePlan{}, err
+	}
+	build := func(mgr string) string { return pkgGuardedRemoveScript(mgr, clean, pins) }
 	return s.newPackagePlan(server, domain.RuleTypeAutoremove,
-		"Pakete entfernen: "+strings.Join(clean, ", "), build)
+		removePackagesJobPrefix+strings.Join(clean, ", "), build)
 }
 
 // planUpdate: Ist version gesetzt, muss names genau ein Paket enthalten.
@@ -154,6 +164,9 @@ func (s *ServerService) planUpdate(server *domain.Server, names []string, versio
 		if err != nil {
 			return packagePlan{}, err
 		}
+		if err := s.checkUpdatable(server, clean); err != nil {
+			return packagePlan{}, err
+		}
 		build := func(mgr string) string { return pkgUpgradePackagesScript(mgr, clean) }
 		return s.newPackagePlan(server, domain.RuleTypePackages,
 			"Pakete aktualisieren: "+strings.Join(clean, ", "), build)
@@ -161,15 +174,51 @@ func (s *ServerService) planUpdate(server *domain.Server, names []string, versio
 	if len(names) != 1 {
 		return packagePlan{}, ErrVersionOnePkg
 	}
-	if !rePackageName.MatchString(names[0]) {
+	if !validPackageName(names[0]) {
 		return packagePlan{}, ErrInvalidPackage
 	}
 	if !rePackageVersion.MatchString(version) {
 		return packagePlan{}, ErrInvalidVersion
 	}
+	if err := s.checkUpdatable(server, names); err != nil {
+		return packagePlan{}, err
+	}
 	build := func(mgr string) string { return pkgInstallVersionScript(mgr, names[0], version) }
 	return s.newPackagePlan(server, domain.RuleTypePackages,
 		fmt.Sprintf("Paket %s → %s", names[0], version), build)
+}
+
+// checkUpdatable: nur erfasste Pakete, und keines, dessen Version ein Pin
+// einfriert. Schutzliste und „nicht entfernen" betreffen das Aktualisieren nicht.
+func (s *ServerService) checkUpdatable(server *domain.Server, names []string) error {
+	pins := s.effectivePins(server)
+	for _, n := range names {
+		if pin, held := holdPin(pins, n); held {
+			return fmt.Errorf("%w: %s (Pin: %s)", ErrHeldPackage, n, pin.Name)
+		}
+	}
+	return s.checkInstalled(server, names)
+}
+
+// checkInstalled lässt nur Namen durch, die genau so im erfassten Bestand
+// stehen. Alles andere deutet die Paketverwaltung um: apt liest "paket+" als
+// Installationswunsch und einen Namen mit "." als Muster, dnf und zypper lösen
+// "name.arch" und "name-version" auf - an Schutzliste und Pins vorbei.
+func (s *ServerService) checkInstalled(server *domain.Server, names []string) error {
+	found, missing, err := s.installedPackages(server, names)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	if len(found) == 0 {
+		count, err := s.servers.CountPackages(server.ID)
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNoPackageInventory
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrPackageNotInstalled, strings.Join(missing, ", "))
 }
 
 // requireSnapd weist Snap-Aktionen auf Servern ohne snapd ab, statt ein
@@ -220,6 +269,39 @@ func (s *ServerService) planSnapRemove(server *domain.Server, names []string) (p
 		func(string) string { return snapRemoveScript(clean) })
 }
 
+// packagesRuleScript baut den Lauf einer Paket-Regel für diesen Server. Eine
+// Regel gilt für viele Server: Aktualisiert wird, was hier im Bestand steht und
+// nicht eingefroren ist, der Rest wird genannt. invalid ist das Skript für eine
+// unbrauchbare Paketliste.
+func packagesRuleScript(servers *repositories.ServerRepository, server *domain.Server, command, invalid string, pins []domain.PackagePin) string {
+	names, err := parsePackageNames(command)
+	if err != nil {
+		return invalid
+	}
+	installed, err := servers.FindPackages(server.ID)
+	if err != nil || len(installed) == 0 {
+		return "echo 'LCM: kein Paketbestand erfasst - bitte zuerst die Paketliste aktualisieren'; exit 1"
+	}
+	have := make(map[string]bool, len(installed))
+	for _, pkg := range installed {
+		have[pkg.Name] = true
+	}
+	var lines, targets []string
+	for _, n := range names {
+		if !have[n] {
+			lines = append(lines, "echo 'LCM: "+n+" steht nicht im Paketbestand - übersprungen'")
+		} else if _, held := holdPin(pins, n); held {
+			lines = append(lines, "echo 'LCM: "+n+" ist per Pin eingefroren - übersprungen'")
+		} else {
+			targets = append(targets, n)
+		}
+	}
+	if len(targets) == 0 {
+		return strings.Join(append(lines, "echo 'LCM: nichts zu aktualisieren'"), "\n")
+	}
+	return strings.Join(append(lines, pkgUpgradePackagesScript(server.PackageManager, targets)), "\n")
+}
+
 // ruleScript liefert das Skript einer paketbezogenen Regel samt der Umgebung
 // des Voll-Updates - der Lauf der Regel (Executor) und die Vorschau lesen es
 // hier. Der zweite Rückgabewert ist false für nicht-paketbezogene Typen.
@@ -233,6 +315,8 @@ func ruleScript(settings *repositories.SettingsRepository, servers *repositories
 		script = aptUpgradeEnv(settings, servers, server) + script
 	case domain.RuleTypeAutoremove:
 		script = autoremoveScript(server.RestrictedSudo, server.PackageManager, pins)
+	case domain.RuleTypePackages:
+		script = packagesRuleScript(servers, server, rule.Command, script, pins)
 	}
 	return lcmHostPackageScript(server, rule.Type, script), true
 }

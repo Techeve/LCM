@@ -19,7 +19,8 @@ import (
 // Das naechste Kernel-Update bricht ab, und zwar mitten im dpkg-Lauf.
 //
 // Was stehen bleibt, entscheidet domain.RemovableKernels: der laufende
-// Kernel, alles Neuere und der naechstaeltere als Rueckfallebene.
+// Kernel, alles Neuere und der naechstaeltere als Rueckfallebene. Dazu bleibt
+// jede Fassung, von der ein Pin „nicht entfernen" ein Paket trifft.
 
 var (
 	// ErrNoOldKernels: Es gibt nichts zu entfernen.
@@ -35,6 +36,83 @@ var (
 // harmlos.
 var reKernelReleaseSafe = regexp.MustCompile(`^[0-9][A-Za-z0-9._+-]*$`)
 
+var (
+	// reKernelCompanion: die Anhaenge, unter denen Pakete derselben Fassung
+	// liegen - dieselbe Zuordnung wie im Skript (removeKernelsScript).
+	reKernelCompanion = regexp.MustCompile(`^(-(unsigned|signed|dbg|dbgsym))*$`)
+	// reKernelABI: die ABI-Fassung ohne die Variante.
+	reKernelABI = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+`)
+)
+
+// keptKernel ist eine Fassung, die ein Pin „nicht entfernen" festhaelt.
+type keptKernel struct{ release, pkg, pin string }
+
+// kernelCleanup sagt, welche alten Fassungen gehen und welche ein Pin haelt.
+type kernelCleanup struct {
+	releases []string
+	kept     []keptKernel
+}
+
+// summary ist der Eintrag im Audit-Protokoll.
+func (c kernelCleanup) summary() string {
+	out := strings.Join(c.releases, ", ")
+	for _, k := range c.kept {
+		out += "; per Pin behalten: " + k.release
+	}
+	return out
+}
+
+// belongsToKernel meldet, ob ein Paket beim Entfernen dieser Fassung mitginge.
+func belongsToKernel(pkg, release string) bool {
+	if i := strings.Index(pkg, "-"+release); i >= 0 && reKernelCompanion.MatchString(pkg[i+1+len(release):]) {
+		return true
+	}
+	base := reKernelABI.FindString(release)
+	return base != "" && (pkg == "linux-headers-"+base || pkg == "linux-tools-"+base || pkg == "linux-buildinfo-"+base)
+}
+
+// pinnedKernel liefert den Grund, aus dem eine Fassung bleiben muss.
+func pinnedKernel(release string, names []string, pins []domain.PackagePin) (keptKernel, bool) {
+	for _, name := range names {
+		if !belongsToKernel(name, release) {
+			continue
+		}
+		for _, pin := range pins {
+			if pin.NoRemove && pin.Matches(name) {
+				return keptKernel{release: release, pkg: name, pin: pin.Name}, true
+			}
+		}
+	}
+	return keptKernel{}, false
+}
+
+// splitPinnedKernels teilt die alten Fassungen anhand des Paketbestands.
+func (s *ServerService) splitPinnedKernels(server *domain.Server, info domain.KernelInfo, releases []string, pins []domain.PackagePin) (kernelCleanup, error) {
+	if len(pinNames(pins, false)) == 0 {
+		return kernelCleanup{releases: releases}, nil
+	}
+	installed, err := s.servers.FindPackages(server.ID)
+	if err != nil {
+		return kernelCleanup{}, err
+	}
+	var names []string
+	for _, p := range installed {
+		names = append(names, p.Name)
+	}
+	for _, k := range info.Installed {
+		names = append(names, k.Name)
+	}
+	var out kernelCleanup
+	for _, release := range releases {
+		if kept, ok := pinnedKernel(release, names, pins); ok {
+			out.kept = append(out.kept, kept)
+		} else {
+			out.releases = append(out.releases, release)
+		}
+	}
+	return out, nil
+}
+
 // RemoveOldKernels entfernt die nicht mehr benoetigten Kernel eines Servers
 // samt der zu ihnen gehoerenden Pakete (Module, Header, Tools).
 func (s *ServerService) RemoveOldKernels(scope repositories.AccessScope, id uint, actor string) (*domain.Job, error) {
@@ -42,7 +120,7 @@ func (s *ServerService) RemoveOldKernels(scope repositories.AccessScope, id uint
 	if err != nil {
 		return nil, err
 	}
-	plan, releases, err := s.planKernelCleanup(server)
+	plan, cleanup, err := s.planKernelCleanup(server)
 	if err != nil {
 		return nil, err
 	}
@@ -50,14 +128,16 @@ func (s *ServerService) RemoveOldKernels(scope repositories.AccessScope, id uint
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Log(actor, "server.kernel-cleanup", "server", id, strings.Join(releases, ", "))
+	s.audit.Log(actor, "server.kernel-cleanup", "server", id, cleanup.summary())
 	return job, nil
 }
 
-// planKernelCleanup waehlt die zu entfernenden Kernel und baut den Lauf.
-func (s *ServerService) planKernelCleanup(server *domain.Server) (packagePlan, []string, error) {
+// planKernelCleanup waehlt die zu entfernenden Kernel und baut den Lauf. Das
+// Skript bekommt alle alten Fassungen und prueft die Pins am Ziel noch einmal -
+// dort steht, welche Pakete wirklich dazugehoeren.
+func (s *ServerService) planKernelCleanup(server *domain.Server) (packagePlan, kernelCleanup, error) {
 	if err := ensureNotRouterOS(server); err != nil {
-		return packagePlan{}, nil, err
+		return packagePlan{}, kernelCleanup{}, err
 	}
 	// Kernel-Pakete stehen auf der Schutzliste der Paketverwaltung
 	// (protectedPackagePrefixes) - mit gutem Grund: Ein von Hand entferntes
@@ -67,20 +147,26 @@ func (s *ServerService) planKernelCleanup(server *domain.Server) (packagePlan, [
 	// Skript besteht nur aus Lesebefehlen und `apt-get purge`, und apt-get
 	// steht auf der sudo-Whitelist.
 	if pkgFamily(server.PackageManager) != pkgApt {
-		return packagePlan{}, nil, ErrKernelCleanupUnsupported
+		return packagePlan{}, kernelCleanup{}, ErrKernelCleanupUnsupported
 	}
 
 	info := domain.BuildKernelInfoFor(server.KernelVersion, server.Virtualization,
 		domain.ParseKernelPackages(server.InstalledKernels), !server.IsAPIDevice())
 	releases, err := cleanupReleases(info)
 	if err != nil {
-		return packagePlan{}, nil, err
+		return packagePlan{}, kernelCleanup{}, err
+	}
+	pins := s.effectivePins(server)
+	cleanup, err := s.splitPinnedKernels(server, info, releases, pins)
+	if err != nil {
+		return packagePlan{}, kernelCleanup{}, err
 	}
 
+	keep := pinNames(pins, false)
 	plan, err := s.newPackagePlan(server, domain.RuleTypePackages,
-		fmt.Sprintf("Alte Kernel entfernen (%d)", len(releases)),
-		func(string) string { return removeKernelsScript(releases) })
-	return plan, releases, err
+		fmt.Sprintf("Alte Kernel entfernen (%d)", len(cleanup.releases)),
+		func(string) string { return removeKernelsScript(releases, keep) })
+	return plan, cleanup, err
 }
 
 // cleanupReleases zieht die zu entfernenden Kernel-Fassungen aus dem Inventar
@@ -110,37 +196,80 @@ func cleanupReleases(info domain.KernelInfo) ([]string, error) {
 // linux-headers-…, proxmox-headers-…), und eine hier gepflegte Liste waere
 // schon bei der naechsten Ubuntu-Fassung unvollstaendig.
 //
+// Zur Fassung gehoert nur, was mit ihr endet oder einen bekannten Anhang
+// traegt: "…-generic" ist ein Teil von "…-generic-64k", und das ist ein
+// anderer Kernel.
+//
+// keep sind die Muster der Pins „nicht entfernen": Trifft eines ein Paket
+// einer Fassung, bleibt die ganze Fassung.
+//
 // Zwei Sicherungen sitzen im Skript selbst, nicht nur in der Auswahl davor:
 // Der laufende Kernel wird ueber `uname -r` erneut ausgeschlossen, und ein
 // Lauf ohne Treffer bricht nicht ab, sondern sagt es. Die Auswahl stammt aus
 // dem zuletzt erfassten Inventar - zwischen Erfassung und Ausfuehrung kann
 // ein Neustart den laufenden Kernel gewechselt haben.
-func removeKernelsScript(releases []string) string {
+func removeKernelsScript(releases, keep []string) string {
 	var b strings.Builder
 	b.WriteString(aptPrelude)
-	b.WriteString("set -e\n")
+	b.WriteString("set -ef\n")
 	b.WriteString("RUNNING=$(uname -r)\n")
 	b.WriteString("echo \"Laufender Kernel: $RUNNING (bleibt)\"\n")
+	b.WriteString("INSTALLED=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' 2>/dev/null | " +
+		"awk '$1 ~ /^ii/ && $2 ~ /^(linux|proxmox|pve)-/ {print $2}')\n")
 	b.WriteString("REL_LIST='" + strings.Join(releases, " ") + "'\n")
+	// dpkg-Namen sind immer klein; Pins greifen ohne Gross- und Kleinschreibung.
+	b.WriteString("PIN_LIST='" + strings.ToLower(strings.Join(keep, " ")) + "'\n")
 	b.WriteString("TARGETS=\n")
+	b.WriteString("BASES=\n")
 	b.WriteString("for REL in $REL_LIST; do\n")
 	b.WriteString("  if [ \"$REL\" = \"$RUNNING\" ]; then echo \"übersprungen: $REL ist der laufende Kernel\"; continue; fi\n")
-	// BASE ist die Fassung ohne den Geschmacksrichtungs-Anhang
-	// (6.8.0-40-generic -> 6.8.0-40). Ubuntu legt Header und Tools unter
-	// diesem kuerzeren Namen ab.
-	b.WriteString("  BASE=${REL%-*}\n")
-	b.WriteString("  FOUND=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' 2>/dev/null | " +
-		"awk -v r=\"$REL\" -v b=\"$BASE\" '$1 ~ /^ii/ && $2 ~ /^(linux|proxmox|pve)-/ && " +
-		"(index($2, r) || $2 == \"linux-headers-\" b || $2 == \"linux-tools-\" b || $2 == \"linux-buildinfo-\" b) {print $2}')\n")
+	// BASE ist die ABI-Fassung ohne die Variante (6.8.0-40-generic-64k ->
+	// 6.8.0-40). Ubuntu legt die gemeinsamen Header und Tools darunter ab.
+	b.WriteString("  BASE=$(printf '%s\\n' \"$REL\" | sed -n 's/^\\([0-9]*\\.[0-9]*\\.[0-9]*-[0-9][0-9]*\\).*/\\1/p')\n")
+	b.WriteString("  FOUND=$(printf '%s\\n' \"$INSTALLED\" | awk -v r=\"-$REL\" -v b=\"$BASE\" '" +
+		"{i = index($0, r)} " +
+		"(i && substr($0, i + length(r)) ~ /^(-(unsigned|signed|dbg|dbgsym))*$/) || " +
+		"(b != \"\" && ($0 == \"linux-headers-\" b || $0 == \"linux-tools-\" b || $0 == \"linux-buildinfo-\" b))')\n")
 	b.WriteString("  if [ -z \"$FOUND\" ]; then echo \"nichts installiert für $REL\"; continue; fi\n")
+	b.WriteString(skipPinnedRelease)
 	b.WriteString("  TARGETS=\"$TARGETS $FOUND\"\n")
+	b.WriteString("  BASES=\"$BASES $BASE\"\n")
 	b.WriteString("done\n")
 	// Letzte Sicherung: Was den laufenden Kernel im Namen traegt, wird
 	// aussortiert - komme es, woher es wolle.
 	b.WriteString("TARGETS=$(printf '%s\\n' $TARGETS | grep -v -F \"$RUNNING\" | sort -u || true)\n")
+	b.WriteString(keepSharedKernelPackages)
 	b.WriteString("if [ -z \"$TARGETS\" ]; then echo 'Nichts zu entfernen.'; exit 0; fi\n")
 	b.WriteString("echo 'Wird entfernt:'; printf '  %s\\n' $TARGETS\n")
+	b.WriteString("lcm_apt_wait || exit $?\nlcm_dpkg_repair\n")
+	b.WriteString(purgeGuardScript(keep))
 	b.WriteString("lcm_apt -y purge $TARGETS\n")
 	b.WriteString("df -h /boot 2>/dev/null || true\n")
 	return b.String()
 }
+
+// skipPinnedRelease ueberspringt in der Schleife eine Fassung, von deren
+// Paketen ($FOUND) eines auf ein Muster in $PIN_LIST passt.
+const skipPinnedRelease = `  HIT=
+  for PKG in $FOUND; do
+    for PIN in $PIN_LIST; do
+      case "$PKG" in $PIN) HIT="$PKG ist per Pin $PIN"; break 2 ;; esac
+    done
+  done
+  if [ -n "$HIT" ]; then echo "übersprungen: $REL - $HIT vor dem Entfernen geschützt"; continue; fi
+`
+
+// keepSharedKernelPackages nimmt die gemeinsamen Pakete einer ABI-Fassung
+// wieder aus $TARGETS, solange eine Variante installiert bleibt, die sie
+// braucht (linux-headers-<BASE>-<Variante> haengt an linux-headers-<BASE>).
+const keepSharedKernelPackages = `KEPT=$(printf '%s\n' "$INSTALLED" | grep -v -x -F "$TARGETS" || true)
+for BASE in $(printf '%s\n' $BASES | sort -u); do
+  for KIND in headers tools buildinfo; do
+    SHARED="linux-$KIND-$BASE"
+    printf '%s\n' $TARGETS | grep -q -x -F "$SHARED" || continue
+    printf '%s\n' "$KEPT" | grep -q "^$SHARED-" || continue
+    echo "bleibt: $SHARED (wird noch gebraucht)"
+    TARGETS=$(printf '%s\n' $TARGETS | grep -v -x -F "$SHARED" || true)
+  done
+done
+`

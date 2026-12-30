@@ -60,9 +60,9 @@ func hardenScript(dir, group, unit string) string {
 		fmt.Sprintf("LCM_PREV_MODE=$(stat -L -c '%%a' %[1]s); LCM_PREV_GID=$(stat -L -c '%%g' %[1]s)", boundPath),
 	}
 	if group != "" {
-		steps = append(steps, fmt.Sprintf("chgrp %s %s", group, boundPath))
+		steps = append(steps, fmt.Sprintf("chgrp %s %s || exit 1", group, boundPath))
 	}
-	steps = append(steps, fmt.Sprintf("chmod o-rwx %s", boundPath))
+	steps = append(steps, fmt.Sprintf("chmod o-rwx %s || exit 1", boundPath))
 	if unit != "" {
 		// Wirkungsprobe: Läuft der Dienst danach nicht mehr, war die Härtung
 		// zu eng - dann wird sie sofort zurückgenommen, statt ein kaputtes
@@ -102,7 +102,7 @@ func restoreScript(hardened *domain.HardenedPath) string {
 		bindPathStep(p),
 	}
 	if hardened.PrevGroup != "" {
-		steps = append(steps, fmt.Sprintf("chgrp %s %s", shellQuote(hardened.PrevGroup), boundPath))
+		steps = append(steps, fmt.Sprintf("chgrp %s %s || exit 1", shellQuote(hardened.PrevGroup), boundPath))
 	}
 	if mode, ok := parseMode(hardened.PrevMode); ok {
 		steps = append(steps, fmt.Sprintf("chmod %o %s", mode, boundPath))
@@ -181,6 +181,10 @@ func planHardenPaths(server *domain.Server, targets []HardenTarget) ([]string, e
 	if err := ensureNotRouterOS(server); err != nil {
 		return nil, err
 	}
+	// Der Helper nimmt bewusst keinen frei gewählten Pfad entgegen.
+	if err := ensureFullSudo(server); err != nil {
+		return nil, err
+	}
 	for _, target := range targets {
 		if err := domain.ValidateHardenTarget(target.Path, target.Group, target.Unit); err != nil {
 			return nil, err
@@ -197,6 +201,9 @@ func planHardenPaths(server *domain.Server, targets []HardenTarget) ([]string, e
 func (s *ServerService) RestorePath(scope repositories.AccessScope, id, hardenedID uint, actor string) error {
 	server, err := s.servers.FindByID(scope, id)
 	if err != nil {
+		return err
+	}
+	if err := ensureFullSudo(server); err != nil {
 		return err
 	}
 	hardened, err := s.servers.FindHardenedPath(server.ID, hardenedID)

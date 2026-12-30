@@ -426,3 +426,33 @@ func TestCapabilityActions(t *testing.T) {
 		})
 	}
 }
+
+// Ein gezieltes Entfernen trägt den Job-Typ des Aufräumens. „Erneut
+// versuchen" darf daraus nie ein allgemeines Autoremove machen - auch nicht bei
+// Jobs, die schon gespeichert sind.
+func TestRetryCapabilityEntfernenWirdNieZumAutoremove(t *testing.T) {
+	env := newTestEnv(t)
+	repo := retryEnv(t, env)
+	id := joinTestServer(t, env, "web01")
+	addInventory(t, env, id, "curl")
+	env.Dialer.Responses["apt-get -s remove"] = sshx.FakeResponse{Output: "E: Unable to correct problems.", ExitCode: 100}
+
+	job, err := env.Servers.RemovePackages(repositories.ScopeAll(), id, []string{"curl"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForJob(t, env, job.ID)
+	failed := waitCapability(t, repo, id, domain.CapabilityPackages, domain.CapabilityFailed)
+
+	server, err := env.Servers.Get(repositories.ScopeAll(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Servers.CapabilityActions(server, failed).Retryable {
+		t.Error("die Oberfläche bietet „Erneut versuchen“ an")
+	}
+	_, err = env.Servers.RetryCapability(repositories.ScopeAll(), id, domain.CapabilityPackages, "admin")
+	if !errors.Is(err, services.ErrNotRetryable) {
+		t.Errorf("Wiederholung: %v, erwartet ErrNotRetryable", err)
+	}
+}

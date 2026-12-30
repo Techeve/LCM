@@ -178,7 +178,7 @@ unter [MCP-Schnittstelle](/guides/mcp/).
 | `trusted_proxies` | Liste | `[]` | Adressen, CIDR-Netze oder `localhost`/`private` der Proxys, denen LCM den Header glaubt. Leer heißt: niemandem. `0.0.0.0/0` und `::/0` übernimmt LCM nicht. | gespiegelt |
 | `api_key_rate_limit_per_minute` | Zahl | `120` | Anfragen pro API-Schlüssel und Minute. `0` schaltet die Begrenzung ab, negativ ist ein Fehler. Browser-Sitzungen zählen nicht. | nein |
 | `access_token_ttl_minutes` | Zahl | `60` | Leerlauf-Frist einer Browser-Sitzung in Minuten, größer als 0. | geht vor (*Sitzungsdauer in Minuten*) |
-| `admin_initial_password` | Text | leer | Passwort des Kontos `admin`, nur beim allerersten Anlegen einer frischen Datenbank. Leer heißt: LCM erzeugt eins und gibt es einmalig auf der Konsole aus (`journalctl -u lcm \| grep -A3 'Admin account'`). Es muss beim ersten Login geändert werden. | nein |
+| `admin_initial_password` | Text | leer | Passwort des Kontos `admin`, nur beim allerersten Anlegen einer frischen Datenbank. Leer heißt: LCM erzeugt eins und gibt es einmalig auf der Konsole aus (`journalctl -u lcm \| grep -A3 'Admin account'`). Es muss beim ersten Login geändert werden. Sobald es Benutzer gibt, leert LCM den Wert beim Start in der Datei. | nein |
 
 Mehr dazu: [Erlaubte Netzbereiche](/guides/netzbereiche/) und
 [Reverse-Proxy & Absicherung von außen](/guides/reverse-proxy/#trusted_proxies-wem-x-forwarded-for-geglaubt-wird).
@@ -362,9 +362,13 @@ Proxys LCM glaubt. Gib das Recht nur an die, die den LCM-Host betreuen.
 | **Passwörter und Zugangsdaten** (SSH, Mail, CrowdSec, Anbieter) | verschlüsselt in der Datenbank. |
 
 Zwei Felder können ein Geheimnis im Klartext tragen: `trivy_token` und
-`admin_initial_password`. Beide stehen mit der Datei in jedem Backup. Nimm für das
-Token lieber `LCM_TRIVY_TOKEN` oder ein Credential, und leere das
-Anfangspasswort nach der ersten Anmeldung.
+`admin_initial_password`. Das Token steht mit der Datei in jedem Backup - nimm
+dafür lieber `LCM_TRIVY_TOKEN` oder ein Credential. Das Anfangspasswort leert
+LCM beim Start in der Datei, sobald es Benutzer gibt, und nimmt es nie in ein
+Backup auf. Lässt sich die Datei nicht schreiben (z.&nbsp;B. nur lesbar
+eingebunden), warnt das Protokoll: Dann entferne den Wert selbst. Im Demo-Modus
+(`--demo`, `--demo-public`) bleibt er stehen, weil eine Demo ihre Datenbank neu
+anlegt.
 
 ## Typische Fehler
 

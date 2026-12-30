@@ -69,6 +69,24 @@ func request(t *testing.T, srv *httptest.Server, method, path, token, body strin
 	return resp, string(buf[:n])
 }
 
+// TestCleanCacheLeertNurDenScanCache: Die Schwachstellen-Datenbank bleibt.
+func TestCleanCacheLeertNurDenScanCache(t *testing.T) {
+	bin, argsFile := fakeTrivy(t, "", 0)
+	srv := testServer(t, bin)
+
+	resp, body := request(t, srv, http.MethodPost, trivy.PathCleanCache, "test-token", "{}")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", resp.StatusCode, body)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "clean\n--scan-cache\n--cache-dir\n"; !strings.HasPrefix(string(args), want) {
+		t.Errorf("Aufruf = %q", args)
+	}
+}
+
 // TestOhneTokenKeineAntwort ist die wichtigste Zusage: Der Dienst startet
 // Prozesse. Ein offener Endpunkt dafuer ist kein Zustand, den man
 // versehentlich erreichen darf.

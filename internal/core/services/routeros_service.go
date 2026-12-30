@@ -108,6 +108,7 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 		OSID:               domain.OSIDRouterOS,
 		OSName:             "MikroTik RouterOS",
 		Transport:          domain.TransportSSH,
+		SystemUsersPending: !req.Scope.All,
 	}
 
 	if req.AuthMethod == AuthMethodKey {

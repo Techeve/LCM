@@ -156,10 +156,10 @@ func lynisText(raw string) string {
 // „LCMFIND|<severity>|<titel>" wird zu einem Befund. Braucht root (sshd -T,
 // /etc/shadow). Bewusst schlank - Lynis bleibt die vollständige Prüfung.
 func curatedChecksScript() string {
-	return `
+	return sshdProbeFunctions + `
 awk -F: '($2==""){print "LCMFIND|critical|Konto ohne Passwort: "$1}' /etc/shadow 2>/dev/null
-if sshd -T 2>/dev/null | grep -qi '^permitrootlogin[[:space:]]\+yes'; then echo "LCMFIND|warning|SSH: Root-Login per SSH erlaubt (PermitRootLogin yes)"; fi
-if sshd -T 2>/dev/null | grep -qi '^passwordauthentication[[:space:]]\+yes'; then echo "LCMFIND|info|SSH: Passwort-Login erlaubt (PasswordAuthentication yes)"; fi
+if { sshd -T 2>/dev/null; lcm_sshd_root_values permitrootlogin; lcm_sshd_match_lines permitrootlogin 1; } | grep -qiE '(^permitrootlogin |LCMROOT=|LCMMATCH=.*permitrootlogin[ =]+)yes'; then echo "LCMFIND|warning|SSH: Root-Login per SSH erlaubt (PermitRootLogin yes)"; fi
+if { sshd -T 2>/dev/null; lcm_sshd_root_values passwordauthentication; lcm_sshd_match_lines passwordauthentication 0; } | grep -qiE '(^passwordauthentication |LCMROOT=|LCMMATCH=.*passwordauthentication[ =]+)yes'; then echo "LCMFIND|info|SSH: Passwort-Login erlaubt (PasswordAuthentication yes)"; fi
 va=$(sysctl -n kernel.randomize_va_space 2>/dev/null); if [ -n "$va" ] && [ "$va" != "2" ]; then echo "LCMFIND|warning|Kernel: ASLR nicht voll aktiv (kernel.randomize_va_space=$va)"; fi
 pt=$(sysctl -n kernel.kptr_restrict 2>/dev/null); if [ "$pt" = "0" ]; then echo "LCMFIND|info|Kernel: Kernel-Pointer werden nicht verschleiert (kernel.kptr_restrict=0)"; fi
 if command -v apt-get >/dev/null 2>&1; then dpkg -s unattended-upgrades >/dev/null 2>&1 || echo "LCMFIND|info|Keine automatischen Sicherheitsupdates (unattended-upgrades nicht installiert)"; fi

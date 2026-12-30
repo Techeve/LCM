@@ -48,8 +48,9 @@ func (r *PackagePinRepository) FindByID(id uint) (*domain.PackagePin, error) {
 func (r *PackagePinRepository) Create(pin *domain.PackagePin) error {
 	pin.Name = strings.TrimSpace(pin.Name)
 	var existing domain.PackagePin
-	err := r.db.Where("server_id = ? AND name = ?", pin.ServerID, pin.Name).First(&existing).Error
+	err := r.db.Where("server_id = ? AND lower(name) = lower(?)", pin.ServerID, pin.Name).First(&existing).Error
 	if err == nil {
+		existing.Name = pin.Name // die neue Schreibung gilt
 		existing.NoRemove = pin.NoRemove
 		existing.Hold = pin.Hold
 		existing.Note = pin.Note

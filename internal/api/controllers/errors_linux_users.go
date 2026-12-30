@@ -38,6 +38,8 @@ var linuxUserErrors = concat(
 	activationErrors,
 )
 
+var errSystemUsersAdminOnly = apierr.Define(403, "server_user.system_approval_admin_only", "only an administrator may approve the linux users of the system group")
+
 // provisioningErrors ordnet die Fehler der Konten-Verteilung zu.
 var provisioningErrors = concat(
 	[]sentinelCode{
@@ -49,6 +51,7 @@ var provisioningErrors = concat(
 		{services.ErrServerUserManaged, errServerUserManaged},
 		{services.ErrInvalidServerUsername, errServerUsernameInvalid},
 		{services.ErrServerUserUnknown, errServerUserUnknown},
+		{services.ErrSystemUsersAdminOnly, errSystemUsersAdminOnly},
 	},
 	activationErrors,
 )

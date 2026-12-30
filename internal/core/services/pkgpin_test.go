@@ -163,9 +163,9 @@ func TestValidPinName(t *testing.T) {
 			t.Errorf("validPinName(%q) sollte abgelehnt werden", n)
 		}
 	}
-	// Normalisierung: Kleinschreibung, getrimmt.
-	if got, _ := validPinName("  NGINX  "); got != "nginx" {
-		t.Errorf("validPinName sollte normalisieren, bekam %q", got)
+	// Getrimmt, die Schreibung bleibt.
+	if got, _ := validPinName("  NetworkManager  "); got != "NetworkManager" {
+		t.Errorf("validPinName sollte nur trimmen, bekam %q", got)
 	}
 }
 

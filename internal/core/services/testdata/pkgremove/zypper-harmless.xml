@@ -1,0 +1,17 @@
+<?xml version='1.0'?>
+<stream>
+<message type="info">Reading installed packages...</message>
+<message type="info">Resolving package dependencies...</message>
+<install-summary download-size="0" space-usage-diff="-4194304" packages-to-change="2">
+<to-remove>
+<solvable type="package" name="nginx" edition="1.27.2-1.1" arch="x86_64" repository="@System" summary="A HTTP server"/>
+<solvable type="package" name="vim-plugin-nginx" edition="1.27.2-1.1" arch="noarch" repository="@System">
+<description>Syntax files.
+Second line of the description.</description></solvable>
+<solvable type="pattern" name="bash" edition="1-1" arch="noarch" repository="@System"/>
+</to-remove>
+</install-summary>
+<prompt id="0">
+<text>Continue?</text>
+</prompt>
+</stream>

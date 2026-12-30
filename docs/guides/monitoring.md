@@ -378,12 +378,30 @@ zypper, pacman, apk) - LCM wählt automatisch das passende Kommando.
 | **Version…** (je Paket) | eine bestimmte installierbare Version wählen (Downgrade erlaubt) | `apt-get install -y --allow-downgrades name=version` |
 | **Entfernen** (je Paket) | ein Paket gezielt deinstallieren | `apt-get -y remove name` |
 
+Gezieltes **Entfernen** und **Aktualisieren** nehmen nur Namen an, die genau so
+im erfassten Paketbestand des Servers stehen. Ist der Bestand noch leer oder
+veraltet, zuerst die Paketliste aktualisieren.
+
 Das **Entfernen nicht benötigter Pakete** ist das Gegenstück zum ewig anwachsenden Paketbestand: nach
 vielen Updates bleiben alte Kernel-Metapakete, ersetzte Bibliotheken und
 verwaiste Abhängigkeiten liegen. Pro Paketverwaltung nutzt LCM das jeweils
 richtige Mittel - `apt/dnf autoremove`, zypper `packages --unneeded` +
 `remove --clean-deps`, pacman-Orphans (`pacman -Qdtq | pacman -Rns`). apk
 räumt Abhängigkeiten schon beim Deinstallieren selbst ab und meldet das ehrlich.
+
+Vorher prüft LCM in einem Probelauf, was verschwinden würde - beim Klick wie in
+der Regel. Ist ein geschütztes Systempaket dabei (etwa SSH-Server, `sudo` oder
+die Paketverwaltung), wird **nichts** entfernt, und der Job nennt das Paket.
+Alte Kernel räumt der Lauf weiterhin weg. Willst du das Paket behalten, markiere
+es auf dem Server als selbst installiert:
+
+| Paketverwaltung | Befehl |
+|---|---|
+| apt | `apt-mark manual <paket>` |
+| dnf | `dnf mark user <paket>` (ältere Fassungen: `dnf mark install <paket>`) |
+| yum | `yumdb set reason user <paket>` |
+| zypper | `zypper install --force <paket>` |
+| pacman | `pacman -D --asexplicit <paket>` |
 
 Als **geplante Gruppen-Regel** gibt es „Nicht mehr benötigte Pakete entfernen" ebenfalls -
 so hält ein Zeitplan den Paketbestand ganzer Servergruppen dauerhaft schlank
@@ -430,14 +448,23 @@ bietet **Alte Kernel entfernen** an. Stehen bleiben immer:
 
 - der **laufende** Kernel (`uname -r`),
 - alles, was **neuer** ist als er - das aktiviert der nächste Neustart,
-- der **nächstältere** als Rückfallebene.
+- der **nächstältere** als Rückfallebene,
+- jede Fassung, von der ein [Paket-Pin](#paket-pins-was-das-aufräumen-nicht-anfassen-darf)
+  „nicht entfernen" ein Paket trifft. Vorschau und Job nennen sie samt Pin.
 
-Alles darunter wird samt Begleitpaketen entfernt (Module, Header, Tools). Die
+Alles darunter wird samt Begleitpaketen entfernt (Module, Header, Tools).
+Gemeinsame Header und Tools, die eine verbleibende Variante noch braucht,
+bleiben. Die
 Paketnamen werden nicht geraten, sondern auf dem Zielsystem gesucht; der
 laufende Kernel wird im Skript ein zweites Mal ausgeschlossen, falls seit der
 letzten Erfassung neu gestartet wurde. Derzeit nur auf apt-Systemen
 (Debian, Ubuntu, Proxmox); der eingeschränkte Sudo-Modus genügt, weil das Skript
 nur liest und `apt-get purge` ausführt.
+
+`apt-get purge` nimmt auch mit, was von den Kernel-Paketen abhängt. Deshalb
+rechnet LCM das unmittelbar davor in einem Probelauf aus (`apt-get -s purge`).
+Wäre ein mit „nicht entfernen" angepinntes oder ein geschütztes Systempaket
+dabei, wird **nichts** entfernt, und der Job nennt das Paket.
 
 ### Paket-Pins: was das Aufräumen NICHT anfassen darf
 
@@ -452,13 +479,15 @@ Ein Pin steht im Tab **Pakete** und hat zwei getrennte Wirkungen:
 | Wirkung | Bedeutung | Wofür |
 |---|---|---|
 | **nicht entfernen** | Das Paket überlebt Aufräum-Läufe und das gezielte Entfernen, bekommt aber weiter Updates. | Kernel - mehrere Versionen behalten, Sicherheitsupdates trotzdem bekommen. |
-| **Version einfrieren** | Die installierte Version bleibt stehen, es kommen keine Updates mehr. | Anwendungen mit heikler Versionsbindung. **Für Kernel gefährlich** - dann fehlen Sicherheitsupdates. |
+| **Version einfrieren** | Die installierte Version bleibt stehen, es kommen keine Updates mehr; auch das gezielte Aktualisieren wird abgelehnt. | Anwendungen mit heikler Versionsbindung. **Für Kernel gefährlich** - dann fehlen Sicherheitsupdates. |
 
 Ein Pin gilt **global** (alle Server) oder **nur für diesen Server**; auf dem
 Ziel wirkt die Summe aus beidem. Ein abschließendes `*` ist ein Präfix-Muster:
 `linux-image-*` erfasst die ganze Kernel-Reihe. Die Schaltfläche **Kernel
 schützen** legt genau diese Muster für die Paketverwaltung des Servers an -
-bewusst als „nicht entfernen", nicht als Einfrieren.
+bewusst als „nicht entfernen", nicht als Einfrieren. Die Schreibung des Namens
+bleibt erhalten (`NetworkManager`); verglichen wird ohne Groß- und
+Kleinschreibung.
 
 Umgesetzt wird der Pin je Paketverwaltung mit deren eigenem Mittel:
 
@@ -466,7 +495,7 @@ Umgesetzt wird der Pin je Paketverwaltung mit deren eigenem Mittel:
 |---|---|---|
 | apt | `APT::NeverAutoRemove` (`/etc/apt/apt.conf.d/99lcm-package-pins`) | `apt-mark hold` |
 | dnf / yum | `/etc/dnf/protected.d/lcm-package-pins.conf` | `versionlock` (Plugin wird bei Bedarf nachinstalliert) |
-| zypper | kein eigenes Mittel - LCM spart die Pakete beim Aufräum-Lauf aus | `zypper addlock` |
+| zypper | kein eigenes Mittel - LCM spart die Pakete beim Aufräum-Lauf aus und bricht ab, wenn die Kette sie mitnähme (ebenso bei pacman) | `zypper addlock` |
 | pacman | `HoldPkg` | `IgnorePkg` |
 | apk | entfällt (apk kennt kein Autoremove) | `apk hold`, sofern die apk-Version es kann |
 
@@ -486,6 +515,16 @@ kritische Systempakete grundsätzlich ab: SSH-Server (Aussperr-Schutz), `sudo`
 und die Init (LCM verlöre die Rechte), die Paketverwaltung selbst, Kernel und
 libc. Der Versuch, eines davon zu entfernen, endet mit einer klaren Meldung -
 nicht mit einem kaputten Server.
+
+Auch **was mit wegfiele**, prüft LCM: Wer eine Bibliothek entfernt, nimmt sonst
+alle Pakete mit, die sie brauchen. Unmittelbar vor dem Entfernen rechnet die
+Paketverwaltung in einem Probelauf aus, was verschwinden würde
+(`apt-get -s`, `dnf --assumeno`, `zypper --dry-run`, `apk del --simulate`).
+Ist ein geschütztes oder mit „nicht entfernen" angepinntes Paket dabei, wird
+**nichts** entfernt, und der Job endet als Fehler, der diese Pakete nennt.
+Dasselbe gilt, wenn der Probelauf scheitert oder seine Ausgabe nicht lesbar ist.
+pacman braucht das nicht: `pacman -R` entfernt nur die genannten Pakete und
+bricht ab, wenn eines davon noch gebraucht wird.
 :::
 
 ## Jobs & Protokolle

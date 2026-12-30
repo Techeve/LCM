@@ -14,6 +14,7 @@ vi.mock('../../lib/auth', () => ({
 vi.mock('../../lib/router', () => ({ router: { navigate: vi.fn(), reevaluate: vi.fn() } }));
 
 await import('./account-two-factor');
+const { ApiError } = await import('../../lib/api');
 
 async function open() {
   const card = document.createElement('lcm-account-two-factor') as HTMLElement & { updateComplete: Promise<boolean> };
@@ -76,5 +77,16 @@ describe('2FA einrichten', () => {
     const buttons = [...card.shadowRoot!.querySelectorAll<HTMLElement>('lcm-button[variant="primary"]')];
     buttons.at(-1)!.click();
     await vi.waitFor(() => expect(enableTotp).toHaveBeenCalledWith('654321'));
+  });
+
+  it('lässt nach abgelaufener Einrichtung sofort neu beginnen', async () => {
+    enableTotp.mockRejectedValueOnce(new ApiError(409, 'auth.totp_setup_expired', {}, 'expired'));
+    const { card, input } = await setup();
+    input.dispatchEvent(new CustomEvent('lcm-input', { detail: { value: '123456' }, bubbles: true }));
+    await card.updateComplete;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    await vi.waitFor(() => expect(card.shadowRoot!.querySelector('lcm-input.password')).not.toBeNull());
+    expect(card.shadowRoot!.querySelector('lcm-input.code')).toBeNull();
+    expect(card.shadowRoot!.querySelector('lcm-notice')).not.toBeNull();
   });
 });

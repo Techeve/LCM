@@ -29,6 +29,7 @@ func TestValidierungsfehlerSindEineKategorie(t *testing.T) {
 		"ErrPublicMCPURLInvalid":   services.ErrPublicMCPURLInvalid,
 		"ErrAptCacheURLInvalid":    services.ErrAptCacheURLInvalid,
 		"ErrPublicHostConflict":    services.ErrPublicHostConflict,
+		"ErrMailPasswordRenew":     services.ErrMailPasswordRenew,
 	}
 	for name, err := range fehler {
 		if !errors.Is(err, services.ErrSettingInvalid) {

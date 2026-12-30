@@ -290,8 +290,8 @@ a strictly validating program installed by LCM for everything that needs root an
 is not on the whitelist: repositories, APT cache, SSH configuration, user sync,
 firewalld and nftables, fail2ban, CrowdSec, reboot.
 
-**What is blocked:** custom scripts, custom actions and SSH 2FA. They need a root
-shell. Also the Docker rule *Update container*: it recreates containers directly
+**What is blocked:** custom scripts, custom actions, SSH 2FA and locking down
+directories in the **Security** tab. They need a root shell. Also the Docker rule *Update container*: it recreates containers directly
 via the Docker socket, which the restricted user cannot reach.
 
 **What it does not do:** it does not protect against someone who steals the key of
@@ -310,7 +310,9 @@ core functions are dead.
 **The way back:** the switch by click is a one-way step, because `lcm-svc` itself
 no longer has the rights to get root. **Restore full rights** shows you the
 commands to run on the server yourself; then you run **Reconnect** without the
-switch. **Reconnect** with the login password alone also leads back.
+switch. **Reconnect** with the login password alone also leads back. If **Reconnect**
+fails on the way, LCM restores the previous access and the server keeps running in
+the old mode.
 
 Which distributions support the mode is in
 [Supported systems](/en/reference/supported-systems/) (column **SSHE**). The table

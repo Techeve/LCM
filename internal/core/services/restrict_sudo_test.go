@@ -7,6 +7,7 @@ import (
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
+	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/storage/repositories"
 )
 
@@ -90,5 +91,87 @@ func TestRestrictSudoAlreadyRestrictedBlocked(t *testing.T) {
 
 	if _, err := env.Servers.RestrictSudo(repositories.ScopeAll(), id, "admin"); !errors.Is(err, services.ErrRestrictedSudo) {
 		t.Errorf("erwartet ErrRestrictedSudo, bekam %v", err)
+	}
+}
+
+// Direkt nach dem Einrichten ist der Helper aktuell, nicht „veraltet“ - bei
+// jedem Weg in den eingeschränkten Modus.
+func TestFrischEingeschraenktIstDerHelperAktuell(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	check := func(way string) {
+		t.Helper()
+		srv, err := env.Servers.Get(repositories.ScopeAll(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !srv.RestrictedSudo || srv.HelperOutdated() {
+			t.Errorf("%s: eingeschränkt %v, Helper-Stand %q", way, srv.RestrictedSudo, srv.HelperVersion)
+		}
+	}
+	if _, err := env.Servers.RestrictSudo(repositories.ScopeAll(), id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	check("einschränken")
+	setServerFields(t, env, id, map[string]any{"helper_version": "alt"})
+	if _, err := env.Servers.Reconnect(repositories.ScopeAll(), services.ReconnectRequest{
+		ID: id, LoginUser: "root", LoginPassword: "x", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin", RestrictedAccess: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("neu verbinden")
+}
+
+// Scheitert „Neu verbinden“ an einem laufenden Server, bleibt sein bisheriges
+// Konto bestehen: Es zu löschen nähme LCM den Zugang, der eben noch ging.
+func TestReconnectFehlschlagBehaeltDenZugang(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	if _, err := env.Servers.RestrictSudo(repositories.ScopeAll(), id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.Responses["echo LCM-KONTO-VORHANDEN"] = sshx.FakeResponse{Output: "LCM-KONTO-VORHANDEN\n"}
+	env.Dialer.Responses["sudo -n id -u"] = sshx.FakeResponse{Output: "a password is required\n", ExitCode: 1}
+	env.Dialer.Commands = nil
+
+	_, err := env.Servers.Reconnect(repositories.ScopeAll(), services.ReconnectRequest{
+		ID: id, LoginUser: "root", LoginPassword: "x", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
+	})
+	if err == nil {
+		t.Fatal("erwartete einen Fehler - der Service-User erreicht keine Root-Rechte")
+	}
+	all := strings.Join(env.Dialer.Commands, "\n")
+	if strings.Contains(all, "userdel") {
+		t.Errorf("das bestehende Konto wurde gelöscht:\n%s", all)
+	}
+	if !strings.Contains(all, "authorized_keys' < /var/lib/lcm-zugang-vorher") && !strings.Contains(all, "/var/lib/lcm-zugang-vorher/authorized_keys") {
+		t.Error("der bisherige Zugang wurde nicht zurückgeholt")
+	}
+	if srv, _ := env.Servers.Get(repositories.ScopeAll(), id); !srv.RestrictedSudo {
+		t.Error("der Server gilt nach dem Fehlschlag als voll berechtigt")
+	}
+}
+
+// Verzeichnisse abschotten geht nur mit Root-Shell. Ohne sie änderte der
+// Befehl nichts, und LCM meldete trotzdem Erfolg.
+func TestEingeschraenktSchottetLCMKeineVerzeichnisseAb(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	scope := repositories.ScopeAll()
+	hardened, err := env.Servers.HardenPath(scope, id, "/srv/daten", "", "", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.Servers.RestrictSudo(scope, id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	_, single := env.Servers.HardenPath(scope, id, "/srv/mehr", "", "", "admin")
+	_, bulk := env.Servers.HardenPathsBulk(scope, id, []services.HardenTarget{{Path: "/srv/mehr"}}, "admin")
+	restore := env.Servers.RestorePath(scope, id, hardened.ID, "admin")
+	_, preview := env.Servers.PreviewAction(scope, id, services.PreviewPathRestore, services.PreviewArgs{PathID: hardened.ID})
+	for name, got := range map[string]error{"einzeln": single, "gesammelt": bulk, "zurücknehmen": restore, "vorschau": preview} {
+		if !errors.Is(got, services.ErrRestrictedSudo) {
+			t.Errorf("%s: %v, erwartet %v", name, got, services.ErrRestrictedSudo)
+		}
 	}
 }

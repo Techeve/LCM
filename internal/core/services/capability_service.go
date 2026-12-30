@@ -159,6 +159,10 @@ func failureOf(o JobOutcome) (category string, f domain.Failure, ok bool) {
 	if category == "" {
 		return "", f, false
 	}
+	// Hat der Schutz ein gezieltes Entfernen abgelehnt, fehlt dem Server nichts.
+	if category == domain.CapabilityPackages && job.ExitCode != nil && *job.ExitCode == domain.ExitRemovalRefused {
+		return "", f, false
+	}
 	// Ein nicht erreichbarer Server wird beim CVE-Scan bewusst übersprungen
 	// (ErrCVEScanUnreachable) - auch im Einzelscan kein Fehlschlag des Scans.
 	if job.Type == domain.RuleTypeCVEScan && strings.Contains(job.Output, ErrCVEScanUnreachable.Error()) {

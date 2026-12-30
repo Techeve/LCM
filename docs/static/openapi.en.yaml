@@ -340,6 +340,7 @@ paths:
         The plaintext key is contained ONLY in this response.
 
         Browser session only: with an API key the call answers 400 `apikey.needs_session`.
+        Requires the current password (`current_password`), with the same lock after failed attempts as a password change.
 
         Required permission: `apikeys:manage`.
       requestBody:
@@ -348,6 +349,9 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+              - name
+              - current_password
               properties:
                 name:
                   type: string
@@ -355,15 +359,19 @@ paths:
                   type: string
                 expires_in_days:
                   type: integer
+                current_password:
+                  type: string
       security:
       - sessionAuth: []
       responses:
         '200':
           description: Successful.
         '401':
-          description: Not signed in.
+          description: Not signed in, or the current password is wrong.
         '403':
           description: No permission.
+        '429':
+          description: Too many failed password attempts.
   /api/v1/apikeys/{id}:
     delete:
       tags:
@@ -617,6 +625,7 @@ paths:
       - Auth
       summary: Enable T O T P
       operationId: authCtrl_EnableTOTP
+      description: 'Confirms the setup with a code. Older than 15 minutes: 409 `auth.totp_setup_expired`, the setup starts again.'
       requestBody:
         required: true
         content:
@@ -4821,7 +4830,7 @@ paths:
       summary: Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion.
       operationId: serverCtrl_Decommission
       description: |-
-        Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion. Without purge, the server is only removed from LCM.
+        Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion. Without purge, the server is only removed from LCM. Callers who do not manage all groups of the server (other than the System group) get 403 `server.shared_groups`.
 
         Required permission: `servers:write`.
       parameters:
@@ -6063,6 +6072,36 @@ paths:
           description: Not signed in.
         '403':
           description: No permission.
+  /api/v1/servers/{id}/firewall/openings/remove:
+    post:
+      tags:
+      - Server
+      summary: Remove other openings of the firewalld zone.
+      operationId: serverCtrl_RemoveFirewallOpenings
+      description: 'Body {openings:[{kind,entry}]} with kind forward-port|source-port|protocol and entry as firewall-cmd prints it - GET /servers/{id} lists them in firewall_openings. Removes exactly these, permanently and at runtime; LCM refuses a forward of the SSH port. Asynchronous job, response 202 {status, job_id, job_name}.
+
+
+        Required permission: `servers:write`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '202':
+          description: Job started ({status, job_id, job_name}).
+        '400':
+          description: No valid opening or no firewalld.
+        '401':
+          description: Not signed in.
+        '403':
+          description: Permission missing.
+        '409':
+          description: The forward covers the SSH port, or a job is already running.
   /api/v1/servers/{id}/harden-ssh:
     post:
       tags:
@@ -6415,7 +6454,7 @@ paths:
       summary: Remove packages that are no longer needed (apt autoremove and equivalents).
       operationId: serverCtrl_AutoremovePackages
       description: |-
-        Removes automatically installed packages that no other package needs anymore (orphaned dependencies) - `apt autoremove`, `dnf autoremove`, zypper `packages --unneeded`, pacman orphans. Asynchronous job (202 {status, job_id, job_name}).
+        Removes automatically installed packages that no other package needs anymore (orphaned dependencies) - `apt autoremove`, `dnf autoremove`, zypper `packages --unneeded`, pacman orphans. Asynchronous job (202 {status, job_id, job_name}). If a protected system package would be among them, nothing is removed and the job fails.
 
         Required permission: `servers:write`.
       parameters:
@@ -6691,7 +6730,7 @@ paths:
       summary: Removes the kernels that are no longer needed along with their companion packages.
       operationId: serverCtrl_RemoveOldKernels
       description: |-
-        Removes the kernels that are no longer needed along with their companion packages. The running kernel, newer ones and a fallback are kept; the call needs no list.
+        Removes the kernels that are no longer needed along with their companion packages. The running kernel, newer ones and a fallback are kept; the call needs no list. If apt would take a pinned or protected package along, nothing is removed and the job fails.
 
         Required permission: `servers:write`.
       parameters:
@@ -6719,7 +6758,7 @@ paths:
       summary: Body {names:[…]}. Targeted removal of named packages.
       operationId: serverCtrl_RemovePackages
       description: |-
-        Body {names:[…]}. Uninstalls the given packages specifically (`apt remove` and equivalents). Critical system packages (SSH server, sudo, package management, kernel, libc …) are protected and rejected with 422. Asynchronous job (202 {status, job_id, job_name}).
+        Body {names:[…]}. Uninstalls the given packages specifically (`apt remove` and equivalents). Critical system packages (SSH server, sudo, package management, kernel, libc …) are protected and rejected with 422. Asynchronous job (202 {status, job_id, job_name}). If the package manager would take a protected package or one pinned as “never remove” along, the job removes nothing and fails.
 
         Required permission: `servers:write`.
       parameters:
@@ -7848,6 +7887,58 @@ paths:
       - sessionAuth: []
       - apiKeyAuth: []
       description: 'Required permission: `servers:write`.'
+      responses:
+        '200':
+          description: Successful.
+        '401':
+          description: Not signed in.
+        '403':
+          description: No permission.
+  /api/v1/servers/{id}/system-users:
+    get:
+      tags:
+      - Servers
+      summary: Whether the Linux users of the System group are waiting for approval.
+      operationId: provCtrl_SystemUsers
+      description: 'Whether the Linux users of the System group are waiting for an administrator to approve them on this server (`pending`) and whether your account may do so (`may_approve`). Only administrators get the names of the waiting users (`linux_users`).
+
+
+        Required permission: `servers:read`.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          description: Successful.
+        '401':
+          description: Not signed in.
+        '403':
+          description: No permission.
+  /api/v1/servers/{id}/system-users/approve:
+    post:
+      tags:
+      - Servers
+      summary: Approves the Linux users of the System group for the server.
+      operationId: provCtrl_ApproveSystemUsers
+      description: 'Approves the Linux users of the System group for a server that was connected by an account without the admin role, and distributes them.
+
+
+        Required permission: `servers:write`, administrators only.'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
       responses:
         '200':
           description: Successful.
@@ -9118,7 +9209,7 @@ paths:
       summary: Prepares the restore from an UPLOADED archive.
       operationId: opsCtrl_RestoreUpload
       description: |-
-        Prepares the restore from an UPLOADED archive. This allows restoring a backup on a fresh/empty instance too (after signing in with the admin account). Multipart: field "archive" + "passphrase" - for recipient-encrypted archives, the passphrase field holds the private age key (AGE-SECRET-KEY-1…).
+        Prepares the restore from an UPLOADED archive. This allows restoring a backup on a fresh/empty instance too (after signing in with the admin account). Multipart: field "archive" + "passphrase" - for recipient-encrypted archives, the passphrase field holds the private age key (AGE-SECRET-KEY-1…). If `LCM_ENCRYPTION_KEY` does not match the key of the archive: 400 `backup.foreign_key`.
 
         Required permission: `backups:manage`.
       security:
@@ -9170,6 +9261,28 @@ paths:
       responses:
         '200':
           description: Successful.
+        '401':
+          description: Not signed in.
+        '403':
+          description: No permission.
+  /api/v1/system/backups/settings/passphrase:
+    delete:
+      tags:
+      - System
+      summary: Removes the stored backup passphrase.
+      operationId: opsCtrl_RemoveBackupPassphrase
+      description: |-
+        Removes the passphrase stored in the settings. Passphrases from the environment or a credential remain. Rejected (400) while the enabled schedule has no other way to encrypt.
+
+        Required permission: `backups:manage`.
+      security:
+      - sessionAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Removed.
+        '400':
+          description: Schedule would have no other way to encrypt.
         '401':
           description: Not signed in.
         '403':
@@ -9343,7 +9456,7 @@ paths:
       summary: Prepares the restore from a backup in the history (rollback to an earlier state).
       operationId: opsCtrl_RestoreBackup
       description: |-
-        Prepares the restore from a backup in the history (rollback to an earlier state). Passphrase in the body.
+        Prepares the restore from a backup in the history (rollback to an earlier state). Passphrase in the body. If `LCM_ENCRYPTION_KEY` does not match the key of the archive: 400 `backup.foreign_key`.
 
         Required permission: `backups:manage`.
       parameters:

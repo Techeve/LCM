@@ -22,6 +22,9 @@ import (
 // KeySize ist die Länge des Master-Keys in Bytes (AES-256).
 const KeySize = 32
 
+// minSealedSize: 12 Byte Nonce und 16 Byte GCM-Prüfsumme.
+const minSealedSize = 12 + 16
+
 var (
 	ErrInvalidKeySize    = errors.New("master-key muss exakt 32 bytes lang sein")
 	ErrInvalidCiphertext = errors.New("ungültiger oder manipulierter ciphertext")
@@ -99,6 +102,14 @@ func (c *Cipher) DecryptString(encoded string) (string, error) {
 		return "", ErrInvalidCiphertext
 	}
 	return string(plain), nil
+}
+
+// LooksEncrypted meldet, ob value die Form eines Ergebnisses von
+// EncryptString hat (base64 mit mindestens Nonce und Prüfsumme). Klartext wie
+// eine E-Mail-Adresse oder ein Hostname hat sie nicht.
+func LooksEncrypted(value string) bool {
+	raw, err := base64.StdEncoding.DecodeString(value)
+	return err == nil && len(raw) >= minSealedSize
 }
 
 // GenerateKey erzeugt einen kryptografisch zufälligen 32-Byte-Master-Key.

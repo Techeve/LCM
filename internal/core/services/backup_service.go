@@ -15,6 +15,7 @@ import (
 
 	"filippo.io/age"
 
+	"LCM/internal/config"
 	"LCM/internal/core/domain"
 	"LCM/internal/dbmetrics"
 	"LCM/internal/infrastructure/acmex"
@@ -73,9 +74,7 @@ type BackupService struct {
 	cipher *crypto.Cipher
 	// masterKey ist der Schlüssel, mit dem die Datenbankfelder verschlüsselt
 	// sind. Er gehört in jedes Archiv - sonst ist die Sicherung auf einer
-	// anderen Maschine nicht lesbar. Liegt er als Datei im Datenverzeichnis,
-	// wird die gepackt; kommt er aus einem systemd-Credential, gibt es diese
-	// Datei nicht, und der Schlüssel muss aus dem Speicher ins Archiv.
+	// anderen Maschine nicht lesbar - und hat Vorrang vor der Datei lcm.key.
 	masterKey []byte
 
 	// restoreMu reiht Wiederherstellungen auf: Sie teilen sich das Staging.
@@ -202,6 +201,11 @@ func (s *BackupService) backupDir() (string, error) {
 	if dir == "" {
 		dir = filepath.Join(s.dataDir, "backups")
 	}
+	// Absolut, weil das Verzeichnis je Sicherung vermerkt wird.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("backup-verzeichnis bestimmen: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("backup-verzeichnis anlegen: %w", err)
 	}
@@ -259,9 +263,13 @@ func (s *BackupService) Create(trigger, passphrase string) (*domain.Backup, erro
 	//    Quellen werden beim Packen streamend gelesen - die Momentaufnahme
 	//    ist die mit Abstand größte Datei und darf nicht im Speicher landen.
 	sources := []archiveSource{{Name: "app.db", Path: tmpDB}}
+	configFile, err := configSource(s.configPath)
+	if err != nil {
+		return nil, err
+	}
+	sources = append(sources, configFile...)
 	optional := map[string]string{
 		crypto.KeyFileName: filepath.Join(s.dataDir, crypto.KeyFileName), // Master-Key
-		"config.json":      s.configPath,
 		tlsx.CertFileName:  filepath.Join(s.dataDir, tlsx.CertFileName),
 		tlsx.KeyFileName:   filepath.Join(s.dataDir, tlsx.KeyFileName),
 		// Die eigene CA: Ohne sie vertrauten die Agenten einem
@@ -281,17 +289,18 @@ func (s *BackupService) Create(trigger, passphrase string) (*domain.Backup, erro
 		return nil, err
 	}
 	maps.Copy(optional, issued)
+	if len(s.masterKey) > 0 {
+		// Der geltende Schlüssel aus dem Speicher, in derselben Form wie die
+		// Datei: Eine lcm.key gibt es nicht immer (systemd-Credential), und
+		// neben LCM_ENCRYPTION_KEY kann eine veraltete liegen.
+		delete(optional, crypto.KeyFileName)
+		sources = append(sources, archiveSource{Name: crypto.KeyFileName, Data: crypto.KeyFileContent(s.masterKey)})
+	}
 	for archiveName, path := range optional {
 		if path == "" {
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
-			if archiveName == crypto.KeyFileName && len(s.masterKey) > 0 {
-				// Kein lcm.key auf der Platte (systemd-Credential): Der
-				// Schlüssel kommt aus dem Speicher ins Archiv - in derselben
-				// Form, damit ein Restore ihn wie eine Datei ablegen kann.
-				sources = append(sources, archiveSource{Name: archiveName, Data: crypto.KeyFileContent(s.masterKey)})
-			}
 			continue // optionale Datei nicht vorhanden
 		}
 		sources = append(sources, archiveSource{Name: archiveName, Path: path})
@@ -313,13 +322,30 @@ func (s *BackupService) Create(trigger, passphrase string) (*domain.Backup, erro
 		return nil, fmt.Errorf("archiv ablegen: %w", err)
 	}
 
-	backup := &domain.Backup{FileName: name, SizeBytes: size, Trigger: trigger, Encryption: mode}
+	backup := &domain.Backup{FileName: name, Dir: dir, SizeBytes: size, Trigger: trigger, Encryption: mode}
 	if err := s.settings.CreateBackup(backup); err != nil {
 		return nil, err
 	}
 	slog.Info("system backup created", "file", name, "size", size,
 		"files", len(sources), "triggered_by", trigger, "encryption", mode)
 	return backup, nil
+}
+
+// configSource liefert die config.json für das Archiv - ohne das
+// Anfangspasswort, auch wenn es sich aus der Datei nicht entfernen ließ. Fehlt
+// die Datei, bleibt die Liste leer.
+func configSource(path string) ([]archiveSource, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config.json sichern: %w", err)
+	}
+	if data, err = config.WithoutAdminPassword(data); err != nil {
+		return nil, fmt.Errorf("config.json sichern: %w", err)
+	}
+	return []archiveSource{{Name: "config.json", Data: data}}, nil
 }
 
 // snapshot schreibt die Momentaufnahme der Datenbank und liefert ihren Pfad.
@@ -484,29 +510,6 @@ func (s *BackupService) writeArchiveFile(path string, sources []archiveSource, p
 	return size, nil
 }
 
-// Prune entfernt Backup-Dateien über der Aufbewahrungsgrenze.
-func (s *BackupService) Prune(keep int) {
-	stale, err := s.settings.DeleteBackupsBeyond(keep)
-	if err != nil {
-		slog.Error("backup retention: deleting metadata failed", "error", err)
-		return
-	}
-	dir, err := s.backupDir()
-	if err != nil {
-		// Metadaten sind bereits weg - die Dateien blieben sonst still liegen.
-		slog.Error("backup retention: backup directory not determinable - files not deleted", "error", err)
-		return
-	}
-	for _, b := range stale {
-		if err := os.Remove(filepath.Join(dir, b.FileName)); err != nil && !os.IsNotExist(err) {
-			slog.Error("deleting backup file failed", "file", b.FileName, "error", err)
-		}
-	}
-	// Bei der Gelegenheit die Reste abgebrochener Läufe mitnehmen - Prune
-	// läuft nach jeder Sicherung, hier ist der Ordner ohnehin schon offen.
-	s.CleanStaleTemp(staleTempAge)
-}
-
 // staleTempAge ist das Alter, ab dem eine Zwischendatei als liegengeblieben
 // gilt, wenn im laufenden Betrieb aufgeräumt wird. Ein echter Sicherungslauf
 // schreibt seine Momentaufnahme in Minuten; sechs Stunden liegen so weit
@@ -575,50 +578,6 @@ func (s *BackupService) CleanStaleTemp(olderThan time.Duration) int {
 // List liefert alle Backup-Metadaten.
 func (s *BackupService) List() ([]domain.Backup, error) {
 	return s.settings.FindBackups()
-}
-
-// BackupPath liefert den absoluten Pfad eines Backups im Backup-Verzeichnis.
-// Der Name muss ein einfacher Dateiname mit .lcmbak-Endung sein (kein
-// Pfad-Traversal), und die Datei muss existieren - sonst ErrBackupNotFound.
-func (s *BackupService) BackupPath(name string) (string, error) {
-	if name == "" || filepath.Base(name) != name || filepath.Ext(name) != BackupExt {
-		return "", ErrBackupNotFound
-	}
-	dir, err := s.backupDir()
-	if err != nil {
-		return "", err
-	}
-	p := filepath.Join(dir, name)
-	if _, err := os.Stat(p); err != nil {
-		return "", ErrBackupNotFound
-	}
-	return p, nil
-}
-
-// Delete entfernt ein Backup dauerhaft - Metadaten-Eintrag UND Datei. Der Name
-// muss ein einfacher .lcmbak-Dateiname sein (kein Pfad-Traversal). Fehlt der
-// Metadaten-Eintrag, ist es ErrBackupNotFound; eine bereits fehlende Datei ist
-// kein Fehler (Metadaten werden trotzdem bereinigt).
-func (s *BackupService) Delete(name string) error {
-	if name == "" || filepath.Base(name) != name || filepath.Ext(name) != BackupExt {
-		return ErrBackupNotFound
-	}
-	rows, err := s.settings.DeleteBackupByName(name)
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return ErrBackupNotFound
-	}
-	dir, err := s.backupDir()
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	slog.Info("system backup deleted", "file", name)
-	return nil
 }
 
 // StageRestoreFromHistory bereitet ein bereits im System vorhandenes Backup

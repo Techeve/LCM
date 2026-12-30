@@ -68,8 +68,13 @@ func SameSMTPAccess(oldConfig, newConfig string) bool {
 	if errA != nil || errB != nil {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(a.Host), strings.TrimSpace(b.Host)) &&
-		a.Port == b.Port && a.Username == b.Username && a.security() == b.security()
+	return a.SameAccess(b)
+}
+
+// SameAccess ist SameSMTPAccess für bereits gelesene Konfigurationen.
+func (c EmailConfig) SameAccess(o EmailConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(c.Host), strings.TrimSpace(o.Host)) &&
+		c.Port == o.Port && c.Username == o.Username && c.security() == o.security()
 }
 
 // sendMailFunc ist die Versand-Funktion (in Tests austauschbar).

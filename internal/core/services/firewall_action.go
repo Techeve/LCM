@@ -147,7 +147,7 @@ func (s *ServerService) runFirewallJob(job *domain.Job, server *domain.Server, e
 		s.jobs.Complete(job, "", nil, fmt.Errorf("allowlists auflösen: %w", err))
 		return
 	}
-	output, backend, err := applyFirewallRules(conn, server, ssh, applied, true)
+	output, backend, status, err := applyFirewallRules(conn, server, ssh, applied, true)
 	if len(warnings) > 0 {
 		output += "\n\n" + strings.Join(warnings, "\n")
 	}
@@ -170,6 +170,7 @@ func (s *ServerService) runFirewallJob(job *domain.Job, server *domain.Server, e
 		// auf dem System nie gab).
 		"firewall_allowed_ports": firewallRulesPortsCSV(applied),
 		"firewall_found":         firewallRulesJSON(applied),
+		"firewall_foreign":       firewallForeignValue(status),
 		"firewall_ssh_sources":   server.FirewallSSHSources,
 	})
 	s.jobs.Complete(job, output, ptrInt(0), nil)
@@ -191,7 +192,7 @@ func (s *ServerService) runFirewallDisable(job *domain.Job, conn sshx.Conn, serv
 	if strings.Contains(output, firewallToolMissingPrefix) {
 		// Kein Werkzeug installiert → es gibt nichts zu deaktivieren; der
 		// Zustand ist faktisch "aus", der Fehler bleibt sichtbar (BUG-024).
-		_ = s.servers.UpdateFields(server.ID, map[string]any{"firewall_active": false})
+		_ = s.servers.UpdateFields(server.ID, map[string]any{"firewall_active": false, "firewall_foreign": ""})
 		s.jobs.Complete(job, output, ptrInt(code), ErrFirewallToolMissing)
 		return
 	}
@@ -202,7 +203,7 @@ func (s *ServerService) runFirewallDisable(job *domain.Job, conn sshx.Conn, serv
 		s.jobs.Complete(job, output, ptrInt(code), runErr)
 		return
 	}
-	_ = s.servers.UpdateFields(server.ID, map[string]any{"reachable": true, "failed_checks": 0, "firewall_active": false, "firewall_tool": backend})
+	_ = s.servers.UpdateFields(server.ID, map[string]any{"reachable": true, "failed_checks": 0, "firewall_active": false, "firewall_tool": backend, "firewall_foreign": ""})
 	s.jobs.Complete(job, output, ptrInt(0), nil)
 }
 
@@ -214,8 +215,9 @@ func (s *ServerService) runFirewallDisable(job *domain.Job, conn sshx.Conn, serv
 //  3. Regelsatz deklarativ anwenden (SSH-Port immer offen),
 //  4. VERIFIZIEREN, dass die Firewall danach wirklich aktiv ist.
 //
-// Rückgabe: gesammelter Output, verwendetes Backend, Fehler.
-func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.FirewallRule, rules []domain.FirewallRule, installIfMissing bool) (string, string, error) {
+// Rückgabe: gesammelter Output, verwendetes Backend, Status-Ausgabe der
+// Verifikation, Fehler.
+func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.FirewallRule, rules []domain.FirewallRule, installIfMissing bool) (string, string, string, error) {
 	var log strings.Builder
 
 	detected := ""
@@ -229,7 +231,7 @@ func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.Firewa
 	}
 	if installScript != "" {
 		if !installIfMissing {
-			return log.String() + firewallToolMissingMarker(backend), backend, ErrFirewallToolMissing
+			return log.String() + firewallToolMissingMarker(backend), backend, "", ErrFirewallToolMissing
 		}
 		fmt.Fprintf(&log, "Firewall-Werkzeug fehlt - %s wird installiert.\n", backend)
 		out, code, err := conn.Run(privRun(server, installScript))
@@ -238,7 +240,7 @@ func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.Firewa
 			err = fmt.Errorf("installation von %s fehlgeschlagen", backend)
 		}
 		if err != nil {
-			return log.String(), backend, err
+			return log.String(), backend, "", err
 		}
 	}
 
@@ -246,13 +248,13 @@ func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.Firewa
 	out, code, err := conn.Run(privRun(server, be.enableScript(ssh, rules)))
 	log.WriteString(out)
 	if strings.Contains(out, firewallToolMissingPrefix) {
-		return log.String(), backend, ErrFirewallToolMissing
+		return log.String(), backend, "", ErrFirewallToolMissing
 	}
 	if err == nil && code != 0 {
 		err = fmt.Errorf("firewall-kommando endete mit exit-code %d", code)
 	}
 	if err != nil {
-		return log.String(), backend, err
+		return log.String(), backend, "", err
 	}
 
 	// Verifikation nach der zustandsändernden Aktion: der Status muss die
@@ -260,7 +262,7 @@ func applyFirewallRules(conn sshx.Conn, server *domain.Server, ssh domain.Firewa
 	statusOut, statusCode, statusErr := conn.Run(privRun(server, be.statusCmd))
 	if statusErr != nil || statusCode != 0 || !be.activeFrom(statusOut) {
 		log.WriteString("\n### Verifikation\n" + statusOut)
-		return log.String(), backend, fmt.Errorf("verifikation fehlgeschlagen - %s meldet die firewall nach der anwendung nicht als aktiv", backend)
+		return log.String(), backend, "", fmt.Errorf("verifikation fehlgeschlagen - %s meldet die firewall nach der anwendung nicht als aktiv", backend)
 	}
-	return log.String(), backend, nil
+	return log.String(), backend, statusOut, nil
 }

@@ -1,0 +1,12 @@
+Updating and loading repositories:
+Repositories loaded.
+Package                   Arch   Version          Repository      Size
+Removing:
+ linux-firmware           noarch 20250808-1.fc42  <unknown>   92.0 MiB
+Removing dependent packages:
+ kernel-core              x86_64 6.16.3-200.fc42  <unknown>   68.0 MiB
+
+Transaction Summary:
+ Removing:           2 packages
+
+Is this ok [y/N]: Operation aborted by the user.

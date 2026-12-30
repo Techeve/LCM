@@ -566,4 +566,7 @@ func TestRefreshLiestNftables(t *testing.T) {
 	if server.FirewallAllowedPorts != "443,51820" || !strings.Contains(server.FirewallFound, `"proto":"udp"`) {
 		t.Errorf("ports %q, stand %q", server.FirewallAllowedPorts, server.FirewallFound)
 	}
+	if !server.FirewallOwnDrop {
+		t.Error("die eigenen Sperrregeln des Betreibers sind nicht erkannt")
+	}
 }

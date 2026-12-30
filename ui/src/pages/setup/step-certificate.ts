@@ -6,30 +6,36 @@ import '../../components/lcm-textarea';
 import '../settings/endpoints/acme-card';
 import type { ChoiceOption } from '../../components/lcm-choice';
 import type { IconName } from '../../components/icons';
-import type { AcmeState } from '../../api/endpoints';
+import { endpointsApi, type AcmeState, type Certificate } from '../../api/endpoints';
+import { formatDate } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { addressHelp } from '../settings/addresses/address-help';
 import { certificateNames } from '../settings/addresses/address-model';
 import { coversNames } from '../settings/endpoints/acme-model';
-import { CERTIFICATE_CHOICES, PROXY_KEY, certificateBody, certificateChoice, certificateRedirect, proxyEntries, proxyProblem, proxyProblemText, type CertificateChoice, type ProxyProblem } from './certificate-model';
+import { PROXY_KEY, certificateBody, certificateChoice, certificateChoices, certificateRedirect, ownCertificate, proxyEntries, proxyProblem, proxyProblemText, type CertificateChoice, type ProxyProblem } from './certificate-model';
 import { setupDraft } from './setup-model';
 import { SetupStep } from './setup-step';
 
 /** So lange steht der Hinweis vor dem Wechsel der Adresse, wenn der Benutzer nicht vorher klickt. */
 export const REDIRECT_DELAY_MS = 6000;
 
-const ICON: Record<CertificateChoice, IconName> = { letsencrypt: 'lock', proxy: 'firewall' };
+const ICON: Record<CertificateChoice, IconName> = { own: 'check', letsencrypt: 'lock', proxy: 'firewall' };
+const TEXT: Record<CertificateChoice, readonly [title: string, description: string]> = {
+  own: ['setup.certificate.own.title', 'setup.certificate.own.text'],
+  letsencrypt: ['setup.certificate.letsencrypt.title', 'setup.certificate.letsencrypt.text'],
+  proxy: ['setup.certificate.proxy.title', 'setup.certificate.proxy.text'],
+};
 
 /**
  * Schritt „Zertifikat“: LCM hat für eigene Namen ohne Hilfe kein gültiges Zertifikat. Zur Wahl stehen Let's Encrypt
  * (darunter die Karte der Einstellungen, geöffnet, mit dem Knopf „Zertifikat anfordern“; der Knopf des Schritts bleibt gesperrt, bis ein gültiges Zertifikat alle Namen trägt, und heißt dann „Weiter“) und ein Reverse-Proxy davor
- * (die Adressen, denen LCM die Client-Adresse glaubt, mit eingeschaltetem `trust_proxy_header`). Eine dritte Wahl
- * gibt es nicht; ohne beides liefert LCM sein eigenes Zertifikat. Ohne Namen in Schritt 2 zeigt Let's Encrypt nur einen
+ * (die Adressen, denen LCM die Client-Adresse glaubt, mit eingeschaltetem `trust_proxy_header`). Trägt schon ein
+ * eingetragenes oder hochgeladenes Zertifikat alle Namen, steht es als erste Wahl da und ist vorgewählt. Ohne Namen in Schritt 2 zeigt Let's Encrypt nur einen
  * Hinweis mit dem Weg zurück (vorgewählt ist dann der Proxy). Trägt die Oberfläche danach einen eingetragenen Namen, der
  * von der aktuellen Adresse abweicht, kündigt der Schritt den Wechsel an und leitet den Browser dorthin.
  */
 export class SetupCertificate extends SetupStep {
-  static override properties = { ...SetupStep.properties, _acme: { state: true }, _choice: { state: true }, _proxies: { state: true }, _problem: { state: true }, _redirect: { state: true } };
+  static override properties = { ...SetupStep.properties, _acme: { state: true }, _choice: { state: true }, _own: { state: true }, _proxies: { state: true }, _problem: { state: true }, _redirect: { state: true } };
   static override styles = [
     ...SetupStep.styles,
     css`
@@ -46,6 +52,8 @@ export class SetupCertificate extends SetupStep {
   readonly step = 'certificate' as const;
   protected override readonly warnUnsaved = true;
   declare _choice: CertificateChoice | undefined;
+  /** Das eigene Zertifikat, das alle Namen trägt, sobald der Stand geladen ist. */
+  declare _own: Certificate | undefined;
   declare _proxies: string;
   declare _problem: ProxyProblem | null;
   /** Die Adresse, zu der der Browser gleich wechselt. */
@@ -60,6 +68,22 @@ export class SetupCertificate extends SetupStep {
     this._problem = null;
     this._redirect = '';
     this._acme = undefined;
+    this._own = undefined;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    void this.#loadOwn();
+  }
+
+  /** Läuft LCM ohne eigenes TLS, gibt es den Stand nicht; dann bleiben die beiden anderen Wege. */
+  async #loadOwn(): Promise<void> {
+    const certificates = await endpointsApi.getTls().then(
+      (status) => status.certificates,
+      () => [],
+    );
+    this._own = ownCertificate(certificates, this.#names);
+    if (this._own && this._choice === 'letsencrypt') this._choice = 'own';
   }
 
   override disconnectedCallback(): void {
@@ -94,7 +118,7 @@ export class SetupCertificate extends SetupStep {
   }
 
   protected override saveLabel(): string {
-    return this.#letsEncryptChosen ? t('setup.next') : t('setup.save');
+    return this._choice === 'proxy' ? t('setup.save') : t('setup.next');
   }
 
   protected override saveDisabled(): boolean {
@@ -123,10 +147,10 @@ export class SetupCertificate extends SetupStep {
   }
 
   get #options(): ChoiceOption[] {
-    return CERTIFICATE_CHOICES.map((choice) => ({
+    return certificateChoices(this._own).map((choice) => ({
       id: choice,
-      label: t(choice === 'proxy' ? 'setup.certificate.proxy.title' : 'setup.certificate.letsencrypt.title'),
-      description: t(choice === 'proxy' ? 'setup.certificate.proxy.text' : 'setup.certificate.letsencrypt.text'),
+      label: t(TEXT[choice][0]),
+      description: t(TEXT[choice][1]),
       icon: ICON[choice],
     }));
   }
@@ -161,6 +185,17 @@ export class SetupCertificate extends SetupStep {
     </div>`;
   }
 
+  #ownCertificate(certificate: Certificate): TemplateResult {
+    return html`<lcm-notice tone="ok" data-field="own-certificate"
+      >${t('setup.certificate.own.found', { names: certificate.names.join(', '), issuer: certificate.issuer, date: formatDate(certificate.notAfter) })}</lcm-notice
+    >`;
+  }
+
+  #details(): TemplateResult {
+    if (this._choice === 'own' && this._own) return this.#ownCertificate(this._own);
+    return this._choice === 'proxy' ? this.#proxy() : this.#letsEncrypt();
+  }
+
   #proxy(): TemplateResult {
     return html`<div class="block" data-field="proxy">
       <lcm-textarea
@@ -188,8 +223,7 @@ export class SetupCertificate extends SetupStep {
         .value=${this._choice ?? 'letsencrypt'}
         @lcm-change=${(e: CustomEvent<{ value: CertificateChoice }>) => ((this._choice = e.detail.value), (this._problem = null))}
       ></lcm-choice>
-      ${this._choice === 'proxy' ? this.#proxy() : this.#letsEncrypt()}
-      <p class="muted">${t('setup.certificate.fallback')}</p>
+      ${this.#details()} ${this._choice === 'own' ? '' : html`<p class="muted">${t('setup.certificate.fallback')}</p>`}
     </div>`;
   }
 

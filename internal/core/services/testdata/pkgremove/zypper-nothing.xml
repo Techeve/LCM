@@ -1,0 +1,5 @@
+<?xml version='1.0'?>
+<stream>
+<message type="info">&apos;nginx&apos; not found in package names. Trying capabilities.</message>
+<message type="info">Nothing to do.</message>
+</stream>

@@ -301,8 +301,8 @@ ein von LCM installiertes, streng prüfendes Programm für alles, was root brauc
 nicht auf der Whitelist steht: Repositories, APT-Cache, SSH-Konfiguration,
 Benutzer-Sync, firewalld und nftables, fail2ban, CrowdSec, Neustart.
 
-**Was gesperrt ist:** eigene Skripte, eigene Aktionen und SSH-2FA. Sie brauchen eine
-Root-Shell. Dazu die Docker-Regel *Container aktualisieren*: Sie erstellt Container
+**Was gesperrt ist:** eigene Skripte, eigene Aktionen, SSH-2FA und das Abschotten
+von Verzeichnissen im Tab **Sicherheit**. Sie brauchen eine Root-Shell. Dazu die Docker-Regel *Container aktualisieren*: Sie erstellt Container
 direkt über den Docker-Socket neu, den der eingeschränkte Benutzer nicht erreicht.
 
 **Was er nicht leistet:** Er schützt nicht vor jemandem, der den Schlüssel von
@@ -322,7 +322,8 @@ keinen Server, dessen Kernfunktionen tot sind.
 `lcm-svc` hat selbst nicht mehr die Rechte, sich Root zu holen. **Volle Rechte
 wiederherstellen** zeigt dir die Befehle, die du auf dem Server selbst ausführst;
 danach machst du **Neu verbinden** ohne den Schalter. Auch **Neu verbinden** mit
-dem Login-Passwort allein führt zurück.
+dem Login-Passwort allein führt zurück. Scheitert **Neu verbinden** unterwegs, stellt
+LCM den bisherigen Zugang wieder her, und der Server läuft im alten Modus weiter.
 
 Welche Distributionen den Modus tragen, steht in
 [Unterstützte Systeme](/reference/supported-systems/) (Spalte **SSHE**). Die

@@ -308,6 +308,13 @@ Aktionen:
 - **Zur Kenntnis nehmen** - der Befund bleibt sichtbar, löst aber keinen Alarm
   mehr aus.
 
+Als behebende Version erscheint nur die der eigenen Distributionsversion. Nennt
+die Meldung für sie keine, bleibt die Angabe leer.
+
+Schwere und behebende Version holt LCM neu, sobald die Quelle eine Meldung
+ändert, höchstens 500 Meldungen je Durchgang. Wird ein zur Kenntnis genommener
+Befund dabei höher eingestuft, meldet er sich wieder.
+
 Alarme für neue Befunde meldet die Regel *„Frühwarnung: neue Befunde“*
 (*Einstellungen → Alarme*, siehe [Alarme](/guides/alerts/)); Schadpakete lösen
 immer aus.
@@ -329,6 +336,13 @@ Die Zählung liegt im Arbeitsspeicher und beginnt bei jedem Neustart des Dienste
 von vorn. Eine niedrige Quote ist kein Mangel: Bei sehr unterschiedlichen
 Servern gibt es schlicht wenig zu wiederholen.
 
+Auf der Platte legt Trivy außerdem zu jeder gescannten Image-Schicht ein
+Ergebnis ab. Damit dieser Speicher nicht unbegrenzt wächst, leert ihn die
+Log-Bereinigung jeden Sonntag (`trivy clean --scan-cache`, ab Trivy 0.53); die
+Schwachstellen-Datenbank bleibt erhalten. Der nächste Docker-Check lädt die
+Image-Schichten dann neu. Schlägt das Leeren fehl, steht es im Protokoll des
+Jobs. Im Container-Betrieb braucht es dafür einen Sidecar ab dieser LCM-Fassung.
+
 ## SSH-Hardening
 
 Auf der Server-Detailseite lässt sich ein Server **härten**: LCM schreibt ein
@@ -346,7 +360,9 @@ Abweichung wiederhergestellt.
 ## Zwei-Faktor-Authentifizierung (2FA)
 
 Jeder Benutzer kann unter *Mein Konto → Sicherheit* ein TOTP-Verfahren
-einrichten (QR-Code für Authenticator-Apps). Optional lässt sich 2FA für
+einrichten (QR-Code für Authenticator-Apps). Eine begonnene Einrichtung muss
+innerhalb von **15 Minuten** mit einem Code bestätigt werden, sonst verwirft
+LCM das Geheimnis und du beginnst neu. Optional lässt sich 2FA für
 bestimmte Rollen **erzwingen** (*Einstellungen → Sicherheit*, Karte
 „Anmeldung“, Feld *Zwei-Faktor-Pflicht für*).
 

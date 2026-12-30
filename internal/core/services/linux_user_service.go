@@ -266,10 +266,11 @@ func (s *LinuxUserService) RemoveFromAllServers(id uint, actor string) ([]Server
 // RemoveFromServers deprovisioniert den Benutzer von den GENANNTEN Servern
 // (serverIDs leer = alle). Früher wurde das Feld server_ids still ignoriert
 // und IMMER überall deprovisioniert - wer einen Benutzer von einem System
-// abziehen wollte, nahm ihm den Zugang auf allen (R2-042). Nur direkt
-// zugeordnete Server lassen sich einzeln lösen; eine Gruppen-Zuordnung wird
-// mit Klartext abgelehnt (sonst provisionierte der nächste Gruppen-Sync das
-// Konto sofort wieder - die Entfernung wäre eine Scheinwirkung).
+// abziehen wollte, nahm ihm den Zugang auf allen (R2-042). Nur rein direkt
+// zugeordnete Server lassen sich einzeln lösen; eine Gruppen-Zuordnung, auch
+// neben einer direkten, wird mit Klartext abgelehnt (sonst provisionierte der
+// nächste Gruppen-Sync das Konto sofort wieder - die Entfernung wäre eine
+// Scheinwirkung, und das Home wäre verloren).
 func (s *LinuxUserService) RemoveFromServers(id uint, serverIDs []uint, actor string) ([]ServerDeprovisionResult, error) {
 	u, err := s.linux.FindByID(id)
 	if err != nil {
@@ -279,42 +280,18 @@ func (s *LinuxUserService) RemoveFromServers(id uint, serverIDs []uint, actor st
 	if err != nil {
 		return nil, err
 	}
-	// Vor dem Entfernen: Offene Links verfallen auch dann, wenn ein Server
-	// gerade nicht mitmacht.
-	if err := s.linux.RevokeActivations(id); err != nil {
-		return nil, err
-	}
 	partial := len(serverIDs) > 0
 	if partial {
-		byID := map[uint]int{}
-		for i := range servers {
-			byID[servers[i].ID] = i
+		selected, results, err := s.removableServers(id, servers, serverIDs)
+		if err != nil {
+			return nil, err
 		}
-		var selected []domain.Server
-		var results []ServerDeprovisionResult
-		for _, sid := range serverIDs {
-			idx, ok := byID[sid]
-			if !ok {
-				// Unbekannte/nicht zugeordnete ID: benennen statt still
-				// überspringen - der Aufrufer soll die Diskrepanz sehen.
-				results = append(results, ServerDeprovisionResult{
-					ServerID: sid, OK: false,
-					Message: "diesem Benutzer nicht zugeordnet - nichts entfernt",
-				})
-				continue
+		// Offene Links verfallen vor dem Entfernen, auch wenn ein Server gerade
+		// nicht mitmacht. Eine komplett abgelehnte Anfrage lässt sie gültig.
+		if len(selected) > 0 {
+			if err := s.linux.RevokeActivations(id); err != nil {
+				return nil, err
 			}
-			direct, derr := s.linux.DirectlyAssigned(id, sid)
-			if derr != nil {
-				return nil, derr
-			}
-			if !direct {
-				results = append(results, ServerDeprovisionResult{
-					ServerID: sid, Server: servers[idx].Name, OK: false,
-					Message: "über eine Gruppe zugeordnet - erst aus der Gruppe nehmen, sonst provisioniert der nächste Sync das Konto sofort wieder",
-				})
-				continue
-			}
-			selected = append(selected, servers[idx])
 		}
 		for i := range selected {
 			srv := &selected[i]
@@ -337,6 +314,11 @@ func (s *LinuxUserService) RemoveFromServers(id uint, serverIDs []uint, actor st
 		return results, nil
 	}
 
+	// Vor dem Entfernen: Offene Links verfallen auch dann, wenn ein Server
+	// gerade nicht mitmacht.
+	if err := s.linux.RevokeActivations(id); err != nil {
+		return nil, err
+	}
 	results := make([]ServerDeprovisionResult, 0, len(servers))
 	allOK := true
 	for i := range servers {
@@ -368,6 +350,42 @@ func (s *LinuxUserService) RemoveFromServers(id uint, serverIDs []uint, actor st
 	}
 	s.audit.Log(actor, "linuxuser.remove-from-all-servers", "linux_user", id, u.Username)
 	return results, nil
+}
+
+// removableServers trennt die angefragten Server in die, von denen der
+// Benutzer einzeln entfernt werden kann, und die Ablehnungen samt Grund.
+func (s *LinuxUserService) removableServers(id uint, assigned []domain.Server, serverIDs []uint) ([]domain.Server, []ServerDeprovisionResult, error) {
+	byID := map[uint]domain.Server{}
+	for _, srv := range assigned {
+		byID[srv.ID] = srv
+	}
+	var selected []domain.Server
+	var rejected []ServerDeprovisionResult
+	for _, sid := range serverIDs {
+		srv, ok := byID[sid]
+		if !ok {
+			// Unbekannte/nicht zugeordnete ID: benennen statt still
+			// überspringen - der Aufrufer soll die Diskrepanz sehen.
+			rejected = append(rejected, ServerDeprovisionResult{
+				ServerID: sid, OK: false,
+				Message: "diesem Benutzer nicht zugeordnet - nichts entfernt",
+			})
+			continue
+		}
+		viaGroup, err := s.linux.AssignedViaGroup(id, sid)
+		if err != nil {
+			return nil, nil, err
+		}
+		if viaGroup {
+			rejected = append(rejected, ServerDeprovisionResult{
+				ServerID: sid, Server: srv.Name, OK: false,
+				Message: "über eine Gruppe zugeordnet - erst aus der Gruppe nehmen, sonst provisioniert der nächste Sync das Konto sofort wieder",
+			})
+			continue
+		}
+		selected = append(selected, srv)
+	}
+	return selected, rejected, nil
 }
 
 // Delete löscht den Benutzer aus LCM - aber nur, wenn er auf KEINEM Server

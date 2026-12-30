@@ -135,6 +135,46 @@ func (ctrl *ProvisioningController) serverUserAction(c fiber.Ctx, assign bool) e
 	return c.JSON(fiber.Map{"status": "ok"})
 }
 
+// ---- Linux-Benutzer der System-Gruppe ----------------------------------------
+
+type systemUsersState struct {
+	Pending    bool `json:"pending"`
+	MayApprove bool `json:"may_approve"`
+	// LinuxUsers nennt nur ein Admin-Zugang: die Konten, die erst mit der
+	// Freigabe auf den Server kommen.
+	LinuxUsers []string `json:"linux_users,omitempty"`
+}
+
+// SystemUsers - GET /api/v1/servers/:id/system-users (servers:read)
+// Ob die Linux-Benutzer der System-Gruppe auf die Freigabe warten.
+func (ctrl *ProvisioningController) SystemUsers(c fiber.Ctx) error {
+	server, err := ctrl.serverFromPath(c)
+	if err != nil {
+		return err
+	}
+	pending, usernames, err := ctrl.prov.WaitingSystemUsers(server)
+	if err != nil {
+		return mapProvError(err)
+	}
+	state := systemUsersState{Pending: pending, MayApprove: scopeFor(c).All}
+	if state.MayApprove {
+		state.LinuxUsers = usernames
+	}
+	return c.JSON(state)
+}
+
+// ApproveSystemUsers - POST /api/v1/servers/:id/system-users/approve (servers:write, nur Admin)
+func (ctrl *ProvisioningController) ApproveSystemUsers(c fiber.Ctx) error {
+	server, err := ctrl.serverFromPath(c)
+	if err != nil {
+		return err
+	}
+	if err := ctrl.prov.ApproveSystemUsers(scopeFor(c), server, actor(c)); err != nil {
+		return mapProvError(err)
+	}
+	return c.JSON(fiber.Map{"status": "ok"})
+}
+
 // ---- Benutzer-Übersicht (gescannte Konten des Zielsystems) -------------------
 
 // ServerUsers - GET /api/v1/servers/:id/users (servers:read)

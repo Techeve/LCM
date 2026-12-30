@@ -6,7 +6,7 @@ import (
 	"LCM/internal/core/domain"
 )
 
-// runner führt die vier Dinge aus, die LCM von Trivy braucht - und sonst
+// runner führt die fünf Dinge aus, die LCM von Trivy braucht - und sonst
 // nichts. Alles Übrige (SBOM bauen, Ergebnis-Cache, JSON auswerten, den
 // DB-Stand zwischenspeichern) liegt eine Ebene darüber in Trivy und gilt für
 // jede Ausführungsart gleichermaßen.
@@ -28,4 +28,6 @@ type runner interface {
 	info(ctx context.Context) domain.CVEDBStatus
 	// updateDB gleicht die Schwachstellen-Datenbank ab (siehe DBRefresher).
 	updateDB(ctx context.Context) (DBUpdate, error)
+	// cleanScanCache leert den Scan-Cache, nicht die Datenbank.
+	cleanScanCache(ctx context.Context) error
 }

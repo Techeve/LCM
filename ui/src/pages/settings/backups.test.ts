@@ -57,3 +57,24 @@ describe('vorgemerkte Wiederherstellung', () => {
     expect(await notice()).toBeNull();
   });
 });
+
+describe('gespeicherte Passphrase', () => {
+  async function removeButton(settings: Record<string, unknown>): Promise<Element | null> {
+    class Keys extends SettingsBackups {
+      override render(): TemplateResult<1> {
+        return this.renderForm(settings as never) as TemplateResult<1>;
+      }
+    }
+    const tag = `lcm-settings-backups-keys-${String(settings.backup_passphrase_stored)}`;
+    customElements.define(tag, Keys);
+    const page = document.createElement(tag) as Keys;
+    document.body.append(page);
+    await page.updateComplete;
+    return page.shadowRoot!.querySelector('lcm-button.forget');
+  }
+
+  it('lässt sich nur entfernen, wenn sie gespeichert ist', async () => {
+    expect(await removeButton({ backup_passphrase_stored: true })).not.toBeNull();
+    expect(await removeButton({ backup_passphrase_set: true, backup_passphrase_stored: false })).toBeNull();
+  });
+});

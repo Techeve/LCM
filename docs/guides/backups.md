@@ -67,7 +67,7 @@ Schlüssel dazu.
    Zeile - jeder davon kann später wiederherstellen.
 3. Das Badge wechselt auf **„Empfänger-Schlüssel gesetzt"**; die Passphrase
    wird ab jetzt nicht mehr benutzt (sie bleibt gespeichert und greift wieder,
-   sobald die Liste leer ist).
+   sobald die Liste leer ist; entfernen lässt sie sich, siehe unten).
 
 Ein Schlüsselpaar lässt sich genauso mit dem Werkzeug `age-keygen` erzeugen -
 das Format ist dasselbe; dann nur den öffentlichen Teil eintragen. Ein Archiv
@@ -131,6 +131,12 @@ einem Schlüssel-Fehler fehl - es entsteht **nie** ein unverschlüsseltes
 Archiv. Manuelle Backups funktionieren weiterhin (Passphrase im Bestätigungsdialog).
 :::
 
+Eine im Formular gespeicherte Passphrase entfernst du mit **„Gespeicherte
+Passphrase entfernen"** (API: `DELETE /api/v1/system/backups/settings/passphrase`).
+Solange der eingeschaltete Zeitplan keinen anderen Weg zum Verschlüsseln hat,
+wird das abgelehnt. Bereits mit ihr verschlüsselte Sicherungen lassen sich
+weiterhin nur mit ihr öffnen.
+
 Weitere Einstellungen:
 
 - **Intervall** (Stunden) und **Aufbewahrung** (Anzahl) - ältere Backups
@@ -145,6 +151,11 @@ Weitere Einstellungen:
   liefert nur die Vorgabe beim Start; danach gilt der Wert hier in der Oberfläche. Es lässt
   sich frei ändern - praktisch für ein persistentes/externes Volume; ein
   geleertes Feld setzt beim Speichern den Standard wieder ein.
+  Vorhandene Sicherungen bleiben in ihrem bisherigen Verzeichnis und lassen
+  sich dort weiter herunterladen, zurückspielen und löschen; wer die Dateien
+  selbst ins neue Verzeichnis verschiebt, kommt ebenfalls weiter heran. Ist
+  das bisherige Verzeichnis nicht erreichbar, bleiben die Einträge stehen, bis
+  es wieder da ist (notfalls leer anlegen und dann löschen).
 
 ### Überfällige Backups werden nachgeholt
 
@@ -195,6 +206,50 @@ fehlt"** und bei aktivierten automatischen Backups eine Warnung; geplante Läufe
 schlagen sichtbar fehl (Job-Verlauf, Alarm „System-Backup überfällig"). Trage die
 Passphrase unter *Einstellungen → Backups* neu ein.
 :::
+
+### Wenn der Schlüssel in `LCM_ENCRYPTION_KEY` steht
+
+Die Umgebungsvariable `LCM_ENCRYPTION_KEY` hat Vorrang vor der `lcm.key` aus
+dem Archiv. Nennt sie einen anderen Schlüssel als die Sicherung, lehnt LCM die
+Wiederherstellung ab, weil es die Datenbank danach nicht lesen könnte. Der
+laufende Stand bleibt unverändert. Wurde die Variable erst nach dem Vorbereiten
+gesetzt, verwirft LCM die Vorbereitung beim Start und nennt den Grund im
+Protokoll.
+
+So spielst du die Sicherung trotzdem ein:
+
+1. Richte eine **frische** Instanz ein (leeres Datenverzeichnis).
+2. Starte sie ohne `LCM_ENCRYPTION_KEY` oder mit dem Schlüssel der Sicherung.
+3. Lade das Archiv dort hoch.
+
+Ändere die Variable nicht einfach auf der laufenden Instanz: Der Schlüssel
+passt dann nicht zur [Datenbank](#wenn-der-schlüssel-nicht-zur-datenbank-passt),
+und LCM startet nicht.
+
+:::note
+Ältere Sicherungen von Installationen, deren Schlüssel nur in der Variable
+stand, enthalten keine `lcm.key`. Bei ihnen kann LCM den Schlüssel nicht
+vergleichen. Setze `LCM_ENCRYPTION_KEY` vor dem Einspielen selbst auf den
+damaligen Wert.
+:::
+
+### Wenn der Schlüssel nicht zur Datenbank passt
+
+LCM prüft bei jedem Start, ob der Master-Key die Datenbank lesen kann, bevor es
+etwas schreibt. Kann er das nicht, bricht der Start ab. Die Datenbank bleibt
+unverändert, und die Meldung im Journal (`journalctl -u lcm` bzw.
+`docker compose logs lcm`) nennt, woher der Schlüssel kam. Dasselbe gilt für
+`lcm rotate-db-key` und `lcm credentials init`.
+
+| Woher der Schlüssel kam | Was du tust |
+|-------------------------|-------------|
+| `LCM_ENCRYPTION_KEY` | Variable korrigieren oder entfernen |
+| `lcm.key` | die richtige Datei zurücklegen; liegt daneben ein systemd-Credential, die falsche Datei wegverschieben |
+| neu erzeugt, weil keiner da war | die bisherige `lcm.key` zurücklegen und prüfen, ob das Datenverzeichnis dauerhaft liegt |
+
+Ist der Schlüssel verloren, richte eine frische Instanz mit leerem
+Datenverzeichnis ein und spiele dort eine Sicherung ein - jedes Archiv bringt
+seinen Schlüssel mit.
 
 Der Restore läuft über **Staging + Apply-on-Startup**: LCM legt die
 wiederherzustellenden Dateien bereit und wendet sie beim nächsten Start an.

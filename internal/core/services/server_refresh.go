@@ -29,12 +29,22 @@ const (
 )
 
 // sshHardenedProbe meldet „yes" nur, wenn LCMs Härtungs-Drop-in liegt und die
-// effektive sshd-Konfiguration die Passwort-Anmeldung abschaltet.
-// `mkdir -p /run/sshd` wie in verifyPasswordAuthDisabled: ohne das Verzeichnis
-// bricht `sshd -T` auf socket-aktiviertem sshd ab.
-const sshHardenedProbe = "if test -f " + sshHardeningDropin + " && " +
-	"{ mkdir -p /run/sshd 2>/dev/null; sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; }; " +
-	"then echo yes; else echo no; fi"
+// effektive sshd-Konfiguration die Passwort-Anmeldung abschaltet, auch in
+// Match-Blöcken. `mkdir -p /run/sshd` wie in verifyPasswordAuthDisabled: ohne
+// das Verzeichnis bricht `sshd -T` auf socket-aktiviertem sshd ab.
+const sshHardenedProbe = sshdProbeFunctions + "\n" + sshHardenedBody
+
+// sshHardenedBody läuft auch im Helper (ssh-hardened): `sshd -T` braucht root.
+const sshHardenedBody = "if test -f " + sshHardeningDropin + " && " +
+	"{ mkdir -p /run/sshd 2>/dev/null; sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; } && " +
+	"[ -z \"$(lcm_sshd_password_open)\" ]; then echo yes; else echo no; fi"
+
+func sshHardenedCmd(server *domain.Server) string {
+	if server.RestrictedSudo {
+		return helperCmd("ssh-hardened")
+	}
+	return sshHardenedProbe
+}
 
 // RefreshHardware liest Hardware-/OS-Fakten eines Servers neu ein (CPU, RAM,
 // Festplatte, Kernel, Virtualisierung, IPs, Paketverwaltung, Docker-Flags) -
@@ -114,6 +124,10 @@ func (s *ServerService) runRefreshJob(job *domain.Job, server *domain.Server, ac
 	}
 
 	scan := scanServerMode(conn, server.ServiceUser, server.RestrictedSudo)
+	if scan.Err != nil {
+		s.failInterruptedRefresh(job, server, scan)
+		return
+	}
 	fresh := *server
 	applyScan(&fresh, scan)
 	// Die Scan-Spalten kommen aus der gemeinsamen Quelle (siehe scanFields) -
@@ -167,12 +181,24 @@ func (s *ServerService) runRefreshJob(job *domain.Job, server *domain.Server, ac
 	s.jobs.Complete(job, log.String(), ptrInt(0), nil)
 }
 
+// failInterruptedRefresh lässt den gespeicherten Bestand stehen: Ein leerer
+// sähe aus wie ein Server ohne Pakete und ohne Sicherheitslücken.
+func (s *ServerService) failInterruptedRefresh(job *domain.Job, server *domain.Server, scan *scanResult) {
+	err := scanInterrupted(scan.Err)
+	recordUnreachable(s.servers, server, err)
+	s.jobs.Complete(job, scan.Output, nil, err)
+}
+
 // runRouterOSRefresh erfasst Identität und Versions-Aktualität eines
 // MikroTik-RouterOS-Geräts über die RouterOS-CLI. Es gibt keine Pakete,
 // Docker, Firewall- oder Härtungs-Erhebung - diese Bereiche sind auf RouterOS
 // nicht anwendbar.
 func (s *ServerService) runRouterOSRefresh(job *domain.Job, server *domain.Server, conn sshx.Conn) {
 	scan := scanRouterOS(conn)
+	if scan.Err != nil {
+		s.failInterruptedRefresh(job, server, scan)
+		return
+	}
 	fresh := *server
 	applyScan(&fresh, scan)
 	fields := map[string]any{
@@ -209,6 +235,7 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 	if toolOut, code, err := conn.Run(privRun(server, firewallDetectCmd)); err == nil && code == 0 {
 		tool := parseFirewallDetect(toolOut)
 		fields["firewall_tool"] = tool
+		fields["firewall_own_drop"] = false
 		if tool == "" {
 			// Kein Firewall-Werkzeug (mehr) vorhanden: Aktiv-Flag und
 			// Portliste zurücksetzen, statt den letzten Stand zu behalten
@@ -216,12 +243,14 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 			fields["firewall_active"] = false
 			fields["firewall_allowed_ports"] = ""
 			fields["firewall_found"] = ""
+			fields["firewall_foreign"] = ""
 		}
 		if tool != "" {
 			be := firewallBackendOf(server, tool)
 			if out, c, e := conn.Run(privRun(server, be.statusCmd)); e == nil && c == 0 {
 				active := be.activeFrom(out)
 				fields["firewall_active"] = active
+				fields["firewall_foreign"] = firewallForeignValue(out)
 				// Die Portliste beschreibt, was GERADE freigegeben ist. Ist
 				// keine Firewall aktiv, lautet die Antwort „nichts" - nicht
 				// „der Stand von neulich". Das gilt unabhängig vom Werkzeug:
@@ -236,6 +265,7 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 				// nftables: alles, was eingehend freigegeben ist, auch ohne
 				// LCM-Tabelle - das sperrte LCM beim Anwenden sonst aus.
 				if tool == domain.FirewallToolNftables {
+					fields["firewall_own_drop"] = nftOwnDrop(out)
 					rules := parseNftRuleset(out, cmp.Or(server.SSHPort, 22))
 					fields["firewall_allowed_ports"] = firewallRulesPortsCSV(rules)
 					fields["firewall_found"] = firewallRulesJSON(rules)
@@ -281,8 +311,11 @@ func readServerLiveStatus(conn sshx.Conn, server *domain.Server) map[string]any 
 	// frühere Datei - auf Ubuntu-Cloud-Images 50-cloud-init.conf mit
 	// „PasswordAuthentication yes" - setzt es außer Kraft. LCM zeigte dann
 	// „gehärtet", während die Passwort-Anmeldung offen war.
-	if out, _, err := conn.Run(privRun(server, sshHardenedProbe)); err == nil {
-		fields["ssh_hardened"] = strings.Contains(firstLine(out), "yes")
+	// Kennt der Helper die Frage nicht (veraltet), bleibt der bisherige Stand.
+	if out, _, err := conn.Run(privRun(server, sshHardenedCmd(server))); err == nil {
+		if answer := firstLine(out); answer == "yes" || answer == "no" {
+			fields["ssh_hardened"] = answer == "yes"
+		}
 	}
 
 	// Stand des LCM-Helpers. Nur im eingeschränkten Modus relevant - dort ist

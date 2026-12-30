@@ -112,9 +112,10 @@ Zwei Regeln erledigen, was Watchtower tut:
 | `docker-compose-update` | Projekte mit verfügbarem Update: `docker compose pull && up -d` am Projektort, danach `docker image prune -f` (nur ungetaggte Images). |
 | `docker-container-update` | Laufende Standalone-Container mit verfügbarem Update: Image ziehen, Container mit derselben Konfiguration neu erstellen (Ports, Volumes, Umgebung, Netz, Neustart-Regel, Rechte), danach das alte Image entfernen. |
 
-Beim Container-Update wird der alte Container zuerst nur umbenannt. Scheitern
-das Erstellen oder der Start, läuft er unter altem Namen wieder. Gelöscht wird
-er erst, wenn der neue läuft.
+Beim Container-Update wird der alte Container zuerst nur umbenannt
+(`NAME.lcm-old`). Scheitern das Umbenennen, das Erstellen oder der Start, läuft
+er unter altem Namen wieder. Gelöscht wird er erst, wenn der neue läuft. Gibt es
+schon einen Container `NAME.lcm-old`, bricht LCM ab, ohne etwas anzuhalten.
 
 - Die Auswahl (Command) ist optional: leer = alle betroffenen Projekte bzw.
   Container der Gruppe, ein Name schränkt auf dieses eine ein.

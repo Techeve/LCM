@@ -28,6 +28,23 @@ direct assignment to a server does not release a user. For all others LCM
 answers as for an unknown ID (HTTP&nbsp;404).
 :::
 
+### Approval for the System group
+
+If someone **without the admin role** connects a server, that person may have
+root there and could read everything that arrives on it. The **rules** of the
+System group apply right away, its **Linux users** arrive only once an admin
+approves them: until then no accounts, keys, passwords or profile rights from
+the System group. Users assigned to the server directly or through another
+group arrive as usual.
+
+The notice appears on the server's **Users** tab as soon as the System group has
+Linux users. Only an admin can **approve**; the confirmation names the accounts
+that will reach the server. The approval is recorded in the audit log.
+
+This applies to every way of connecting a server, for agents also to the account
+that creates a new token for an agent that has never connected. Servers connected
+by an admin, and all servers that existed before this change, need no approval.
+
 ## Privilege profiles
 
 Distinguishing only **sudo** and **no sudo** means that anyone who merely has
@@ -156,15 +173,32 @@ because the rule would otherwise be root:
 - **MariaDB/MySQL**: no configuration. On Debian/Ubuntu it holds the start
   script `debian-start`, which runs as root, and programs that root starts
   read these files too.
+- **PostgreSQL** on Debian/Ubuntu and SUSE: no configuration. On
+  Debian/Ubuntu `pg_ctlcluster` runs as root and takes from `/etc/postgresql`
+  which account and environment the server is started with. On SUSE the server
+  configuration is not stored there.
 - **BIND**: no `named-checkconf` and no `named-checkzone` as root (one loads
   modules, the other writes any file), and outside Debian/Ubuntu no
-  `named.conf`, because starting the service checks it as root.
+  `named.conf`, because starting the service checks it as root. On
+  Debian/Ubuntu only `/var/lib/bind` is writable, not `/etc/bind`: `rndc` runs
+  as root and prints the contents of included files. On RHEL there is no write
+  access to the zones, because starting the service checks them as root and
+  writes their contents into the journal.
+- **Prometheus**: no `promtool` as root, because it prints the contents of
+  files the configuration names. The check works without sudo.
 - **Caddy**: no `caddy validate` and `caddy reload` as root, because they
   create the log files named in the Caddyfile as root. Reload with
   `systemctl reload caddy`.
 - **AdGuard Home**: neither `AdGuardHome.yaml` nor the data directory. The
   service runs as root, and both steer where it writes. Administer it through
   its web interface.
+- **Operate Redis/Valkey**: no configuration. `redis.conf` can load a module,
+  which runs code as the Redis service account and reaches all stored data.
+  Whoever should edit it gets **Manage Redis/Valkey**. That role too changes the
+  file only on Debian/Ubuntu and RHEL up to 9: on Alpine the start of the
+  service evaluates it as root, on SUSE every instance has its own file. Arch,
+  Fedora and RHEL 10 ship Valkey, whose configuration is under `/etc/valkey`;
+  the role does not edit it.
 - **LCM**: no `config.json`. Whoever may write it controls LCM and every
   managed server.
 - **Aptly**: no `aptly.conf`, because `aptly` runs as root and takes its
@@ -186,7 +220,10 @@ What would disclose credentials or other people's data is left out as well:
 Some roles reach further than the service itself, and their description says
 so: **Manage Seafile**, **Manage Gitea/Forgejo** and **Manage Odoo** act as
 the respective service account including its data, **Manage PostgreSQL** can
-become database superuser. **Manage nginx** and **Manage Apache** write to
+become database superuser on RHEL. Through **Manage DNS Editor**, **Manage
+Jellyfin**, **Manage MinIO** and **Manage Redis/Valkey** you can start your own
+code as the respective service account, which also reaches its data (zones and
+keys, the media database, the stored objects, the contents of the cache). **Manage nginx** and **Manage Apache** write to
 the web directory and thereby also reach applications installed there, as the
 web user. **Update packages** allows exactly this call with
 apt (`sudo -l` shows it):
@@ -207,7 +244,9 @@ On existing installations LCM takes the former rights back at the next
 reconciliation of a server - with the system sync, or at once through "Sync
 users". Two things stay behind and need your own check: **cloned blocks** keep
 their rights, and files someone created themselves in such a directory still
-belong to them (`find /etc/nginx ! -user root`). Restricted servers with a
+belong to them (`find /etc/nginx ! -user root`, for PostgreSQL
+`find /etc/postgresql ! -user root ! -user postgres`, for BIND
+`find /etc/bind ! -user root` - above all an `rndc.conf` created by hand). Restricted servers with a
 helper from an earlier release get commands containing a colon (the apt
 upgrade, the `occ` calls) only after **Reconnect**; until then the
 reconciliation says so.
@@ -478,6 +517,10 @@ behind - and a server that is offline during deprovisioning becomes visible
 instead of being skipped silently. Deleting the user also removes their
 stored keys and any open activation links.
 
+Open activation links already expire when LCM removes a user from servers. If LCM
+rejects every named server, because the user is not assigned there or is assigned
+via a group, the links stay valid.
+
 ### What happens on lock and removal
 
 LCM first withdraws what the user cannot influence: sudo rules, profile groups,
@@ -561,7 +604,10 @@ Accounts can be managed right from the overview:
 - **Lock** locks the password **and** expires the account - only the
   expiry date blocks SSH key logins too (`usermod -L` alone does not).
   Open sessions and processes of the account end.
-  Reversible via **Unlock**.
+  Reversible via **Unlock**. Both apply to local accounts only: lock an
+  account from LDAP or Active Directory in the directory service (LCM only
+  ends its sessions). If the lock or the expiry does not take effect, for
+  example on Alpine without the `shadow` package, LCM reports an error.
 - **Remove** deletes the account permanently, including its home directory.
 - **Assign LCM user**: assign a catalog user to this server and provision it
   immediately.

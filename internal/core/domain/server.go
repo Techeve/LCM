@@ -153,6 +153,12 @@ type Server struct {
 	// gespeichert und greifen wieder, sobald der Schalter entfernt wird.
 	UserSyncDisabled bool `gorm:"default:false" json:"user_sync_disabled"`
 
+	// SystemUsersPending: Angebunden hat den Server jemand, der kein Admin ist
+	// und dort root haben kann. Die Regeln der System-Gruppe gelten, ihre
+	// Linux-Benutzer kommen samt Schlüssel und Passwort erst nach Freigabe
+	// durch einen Admin (siehe repositories.groupGrants).
+	SystemUsersPending bool `gorm:"default:false" json:"system_users_pending"`
+
 	// LCM Remote: Transport bestimmt, wie LCM den Server erreicht.
 	//   - TransportSSH (Default): LCM verbindet sich eingehend per SSH.
 	//   - TransportAgent: der lcm-agent auf dem Server verbindet sich
@@ -443,6 +449,10 @@ type Server struct {
 	// mehr direkt per SSH anmelden. Unabhängig von der SSH-Härtung schaltbar.
 	SSHRootLoginDisabled bool `gorm:"default:false" json:"ssh_root_login_disabled"`
 	FirewallActive       bool `gorm:"default:false" json:"firewall_active"`
+	// FirewallOwnDrop: Der Betreiber sperrt eingehend mit eigenen
+	// nftables-Regeln, ob LCMs Firewall läuft oder nicht. Bewusst getrennt von
+	// FirewallActive: Abschalten und SSH-Portwechsel fassen nur LCMs Regeln an.
+	FirewallOwnDrop bool `gorm:"default:false" json:"firewall_own_drop"`
 	// FirewallAllowedPorts sind die zusätzlich zur SSH freigegebenen TCP-Ports
 	// (kommagetrennt, z.B. "80,443"). SSH ist immer erlaubt. Legacy-Feld:
 	// maßgeblich ist FirewallRules; die CSV-Zusammenfassung wird beim Anwenden
@@ -456,6 +466,9 @@ type Server struct {
 	// FirewallRule: beim Aktualisieren ausgelesen (ufw, nftables) oder zuletzt
 	// angewendet. Solange keine Regeln gespeichert sind, dient es als Vorbelegung.
 	FirewallFound string `gorm:"serializer:aesgcm" json:"firewall_found"`
+	// FirewallForeign sind die ausgelesenen Freigaben, die LCM nie selbst setzt,
+	// als JSON-Array von FirewallOpening. Gelesen über FirewallOpenings().
+	FirewallForeign string `gorm:"serializer:aesgcm" json:"-"`
 	// FirewallSSHSources schränkt die SSH-Freigabe auf bestimmte QUELLEN ein
 	// (JSON von FirewallSSHSources: benannte Allowlists und/oder eigene
 	// IPs/CIDRs). Leer = von überall erreichbar. Die Bind-Adresse oben ist
@@ -1197,6 +1210,11 @@ func (s *Server) TrafficLight(in TrafficLightInput) (string, []StatusInsight) {
 	if linkNote := agentLinkInsight(in.AgentLink); linkNote != nil {
 		insights = append(insights, *linkNote)
 	}
+	if n := s.removableFirewallOpenings(); n > 0 {
+		insights = append(insights, insight("warning", "firewallOpenings",
+			formatCount(n, "Freigabe an der Firewall, die LCM nicht gesetzt hat", "Freigaben an der Firewall, die LCM nicht gesetzt hat"),
+			countParams(n)))
+	}
 	// Das System fordert selbst einen Neustart an (z. B. nach Kernel-Update).
 	if s.RebootRequired {
 		insights = append(insights, insight("warning", "rebootRequired",
@@ -1302,7 +1320,7 @@ func (s *Server) TrafficLight(in TrafficLightInput) (string, []StatusInsight) {
 	if s.IsAPIDevice() {
 		return ServerStatusExcellent, infos
 	}
-	if in.TotalVulns == 0 && s.SSHHardened && (s.FirewallActive || s.IsProxmox()) {
+	if in.TotalVulns == 0 && s.SSHHardened && (s.firewallProtects() || s.IsProxmox()) {
 		return ServerStatusExcellent, infos
 	}
 	// „OK", aber nicht „Sehr gut": die fehlenden Kriterien als Info-Befunde
@@ -1318,7 +1336,7 @@ func (s *Server) TrafficLight(in TrafficLightInput) (string, []StatusInsight) {
 		missing = append(missing, insight("info", "sshNotHardened",
 			"SSH ist nicht gehärtet (Härtung unter SSH-Sicherheit aktivierbar)", nil))
 	}
-	if !s.FirewallActive && !s.IsProxmox() {
+	if !s.firewallProtects() && !s.IsProxmox() {
 		if s.FirewallTool != "" {
 			missing = append(missing, insight("info", "firewallInactiveTool",
 				"Firewall ("+s.FirewallTool+") ist nicht aktiv", map[string]string{"tool": s.FirewallTool}))
@@ -1328,6 +1346,10 @@ func (s *Server) TrafficLight(in TrafficLightInput) (string, []StatusInsight) {
 	}
 	return ServerStatusGreen, withInfos(infos, missing)
 }
+
+// firewallProtects: LCMs Firewall oder eine eigene des Betreibers sperrt, was
+// nicht freigegeben ist.
+func (s *Server) firewallProtects() bool { return s.FirewallActive || s.FirewallOwnDrop }
 
 // versionUpdateInsight baut den „neuere Version verfügbar"-Befund für die
 // reinen API-Geräte (RouterOS, DSM) - mit Versionsnummer, wenn das Gerät sie

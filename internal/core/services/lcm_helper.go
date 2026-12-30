@@ -66,6 +66,8 @@ func helperEmbeds() []string {
 		"@@ACCOUNT_UNEXPIRE@@", accountUnexpireFragment(`"$name"`),
 		"@@AUTHORIZED_KEYS@@", authorizedKeysFunctions(),
 		"@@ACCOUNT_FUNCTIONS@@", accountFunctions(),
+		"@@SSHD_PROBE@@", sshdProbeFunctions,
+		"@@SSH_HARDENED@@", sshHardenedBody,
 		"@@PATH_ACL@@", pathACLScript,
 		"@@HOST_SANDBOX@@", sandboxInstallScript,
 		"@@HOST_APTCACHER@@", aptCacherInstallScript,
@@ -91,8 +93,10 @@ func helperEmbeds() []string {
 		"@@FW_FIREWALLD_APPLY@@", firewalldApplyBody(),
 		"@@FW_FIREWALLD_DISABLE@@", firewalldDisableScript(),
 		"@@FW_FIREWALLD_STATUS@@", firewalldStatusCmd,
+		"@@FW_FIREWALLD_PERMANENT@@", firewalldPermanentStatusCmd,
 		"@@FW_FIREWALLD_PORT_ALLOW@@", firewalldAllowPortBody,
 		"@@FW_FIREWALLD_PORT_REMOVE@@", firewalldRemovePortBody,
+		"@@FW_FIREWALLD_CLOSE@@", firewalldCloseBody,
 		"@@SEC_FAIL2BAN_CONFIG@@", fail2banConfigBody,
 		"@@SEC_CROWDSEC_REPO@@", crowdsecRepoBody,
 		"@@SEC_CROWDSEC_REFRESH@@", crowdsecRefreshBody,
@@ -104,6 +108,7 @@ func helperEmbeds() []string {
 		"@@SEC_SVC_RESTART@@", securityServiceBody(SecurityToolActionRestart),
 		"@@SEC_SVC_ENABLE@@", securityServiceBody(SecurityToolActionEnable),
 		"@@SEC_SVC_DISABLE@@", securityServiceBody(SecurityToolActionDisable),
+		"@@SEC_SVC_LOG@@", securityServiceBody(securityServiceLog),
 		"@@SEC_PURGE_FAIL2BAN@@", purgeFail2banBody,
 		"@@SEC_PURGE_CROWDSEC@@", purgeCrowdSecBody,
 		"@@SEC_UNBAN_FAIL2BAN@@", unbanFail2banBody,
@@ -192,6 +197,16 @@ func parseHelperVersion(out string) string {
 
 // Der Domäne den ausgelieferten Helper-Stand bekanntgeben: sie vergleicht ihn
 // für die Ampel, kennt das Skript selbst aber nicht (Muster wie ServerRef).
+// installedHelperVersion ist der Stand, den LCM beim Einrichten des
+// eingeschränkten Modus gerade geschrieben hat. Ohne ihn gälte der frische
+// Helper bis zum nächsten Aktualisieren als veraltet.
+func installedHelperVersion(restricted bool) string {
+	if !restricted {
+		return ""
+	}
+	return lcmHelperVersion
+}
+
 func init() { domain.CurrentHelperVersion = lcmHelperVersion }
 
 // helperB64 kodiert einen Freitext-Parameter für die Helper-Übergabe.

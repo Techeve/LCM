@@ -308,6 +308,25 @@ There is also a subcommand for **master-key rotation** (see
 ./lcm rotate-db-key      # generate a new master key, re-encrypt all fields
 ```
 
+Stop the service first - as long as it runs on the same data directory, the
+command refuses:
+
+```sh
+# Package installation
+sudo systemctl stop lcm
+sudo lcm -config /etc/lcm/config.json -data /var/lib/lcm rotate-db-key
+sudo systemctl start lcm
+
+# Docker Compose
+docker compose stop lcm
+docker compose run --rm lcm rotate-db-key
+docker compose start lcm
+```
+
+If the key comes from `LCM_ENCRYPTION_KEY`, the command changes nothing: write
+the value into `lcm.key` in the data directory first (owned by the service
+user, mode `0600`), remove the variable from the environment and then rotate.
+
 ## Environment variables
 
 Handy in container/service operation to override values without touching the
@@ -394,7 +413,8 @@ steps:
    skipped.
 2. **Which services should run?** Agent and MCP.
 3. **Who may reach LCM?** Allowed networks per service.
-4. **Certificate:** Let's Encrypt or a reverse proxy in front. Then the assistant
+4. **Certificate:** Let's Encrypt, a reverse proxy in front or a certificate of
+   your own that is already set up. Then the assistant
    redirects to the new address; with a new name you sign in again.
 5. **Adding new servers:** the onboarding key (can be skipped).
 6. **Automatic backup** (can be skipped).

@@ -66,6 +66,11 @@ all tables including protocol, sources and note. Check the list before applying
 for the first time. Port ranges of 33 ports or more and ports named only by a
 named set are not taken over.
 
+If your own nftables rules already block everything they do not allow, LCM shows
+**own rules** instead of "inactive", and the note about the missing firewall goes
+away. LCM does not manage these rules. If you enable the firewall in LCM, both
+apply: a port is open only if your rules and those of LCM allow it.
+
 ### Suggestions from the port scan
 
 The hardware scan inventories the server's **listening services**
@@ -91,23 +96,55 @@ than `8080:80`).
   rebuild instead of locking SSH out.
 - **firewalld** - LCM manages the **default zone declaratively**: all ports
   and rich rules of the zone are re-set (rules with a family or source
-  restriction become rich
-  rules). Zone *services* (e.g. the preconfigured ssh service) are left
-  untouched. A single `--reload` activates everything at once.
+  restriction become rich rules). Zone *services* (e.g. the preconfigured ssh
+  service or Cockpit) are removed as well - they would leave more open than
+  configured; the job output lists what was removed (`LCM: entfernt - …`).
+  Forward ports, source ports and protocols stay in place
+  ([see below](#other-openings-with-firewalld)). LCM does not touch the zone
+  target, masquerading or other zones. A single `--reload` activates everything
+  at once.
 - **nftables** - LCM owns its **own table `inet lcm`** and never touches
   foreign tables (Docker, fail2ban, …). The ruleset is replaced atomically
   (one transaction, no rule-less window), syntax-checked with `nft -c` first,
   and persisted via `/etc/nftables.d/lcm.nft` + include (systemd or
-  OpenRC/Alpine). Disabling only removes the LCM table.
+  OpenRC/Alpine). Disabling only removes the LCM table. Alpine and Arch ship a
+  base configuration that blocks almost everything. If it is not in effect on the
+  server so far, the service loads only the rules of LCM at boot. If you enabled the
+  firewall there before LCM 2.5.5, apply it again before the next reboot: otherwise
+  Alpine blocks SSH as well.
 
 :::note[Restricted sudo mode]
 All three tools are manageable in restricted mode too. **ufw** is on the sudo
 whitelist; for **firewalld** and **nftables** (service control, files under
 `/etc`) the validating `lcm-helper` steps in. It runs the same script as full
-mode but checks every parameter: for firewalld only port and rich-rule releases
+mode but checks every parameter: for firewalld only port and rich-rule releases (and, when removing, entries as `firewall-cmd` prints them)
 in the generated form, for nftables only lines as LCM generates them for its own
 table `inet lcm` - foreign tables, `include` or `flush` are refused.
 :::
+
+## Other openings with firewalld
+
+LCM never sets forward ports, source ports or protocols of the default zone
+itself. They still let traffic through, for example a forward from port 80 to
+8080. LCM does **not remove them on its own**, because a service may need them:
+
+- Applying leaves them in place, the job output lists them as open
+  (`LCM: offen - …`). They do not count as drift, so a baseline rule does not
+  re-apply all the time.
+- LCM remembers them whenever it reads the firewall state. The server turns
+  yellow and the firewall window lists every opening.
+- **Remove** takes away exactly this opening, after a confirmation with a
+  command preview, permanently and at runtime. LCM then reads the state again;
+  if something is still there, the job fails. LCM cannot restore an opening.
+- LCM removes the protocol `tcp` (or `6`) and TCP source ports only if the SSH
+  port is also released on its own, at runtime and permanently (port, rich rule
+  for the address of LCM, or with port 22 the service `ssh`), so that you do not
+  lock yourself out; otherwise apply the firewall rules first.
+- A forward that covers the **SSH port** is shown but not removed: LCM may reach
+  the server through it. It does not turn the server yellow.
+
+In restricted mode this needs a current `lcm-helper`. If it is outdated,
+reconnect the server.
 
 ## Group rule
 

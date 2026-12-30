@@ -259,7 +259,7 @@ export class SrvFacts extends LitElement {
     const s = this.server;
     const exposures = s.firewall_active ? (this.status?.exposures ?? []) : [];
     const ports = [String(s.ssh_port), ...splitList(s.firewall_allowed_ports)].join(', ');
-    return html`<span>${t(s.firewall_active ? 'serverDetail.facts.firewallOn' : 'serverDetail.facts.firewallOff')}</span>
+    return html`<span>${t(s.firewall_active ? 'serverDetail.facts.firewallOn' : s.firewall_own_drop ? 'serverDetail.facts.firewallOwn' : 'serverDetail.facts.firewallOff')}</span>
       ${s.firewall_tool ? html`<lcm-badge>${s.firewall_tool}</lcm-badge>` : nothing}
       ${s.firewall_active ? html`<span class="muted">(${t('serverDetail.facts.ports')}: <span class="mono">${ports}</span>)</span>` : nothing}
       ${exposures.length > 0 ? this.#dockerBypass(summariseExposures(exposures)) : nothing}`;

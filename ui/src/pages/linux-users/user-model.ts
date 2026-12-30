@@ -90,16 +90,21 @@ export function changesServers(initial: UserForm, form: UserForm): boolean {
 export function userServers(user: LinuxUser, groups: Group[]): UserServer[] {
   const byId = new Map<number, UserServer>(user.servers.map((s) => [s.id, s]));
   for (const ref of user.groups) {
-    for (const server of groups.find((g) => g.id === ref.id)?.servers ?? []) {
-      if (!byId.has(server.id)) byId.set(server.id, { id: server.id, name: server.name, host: server.host, user_sync_disabled: false });
+    for (const server of groupServers(groups.find((g) => g.id === ref.id))) {
+      if (!byId.has(server.id)) byId.set(server.id, server);
     }
   }
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Server einer Gruppe in der Form, die die Auswirkungen brauchen. */
+/**
+ * Server, die die Benutzer einer Gruppe erreichen, in der Form, die die Auswirkungen brauchen. Bei der System-Gruppe
+ * fehlen die, auf denen ihre Benutzer noch auf die Freigabe durch einen Admin warten.
+ */
 export function groupServers(group: Group | undefined): UserServer[] {
-  return (group?.servers ?? []).map((s) => ({ id: s.id, name: s.name, host: s.host, user_sync_disabled: false }));
+  return (group?.servers ?? [])
+    .filter((s) => !(group?.is_system && s.system_users_pending))
+    .map((s) => ({ id: s.id, name: s.name, host: s.host, user_sync_disabled: false }));
 }
 
 export interface AclShortfall {

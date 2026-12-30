@@ -1,0 +1,10 @@
+<?xml version='1.0'?>
+<stream>
+<message type="info">Resolving package dependencies...</message>
+<install-summary download-size="0" space-usage-diff="-1" packages-to-change="2">
+<to-remove>
+<solvable type="package" name="libopenssl3" edition="3.5.0-1.1" arch="x86_64" repository="@System"/>
+<solvable type="package" name="openssh-server" edition="10.0p2-1.1" arch="x86_64" repository="@System"/>
+</to-remove>
+</install-summary>
+</stream>

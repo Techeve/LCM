@@ -389,8 +389,9 @@ next reconnect (now: `systemctl restart lcm-agent`).
   session itself in the SSH log.
 - **Revocation**: an open console ends as soon as its owner would no longer be
   allowed to open it - account locked or deleted, signed out or browser session
-  expired, password changed, API key revoked, console permission or server group
-  removed, console disabled, server in maintenance. Changes made in the interface
+  expired, password changed or a change enforced, 2FA mandatory but not set up,
+  API key revoked, console permission or server group removed, console disabled,
+  server in maintenance. Changes made in the interface
   or via the REST API take effect at once, everything else within 10 seconds; the
   console states the reason.
 

@@ -69,13 +69,17 @@ func (e *AdvisoryCacheEntry) Fresh(now time.Time, ttlMinutes int) bool {
 	return age < time.Duration(ttlMinutes)*time.Minute
 }
 
+// AdvisoryDetailFormat ist der Stand, in dem Beschreibungen gespeichert werden.
+// Ältere werden neu geholt.
+const AdvisoryDetailFormat = 1
+
 // AdvisoryDetail ist die Beschreibung einer Advisory-Kennung - Schwere,
 // Titel, behebende Version.
 //
 // Bewusst getrennt vom Cache-Eintrag, weil beide unterschiedlich altern: Der
 // BEFUND zu einem purl ist zeitkritisch (deshalb die TTL); die BESCHREIBUNG
-// eines Advisories ist nahezu unveränderlich. Sie über eine Uhr verfallen zu
-// lassen, hieße, dieselben Detaildaten immer wieder abzuholen. Maßgeblich ist
+// eines Advisories ändert sich selten. Sie über eine Uhr verfallen zu lassen,
+// hieße, dieselben Detaildaten immer wieder abzuholen. Maßgeblich ist
 // stattdessen der Änderungsstempel der Quelle: Modified.
 type AdvisoryDetail struct {
 	AdvisoryID string `gorm:"primarykey" json:"advisory_id"`
@@ -85,9 +89,9 @@ type AdvisoryDetail struct {
 	Severity string `json:"severity"`
 	Title    string `json:"title"`
 	URL      string `json:"url"`
-	// FixedVersions hält die behebenden Versionen je Paketname als
-	// "paket=version"-Paare, kommagetrennt - ein Advisory kann mehrere
-	// Pakete betreffen, und der Fix ist je Paket ein anderer.
+	// FixedVersions hält die behebenden Versionen als Paare
+	// "Distributionsversion/paket=version", kommagetrennt - ein Advisory kann
+	// mehrere Pakete betreffen. Mehrere Versionen trennt ein Leerzeichen.
 	FixedVersions string `json:"fixed_versions"`
 	// Aliases sind weitere Kennungen derselben Sache (kommagetrennt).
 	// Ohne sie ließe sich eine Distributions-Meldung wie DSA-5973-1 nicht
@@ -96,9 +100,11 @@ type AdvisoryDetail struct {
 	Aliases string `json:"aliases"`
 
 	// Modified ist der Änderungsstempel der Quelle. Meldet die Quelle einen
-	// neueren Stand, wird der Eintrag neu geholt - sonst nie.
+	// neueren Stand, wird der Eintrag neu geholt; ohne Stempel nach einer Woche.
 	Modified  time.Time `json:"modified"`
 	FetchedAt time.Time `json:"fetched_at"`
+	// Format ist der AdvisoryDetailFormat beim Speichern.
+	Format int `gorm:"not null;default:0" json:"-"`
 }
 
 // AdvisoryCacheStats zählt die Wirksamkeit des Advisory-Zwischenspeichers

@@ -41,8 +41,8 @@ var (
 	// Repositories, apt-Cache, Firewall, Sicherheits-Tools, Paket-Pins, alte
 	// Kernel, Neustart, SSH-Konfiguration/-Port, Benutzer-Sync, LCM-Host-Aktionen);
 	// gesperrt bleiben nur Aktionen mit freier Root-Shell: eigene Skripte,
-	// Custom-Aktionen und SSH-2FA.
-	ErrRestrictedSudo = errors.New("im eingeschränkten Modus nicht verfügbar - diese Aktion braucht eine Root-Shell (eigene Skripte und Aktionen, SSH-2FA), die der Management-Benutzer dieses Servers nicht mehr hat")
+	// Custom-Aktionen, SSH-2FA und das Abschotten frei gewählter Verzeichnisse.
+	ErrRestrictedSudo = errors.New("im eingeschränkten Modus nicht verfügbar - diese Aktion braucht eine Root-Shell (eigene Skripte und Aktionen, SSH-2FA, Verzeichnisse abschotten), die der Management-Benutzer dieses Servers nicht mehr hat")
 	// ErrUserSyncDisabled: Für diesen Server ist der Linux-Benutzer-Sync in
 	// den Server-Einstellungen deaktiviert.
 	ErrUserSyncDisabled = errors.New("der linux-benutzer-sync ist für diesen server deaktiviert")
@@ -659,8 +659,10 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 		PrivateKeyEnc:      acc.PrivateKeyEnc,
 		PublicKey:          acc.PublicKey,
 		RestrictedSudo:     acc.RestrictedSudo,
+		HelperVersion:      installedHelperVersion(acc.RestrictedSudo),
 		Reachable:          true,
 		LastSeenAt:         &now,
+		SystemUsersPending: !req.Scope.All,
 	}
 	applyScan(server, acc.Scan)
 	if err := s.servers.Create(server); err != nil {
@@ -869,6 +871,7 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	server.PrivateKeyEnc = acc.PrivateKeyEnc
 	server.PublicKey = acc.PublicKey
 	server.RestrictedSudo = acc.RestrictedSudo
+	server.HelperVersion = installedHelperVersion(acc.RestrictedSudo)
 	server.Reachable = true
 	server.LastSeenAt = &now
 	server.LastError = ""
@@ -992,7 +995,10 @@ func accountUnlockFragment(nameExpr string) string {
 // weiterbenutzt (BUG-009). Best effort: die Schritte laufen mit ";" verkettet,
 // damit ein fehlschlagender den nächsten nicht verhindert; das Ergebnis landet
 // im Provisionierungs-Mitschnitt.
-func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, log *strings.Builder) {
+//
+// Gab es das Konto schon (existed), gehört es zu einem laufenden Server: Dann
+// kommt der gemerkte Zugang zurück, statt das Konto zu löschen.
+func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, existed bool, log *strings.Builder) {
 	if esc == nil {
 		return
 	}
@@ -1003,6 +1009,9 @@ func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, lo
 			"elif command -v deluser >/dev/null 2>&1; then deluser --remove-home %s >/dev/null 2>&1; fi",
 			svcUser, svcUser),
 	}, "; ")
+	if existed {
+		script = restoreAccessScript(svcUser)
+	}
 	cmd, stdin := esc.wrap(script)
 	out, _, err := conn.RunStdin(cmd, stdin)
 	log.WriteString("### Rücknahme der Provisionierung\n$ " + cmd + "\n" + out + "\n")
@@ -1080,15 +1089,19 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	if err := ensureSudo(conn, esc, host, &log); err != nil {
 		return nil, withProvisionLog(err, log.String())
 	}
+	existed, err := saveAccess(conn, esc, svcUser, &log)
+	if err != nil {
+		return nil, withProvisionLog(err, log.String())
+	}
 	sudoCmd, sudoStdin := esc.wrap(provision)
 	if err := must("service-user provisionieren", sudoCmd, sudoStdin); err != nil {
-		cleanupProvisioning(conn, esc, svcUser, &log)
+		cleanupProvisioning(conn, esc, svcUser, existed, &log)
 		return nil, provisionSudoError(loginUser, withProvisionLog(err, log.String()))
 	}
 
 	rawKeyConn, err := s.dialer.DialKey(host, port, svcUser, privPEM, fp)
 	if err != nil {
-		cleanupProvisioning(conn, esc, svcUser, &log)
+		cleanupProvisioning(conn, esc, svcUser, existed, &log)
 		return nil, fmt.Errorf("zertifikats-login des service-users fehlgeschlagen: %w", err)
 	}
 	keyConn := s.recorder.Record(rawKeyConn, SessionContext{
@@ -1101,7 +1114,7 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	// als scheinbar gesund in der Übersicht landen.
 	failVerification := func(err error) (*accessResult, error) {
 		keyConn.Close()
-		cleanupProvisioning(conn, esc, svcUser, &log)
+		cleanupProvisioning(conn, esc, svcUser, existed, &log)
 		return nil, withProvisionLog(err, log.String())
 	}
 
@@ -1134,6 +1147,9 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	}
 
 	scan := scanServerMode(keyConn, svcUser, restricted)
+	if scan.Err != nil {
+		return failVerification(fmt.Errorf("die Verbindung brach während der Bestandsaufnahme ab: %w", scan.Err))
+	}
 
 	// 2. Paketverwaltung. Ohne unterstützte Paketverwaltung liefe jede
 	// Paketaktion ins Leere: LCM fiel bei Unbekanntem still auf apt-get
@@ -1153,6 +1169,11 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	if err != nil {
 		keyConn.Close()
 		return nil, err
+	}
+
+	if existed {
+		dropCmd, dropStdin := esc.wrap("rm -rf " + savedAccessDir)
+		_, _, _ = conn.RunStdin(dropCmd, dropStdin)
 	}
 
 	return &accessResult{
@@ -1616,6 +1637,29 @@ type DecommissionOptions struct {
 	PurgeTarget bool
 }
 
+// ErrServerSharedGroups: Der Abbau träfe auch Gruppen, die der Aufrufer nicht
+// verwaltet. Ihre Namen nennt die Meldung nicht (Mandantentrennung).
+var ErrServerSharedGroups = errors.New("dieser Server gehört auch zu Gruppen, die Sie nicht verwalten - entfernen kann ihn nur ein Administrator")
+
+// mayDecommission: Abbauen darf, wer alle Gruppen des Servers verwaltet.
+// Der Abbau wirkt für jede davon, samt ihren Konten auf dem Server.
+func (s *ServerService) mayDecommission(scope repositories.AccessScope, serverID uint) error {
+	if scope.All {
+		return nil
+	}
+	if s.groups == nil {
+		return ErrServerSharedGroups
+	}
+	shared, err := s.groups.HasUnmanagedGroup(scope, serverID)
+	if err != nil {
+		return err
+	}
+	if shared {
+		return ErrServerSharedGroups
+	}
+	return nil
+}
+
 // Decommission entfernt einen Server aus dem LCM und räumt lokal ALLE damit
 // verbundenen Daten weg (Pakete, Repos, Gruppen-/Benutzer-Zuordnungen, Jobs
 // und SSH-Protokolle). Bei PurgeTarget wird zuvor der Zielserver bereinigt:
@@ -1624,6 +1668,9 @@ type DecommissionOptions struct {
 func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, actor string, opts DecommissionOptions) (string, error) {
 	server, err := s.servers.FindByID(scope, id)
 	if err != nil {
+		return "", err
+	}
+	if err := s.mayDecommission(scope, id); err != nil {
 		return "", err
 	}
 
@@ -2077,11 +2124,12 @@ func planUnhardenSSH(server *domain.Server) (string, error) {
 // privilege separation directory" abbrach - die Prüfung lief also
 // ergebnislos ins Leere (R2-014). Die Fehlerausgabe wird nicht mehr
 // verworfen, sondern in die Meldung übernommen.
-const passwordAuthProbe = "mkdir -p /run/sshd 2>/dev/null; sshd -T 2>&1 | grep -i '^passwordauthentication'"
+const passwordAuthProbe = "mkdir -p /run/sshd 2>/dev/null; sshd -T 2>&1 | grep -i '^passwordauthentication'\n" +
+	sshdProbeFunctions + "\nlcm_sshd_root_values passwordauthentication\nlcm_sshd_match_lines passwordauthentication 0"
 
 // verifyPasswordAuthDisabled liest die effektive sshd-Konfiguration (sshd -T
-// wertet Includes und Match-Blöcke aus) und besteht darauf, dass die
-// Passwort-Anmeldung tatsächlich abgeschaltet ist.
+// wertet Includes aus) samt Match-Blöcken (sshdProbeFunctions) und besteht
+// darauf, dass die Passwort-Anmeldung tatsächlich abgeschaltet ist.
 func (s *ServerService) verifyPasswordAuthDisabled(conn sshx.Conn, server *domain.Server) error {
 	out, _, err := conn.Run(privRun(server, passwordAuthProbe))
 	if err != nil {
@@ -2104,6 +2152,9 @@ func (s *ServerService) verifyPasswordAuthDisabled(conn sshx.Conn, server *domai
 			"NICHT als gehärtet - prüfe auf dem System selbst mit `sshd -T | grep -i passwordauth` " +
 			"und härte danach erneut")
 	case strings.HasSuffix(value, " no"):
+		if opening := sshdOpeningError("PasswordAuthentication", out); opening != nil {
+			return fmt.Errorf("die SSH-Härtung wurde geschrieben, wirkt aber nicht für jede Anmeldung: %w", opening)
+		}
 		return nil
 	default:
 		return fmt.Errorf("die SSH-Härtung wurde geschrieben, wirkt aber nicht: der Dienst meldet weiterhin %q. "+

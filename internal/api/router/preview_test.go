@@ -104,6 +104,14 @@ func TestPreviewEndpointArgumentsAndErrors(t *testing.T) {
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
 	apt := addCapabilityServer(t, db, "web01", "apt")
 	dnf := addCapabilityServer(t, db, "rhel01", "dnf")
+	// Vorschau und Lauf nehmen nur Pakete aus dem erfassten Bestand.
+	for id, names := range map[uint][]string{apt: {"openssl", "sudo"}, dnf: {"openssl", "curl", "nginx"}} {
+		for _, name := range names {
+			if err := db.Create(&domain.Package{ServerRef: repositories.ServerRef(id), Name: name, Version: "1.0"}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 
 	cases := []struct {
 		name   string
@@ -116,6 +124,7 @@ func TestPreviewEndpointArgumentsAndErrors(t *testing.T) {
 		{"mehrere Pakete", previewURL(dnf, "update", "package=openssl,curl"), 200, "", "dnf -y --refresh upgrade openssl curl"},
 		{"dnf entfernen", previewURL(dnf, "remove", "package=nginx"), 200, "", "dnf -y remove nginx"},
 		{"Version", previewURL(dnf, "update", "package=openssl&version=3.0.15"), 200, "", "downgrade openssl-3.0.15"},
+		{"nicht erfasstes Paket", previewURL(apt, "remove", "package=telnetd%2B"), 422, "package.not_installed", ""},
 		{"ungültiger Paketname", previewURL(apt, "update", "package=Bad$Name"), 422, "package.invalid_name", ""},
 		{"kein Paket", previewURL(apt, "remove", ""), 422, "package.none_given", ""},
 		{"geschütztes Paket", previewURL(apt, "remove", "package=sudo"), 422, "package.protected", ""},

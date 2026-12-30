@@ -1,0 +1,22 @@
+Loaded plugins: fastestmirror
+Resolving Dependencies
+--> Running transaction check
+---> Package openssl-libs.x86_64 1:1.0.2k-19.el7 will be erased
+--> Finished Dependency Resolution
+
+Dependencies Resolved
+
+================================================================================
+ Package             Arch          Version                  Repository     Size
+================================================================================
+Removing:
+ openssl-libs        x86_64        1:1.0.2k-19.el7          @base         3.2 M
+Removing for dependencies:
+ openssh-server      x86_64        7.4p1-21.el7             @base         993 k
+
+Transaction Summary
+================================================================================
+Remove  1 Package (+1 Dependent package)
+
+Installed size: 4.2 M
+Is this ok [y/N]: Exiting on user command

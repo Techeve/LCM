@@ -38,7 +38,8 @@ instead. If 2FA is enabled for the account, `/auth/login` returns a challenge;
 `apikeys:manage`): the plaintext key is shown **only once** in the response -
 keep it safe, a lost key cannot be shown again, only revoked and re-created.
 Creating and revoking works **only with a browser session**, not with an API key
-(`apikey.needs_session`).
+(`apikey.needs_session`). Creating a key also requires your current password
+(`current_password`).
 
 ```sh
 curl -s https://lcm.example.com/api/v1/servers \

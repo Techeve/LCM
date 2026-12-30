@@ -71,6 +71,11 @@ Protokoll, Quellen und Bemerkung. Prüfe die Liste vor dem ersten Anwenden.
 Nicht übernommen werden Port-Bereiche ab 33 Ports und Ports, die nur ein
 benanntes Set nennt.
 
+Sperren deine eigenen nftables-Regeln schon alles, was sie nicht freigeben, zeigt
+LCM **eigene Regeln** statt „inaktiv“, und der Hinweis auf die fehlende Firewall
+entfällt. LCM verwaltet diese Regeln nicht. Schaltest du die Firewall in LCM ein,
+gelten beide: Ein Port ist nur offen, wenn ihn deine Regeln und die von LCM freigeben.
+
 ### Vorschläge aus dem Port-Scan
 
 Der Hardware-Scan inventarisiert die **lauschenden Dienste** des Servers
@@ -96,23 +101,59 @@ Container-Veröffentlichung (`127.0.0.1:8080:80` statt `8080:80`).
   Neuaufbau ab, statt SSH auszusperren.
 - **firewalld** - LCM verwaltet die **Default-Zone deklarativ**: alle Ports
   und Rich-Rules der Zone werden neu gesetzt (Freigaben mit Familie oder
-  Quell-Einschränkung als Rich-Rules). Zonen-*Services* (z. B. der vorkonfigurierte ssh-Service)
-  bleiben unangetastet. Ein einziges `--reload` macht alles zugleich wirksam.
+  Quell-Einschränkung als Rich-Rules). Auch Zonen-*Services* (z. B. der
+  vorkonfigurierte ssh-Service oder Cockpit) werden entfernt - sie ließen sonst
+  mehr offen als konfiguriert; was wegfällt, steht in der Job-Ausgabe
+  (`LCM: entfernt - …`). Port-Weiterleitungen, Quell-Ports und Protokolle
+  bleiben stehen ([siehe unten](#fremde-freigaben-bei-firewalld)). Zonen-Ziel,
+  Masquerading und andere Zonen fasst LCM nicht an. Ein einziges `--reload`
+  macht alles zugleich wirksam.
 - **nftables** - LCM besitzt eine **eigene Tabelle `inet lcm`** und fasst
   fremde Tabellen (Docker, fail2ban, …) nie an. Der Regelsatz wird atomar
   ersetzt (eine Transaktion, kein regelloses Zeitfenster), vorab per `nft -c`
   geprüft und über `/etc/nftables.d/lcm.nft` + Include persistiert (systemd
-  oder OpenRC/Alpine). Deaktivieren entfernt nur die LCM-Tabelle.
+  oder OpenRC/Alpine). Deaktivieren entfernt nur die LCM-Tabelle. Alpine und Arch
+  bringen eine Grundkonfiguration mit, die fast alles sperrt. Gilt sie auf dem Server
+  bisher nicht, lädt der Dienst beim Systemstart nur die Regeln von LCM. Hast du die
+  Firewall dort vor LCM 2.5.5 eingeschaltet, wende sie vor dem nächsten Neustart
+  einmal neu an: Sonst sperrt Alpine auch SSH.
 
 :::note[Eingeschränkter Sudo-Modus]
 Auch im eingeschränkten Modus sind alle drei Werkzeuge verwaltbar. **ufw** steht
 auf der sudo-Whitelist; für **firewalld** und **nftables** (Dienststeuerung,
 Dateien unter `/etc`) übernimmt der validierende `lcm-helper`. Er führt
 dasselbe Skript wie der Voll-Modus aus, prüft aber jeden Parameter: bei
-firewalld nur Port- und Rich-Rule-Freigaben in der erzeugten Form, bei nftables
+firewalld nur Port- und Rich-Rule-Freigaben in der erzeugten Form und beim
+Entfernen nur Einträge, wie `firewall-cmd` sie ausgibt, bei nftables
 nur Zeilen, wie LCM sie für die eigene Tabelle `inet lcm` erzeugt - fremde
 Tabellen, `include` oder `flush` weist er ab.
 :::
+
+## Fremde Freigaben bei firewalld
+
+Port-Weiterleitungen, Quell-Ports und Protokolle der Default-Zone setzt LCM nie
+selbst. Sie lassen trotzdem etwas durch, etwa eine Weiterleitung von Port 80 auf
+8080. LCM entfernt sie **nicht von selbst**, weil ein Dienst sie brauchen kann:
+
+- Beim Anwenden bleiben sie stehen, die Job-Ausgabe nennt sie als offen
+  (`LCM: offen - …`). Sie gelten nicht als Abweichung, eine Grundsatz-Regel
+  wendet deshalb nicht ständig neu an.
+- Beim Auslesen des Firewall-Zustands merkt LCM sie sich. Der Server wird gelb,
+  und das Firewall-Fenster listet jede Freigabe.
+- **Entfernen** nimmt genau diese Freigabe weg, nach Bestätigung mit
+  Befehlsvorschau, dauerhaft und zur Laufzeit. Danach liest LCM neu aus; bleibt
+  etwas stehen, scheitert der Job. Wiederherstellen kann LCM eine Freigabe
+  nicht.
+- Das Protokoll `tcp` (oder `6`) und TCP-Quell-Ports entfernt LCM nur, wenn der
+  SSH-Port zusätzlich eigens freigegeben ist, zur Laufzeit und dauerhaft (Port,
+  Rich-Rule für LCMs Adresse oder bei Port 22 der Dienst `ssh`), damit du dich
+  nicht aussperrst; sonst wende zuerst die Firewall-Regeln an.
+- Eine Weiterleitung, die den **SSH-Port** erfasst, zeigt LCM an, entfernt sie
+  aber nicht: Darüber erreicht LCM den Server womöglich. Sie färbt den Server
+  nicht gelb.
+
+Im eingeschränkten Modus braucht das einen aktuellen `lcm-helper`. Ist er
+veraltet, verbinde den Server neu.
 
 ## Gruppen-Regel
 

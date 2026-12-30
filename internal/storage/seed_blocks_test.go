@@ -205,6 +205,7 @@ func TestBuiltinBlocksOhneUngenanntenZugriff(t *testing.T) {
 		{"kubernetes-knoten", []string{"/var/log/pods"}},
 		{"acl-ansehen", []string{"read "}},
 		{"postgresql-verwalten", []string{"readwrite /var/lib/pgsql"}},
+		{"redis-betreiben", []string{"redis.conf"}},
 	}
 	for _, tt := range tests {
 		for _, v := range findBuiltinBlock(t, tt.slug).Variants {
@@ -214,6 +215,44 @@ func TestBuiltinBlocksOhneUngenanntenZugriff(t *testing.T) {
 					t.Errorf("%s/%s enthält %q:\n%s", tt.slug, v.Family, part, rules)
 				}
 			}
+		}
+	}
+}
+
+// TestBuiltinBlocksNennenDasDienstkonto: Wer über Konfiguration oder Daten
+// eigenen Code als Dienstkonto starten kann, muss das vor der Zuweisung lesen.
+func TestBuiltinBlocksNennenDasDienstkonto(t *testing.T) {
+	for _, slug := range []string{"dnseditor-verwalten", "jellyfin-verwalten", "minio-verwalten", "redis-verwalten"} {
+		block := findBuiltinBlock(t, slug)
+		if !strings.Contains(block.Description, "Dienstkonto") {
+			t.Errorf("%s: Beschreibung nennt das Dienstkonto nicht: %s", slug, block.Description)
+		}
+		if !strings.Contains(block.DescriptionEN, "service account") {
+			t.Errorf("%s: englische Beschreibung nennt das Dienstkonto nicht: %s", slug, block.DescriptionEN)
+		}
+	}
+}
+
+// TestRedisKonfigurationNurWoBelegt: Bearbeitet wird die redis.conf nur auf
+// Familien, deren Unit sie ausschließlich als Dienstkonto liest und deren Pfad
+// bekannt ist. Sonst gilt dasselbe wie beim Betreiben.
+func TestRedisKonfigurationNurWoBelegt(t *testing.T) {
+	betreiben, verwalten := findBuiltinBlock(t, "redis-betreiben"), findBuiltinBlock(t, "redis-verwalten")
+	editable := map[string]string{
+		"apt":    "/etc/redis/redis.conf",
+		"dnf":    "/etc/redis/redis.conf\n/etc/redis.conf",
+		"zypper": "", "pacman": "", "apk": "",
+	}
+	for family, want := range editable {
+		operate, manage := betreiben.VariantForFamily(family), verwalten.VariantForFamily(family)
+		if operate == nil || manage == nil {
+			t.Fatalf("%s: Variante fehlt", family)
+		}
+		if manage.EditPaths != want {
+			t.Errorf("%s: bearbeitbar %q, erwartet %q", family, manage.EditPaths, want)
+		}
+		if manage.SudoCommands != operate.SudoCommands || manage.PathRules != operate.PathRules {
+			t.Errorf("%s: Umfang weicht sonst von „betreiben“ ab", family)
 		}
 	}
 }
@@ -280,6 +319,7 @@ func TestBuiltinBlocksErgebenGueltigeSudoers(t *testing.T) {
 // rootGeladeneKonfigurationen: Was dort steht, führt root aus oder lädt es als
 // Modul. Schreibrecht darauf ist deshalb Root.
 var rootGeladeneKonfigurationen = []string{
+	"/etc/postgresql",  // pg_ctlcluster läuft als root und nimmt von dort Konto und Umgebung des Servers
 	"/etc/nginx",       // load_module
 	"/etc/apache2",     // LoadModule, CustomLog mit Pipe, envvars
 	"/etc/httpd",       // LoadModule, CustomLog mit Pipe
@@ -295,6 +335,17 @@ var rootGeladeneKonfigurationen = []string{
 	"/opt/AdGuardHome", // Dienst läuft als root: Konfiguration und Daten lenken, wohin er schreibt
 	"/etc/aptly.conf",  // aptly-Kommandos laufen als root und nehmen ihr Verzeichnis daraus
 	"/etc/lcm",         // Datenbankpfad, Admin-Passwort, DNS-Programm von LCM
+	// rndc läuft als root (auch beim Neuladen des Dienstes) und nennt in
+	// Fehlermeldungen, was in eingebundenen Dateien steht.
+	"/etc/bind/rndc.conf",
+	"/etc/bind/rndc.key",
+}
+
+// beimStartVonRootGelesen: Auf dieser Familie prüft der Dienststart als root,
+// was dort liegt, und nennt im Journal Wörter daraus.
+var beimStartVonRootGelesen = map[string]string{
+	"apk": "/etc/redis.conf", // das Init-Skript legt als root die darin genannten Verzeichnisse an
+	"dnf": "/var/named",      // ExecStartPre named-checkconf -z
 }
 
 // ladendeProgramme dürfen nicht als root laufen, wenn ihre Eingaben aus der
@@ -303,18 +354,24 @@ var ladendeProgramme = map[string]string{
 	"caddy":           "legt beim Prüfen die Protokolldateien aus dem Caddyfile an",
 	"named-checkconf": "lädt die Module aus der geprüften Datei",
 	"named-checkzone": "schreibt mit -o beliebige Dateien",
+	"promtool":        "gibt Inhalte der Dateien aus, die die geprüfte Datei nennt",
 }
 
-// rootWege nennt alles, womit eine Variante an Root käme.
-func rootWege(v domain.ProfileBlockVariant) []string {
+// schreibbar sind alle Pfade, die eine Variante ändern lässt.
+func schreibbar(v domain.ProfileBlockVariant) []string {
 	writable := domain.BlockLines(v.EditPaths)
 	for _, line := range domain.BlockLines(v.PathRules) {
 		if mode, dir, ok := domain.ParseBlockPathRule(line); ok && mode == domain.PathModeReadWrite {
 			writable = append(writable, dir)
 		}
 	}
+	return writable
+}
+
+// rootWege nennt alles, womit eine Variante an Root käme.
+func rootWege(v domain.ProfileBlockVariant) []string {
 	var found []string
-	for _, p := range writable {
+	for _, p := range schreibbar(v) {
 		for _, blocked := range rootGeladeneKonfigurationen {
 			if domain.GrantReaches(p, domain.PathModeReadWrite, blocked) {
 				found = append(found, "Schreibrecht auf "+p)
@@ -337,6 +394,108 @@ func TestBuiltinBlocksFuehrenNichtZuRoot(t *testing.T) {
 		for _, v := range block.Variants {
 			for _, way := range rootWege(v) {
 				t.Errorf("%s/%s: %s", block.Slug, v.Family, way)
+			}
+		}
+	}
+}
+
+// TestBuiltinBlocksBeimDienststartNichtBeschreibbar prüft je Familie die
+// Variante, die dort wirklich gilt - auch die für „alle“.
+func TestBuiltinBlocksBeimDienststartNichtBeschreibbar(t *testing.T) {
+	for _, block := range builtinProfileBlocks() {
+		for family, checked := range beimStartVonRootGelesen {
+			v := block.VariantForFamily(family)
+			if v == nil {
+				continue
+			}
+			for _, p := range schreibbar(*v) {
+				if domain.GrantReaches(p, domain.PathModeReadWrite, checked) {
+					t.Errorf("%s/%s: Schreibrecht auf %s, das der Dienststart als root liest", block.Slug, family, p)
+				}
+			}
+		}
+	}
+}
+
+// gepruefteSchreibrechte sind alle Schreibrechte des Katalogs mit dem Konto,
+// das liest, was dort steht. Ein neues gehört erst hierher, wenn weder ein als
+// root laufendes Programm noch ein Dienststart als root daraus liest.
+var gepruefteSchreibrechte = map[string]string{
+	"/var/www":                            "Web-Benutzer",
+	"/srv/www":                            "Web-Benutzer",
+	"/etc/caddy":                          "caddy",
+	"/etc/caddy/Caddyfile":                "caddy",
+	"/var/lib/pgsql/data/postgresql.conf": "postgres (nur RHEL)",
+	"/var/lib/pgsql/data/pg_hba.conf":     "postgres (nur RHEL)",
+	"/var/lib/pgsql/data/pg_ident.conf":   "postgres (nur RHEL)",
+	"/var/lib/bind":                       "bind",
+	"/var/named":                          "named (RHEL: siehe beimStartVonRootGelesen)",
+	"/etc/jellyfin":                       "jellyfin",
+	"/var/lib/jellyfin":                   "jellyfin",
+	"/etc/grafana":                        "grafana",
+	"/etc/grafana/grafana.ini":            "grafana",
+	"/etc/prometheus":                     "prometheus",
+	"/etc/prometheus/prometheus.yml":      "prometheus",
+	"/opt/seafile/conf":                   "Dienstkonto von Seafile (Beschreibung nennt den Fall root)",
+	"/etc/form-gateway/config.json":       "form-gateway",
+	"/etc/{service}/env":                  "systemd setzt die Umgebung, der Dienst läuft unter eigenem Konto",
+	"/etc/odoo/odoo.conf":                 "odoo",
+	"{addons}":                            "odoo",
+	"/etc/{service}/app.ini":              "Benutzer des Git-Dienstes",
+	"/etc/default/minio":                  "systemd setzt die Umgebung, MinIO läuft als minio-user",
+	"/etc/redis/redis.conf":               "redis (Debian/Ubuntu, RHEL 9)",
+	"/etc/redis.conf":                     "redis (RHEL 8; Alpine: siehe beimStartVonRootGelesen)",
+}
+
+// gepruefteProgramme sind alle per sudo erlaubten Programme mit dem, was sie
+// als root lesen. Nichts davon darf ein Baustein beschreibbar machen.
+var gepruefteProgramme = map[string]string{
+	"systemctl":       "Unit-Dateien",
+	"journalctl":      "Journal",
+	"apt-get":         "/etc/apt",
+	"dnf":             "/etc/dnf, /etc/yum.repos.d",
+	"zypper":          "/etc/zypp",
+	"pacman":          "/etc/pacman.conf",
+	"apk":             "/etc/apk",
+	"ufw":             "/etc/ufw",
+	"firewall-cmd":    "nichts (spricht mit firewalld)",
+	"nft":             "nichts",
+	"nginx":           "/etc/nginx",
+	"apache2ctl":      "/etc/apache2",
+	"apachectl":       "/etc/httpd bzw. /etc/apache2",
+	"docker":          "/root/.docker, Compose-Datei samt .env",
+	"podman":          "/etc/containers",
+	"postfix":         "/etc/postfix",
+	"postqueue":       "/etc/postfix",
+	"doveadm":         "/etc/dovecot",
+	"rndc":            "/etc/bind/rndc.conf bzw. /etc/rndc.conf",
+	"pihole":          "/etc/pihole",
+	"wg":              "nichts",
+	"testparm":        "/etc/samba",
+	"smbcontrol":      "/etc/samba",
+	"fail2ban-client": "/etc/fail2ban",
+	"certbot":         "/etc/letsencrypt",
+	"occ":             "nicht als root (RunAs)",
+	"kubectl":         "/root/.kube bzw. /etc/rancher",
+	"gitlab-ctl":      "/etc/gitlab, /opt/gitlab",
+	"aptly":           "/etc/aptly.conf, /root/.aptly.conf",
+	"getfacl":         "nur Metadaten",
+}
+
+// TestBuiltinBlocksSindGeprueft: Die Listen oben benennen nur bekannte Wege.
+// Ein neues Schreibrecht oder Programm fällt hier auf.
+func TestBuiltinBlocksSindGeprueft(t *testing.T) {
+	for _, block := range builtinProfileBlocks() {
+		for _, v := range block.Variants {
+			for _, p := range schreibbar(v) {
+				if gepruefteSchreibrechte[p] == "" {
+					t.Errorf("%s/%s: Schreibrecht auf %s ist nicht geprüft", block.Slug, v.Family, p)
+				}
+			}
+			for _, cmd := range domain.BlockLines(v.SudoCommands) {
+				if name := path.Base(strings.Fields(cmd)[0]); gepruefteProgramme[name] == "" {
+					t.Errorf("%s/%s: %s ist nicht geprüft", block.Slug, v.Family, name)
+				}
 			}
 		}
 	}
@@ -375,11 +534,19 @@ func TestSelbstVergebenesSchreibrechtBleibtMoeglich(t *testing.T) {
 func TestBestehendeBausteineWerdenGekuerzt(t *testing.T) {
 	db := newMigrationTestDB(t)
 	old := []domain.ProfileBlock{
+		{Slug: "prometheus-verwalten", Name: "Prometheus verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
+			Family: domain.BlockFamilyAll, SudoCommands: "/usr/bin/promtool check config /etc/prometheus/prometheus.yml",
+		}}},
+		{Slug: "postgresql-verwalten", Name: "PostgreSQL verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
+			Family: "apt", PathRules: "readwrite /etc/postgresql",
+		}}},
 		{Slug: "nginx-verwalten", Name: "nginx verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
 			Family: domain.BlockFamilyAll, EditPaths: "/etc/nginx/nginx.conf", PathRules: "readwrite /etc/nginx",
 		}}},
 		{Slug: "bind-verwalten", Name: "BIND (named) verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
 			Family: domain.BlockFamilyAll, SudoCommands: "/usr/bin/named-checkconf", EditPaths: "/etc/named.conf",
+		}, {
+			Family: "apt", PathRules: "readwrite /etc/bind",
 		}}},
 		{Slug: "lcm-verwalten", Name: "LCM verwalten", Builtin: true, Variants: []domain.ProfileBlockVariant{{
 			Family: domain.BlockFamilyAll, EditPaths: "/etc/lcm/config.json",

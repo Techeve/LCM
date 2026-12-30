@@ -99,9 +99,11 @@ Two rules do what Watchtower does:
 | `docker-compose-update` | Projects with an available update: `docker compose pull && up -d` in the project directory, then `docker image prune -f` (untagged images only). |
 | `docker-container-update` | Running standalone containers with an available update: pull the image, recreate the container with the same configuration (ports, volumes, environment, network, restart policy, permissions), then remove the old image. |
 
-For a container update the old container is first only renamed. If creating or
-starting the new one fails, the old one runs again under its old name. It is
-removed only once the new one runs.
+For a container update the old container is first only renamed
+(`NAME.lcm-old`). If renaming, creating or starting fails, the old one runs
+again under its old name. It is removed only once the new one runs. If a
+container `NAME.lcm-old` already exists, LCM stops with an error before stopping
+anything.
 
 - The selection (command) is optional: empty means all affected projects resp.
   containers of the group; a name restricts the rule to that one.

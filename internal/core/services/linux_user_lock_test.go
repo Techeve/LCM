@@ -238,3 +238,37 @@ func TestRemoveFromServersGruppenZuordnung(t *testing.T) {
 		t.Fatalf("Gruppen-Zuordnung muss mit Klartext abgelehnt werden: %+v", results)
 	}
 }
+
+// TestRemoveFromServersDirektUndGruppe: Ist der Benutzer dem Server direkt UND
+// über eine Gruppe zugeordnet, bleibt er berechtigt - dann darf weder Konto
+// noch Home verschwinden, und die direkte Zuordnung bleibt stehen.
+func TestRemoveFromServersDirektUndGruppe(t *testing.T) {
+	env, serverA, u := lockTestSetup(t)
+	group, err := env.Groups.Create("lockgrp", "", nil, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Groups.AssignServer(repositories.ScopeAll(), group.ID, serverA, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.LinuxUsers.AssignToGroup(repositories.ScopeAll(), u.ID, group.ID, nil, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.Commands = nil
+
+	results, err := env.LinuxUsers.RemoveFromServers(u.ID, []uint{serverA}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].OK || !strings.Contains(results[0].Message, "Gruppe") {
+		t.Fatalf("Gruppen-Zuordnung muss mit Klartext abgelehnt werden: %+v", results)
+	}
+	if joined := strings.Join(env.Dialer.Commands, "\n"); strings.Contains(joined, "lcm_remove_account "+u.Username) {
+		t.Errorf("Konto trotz Ablehnung entfernt:\n%s", joined)
+	}
+	var direct int64
+	env.DB().Table("server_linux_users").Where("linux_user_id = ? AND server_id = ?", u.ID, serverA).Count(&direct)
+	if direct != 1 {
+		t.Error("direkte Zuordnung gelöst")
+	}
+}

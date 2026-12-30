@@ -242,8 +242,13 @@ fi`
 // bleibt das LCM-Drop-in wirkungslos, obwohl es fehlerfrei geschrieben und
 // von `sshd -t` abgenommen wurde. Ohne diese Ausgabe sucht man den Grund in
 // LCM statt in der Datei, die ihn enthält.
+//
+// Dazu kommt, was ein Match-Block wieder öffnet (sshdProbeFunctions).
 const sshRootLoginVerifyScript = `mkdir -p /run/sshd 2>/dev/null
 echo "LCMEFFECTIVE=$(sshd -T 2>/dev/null | sed -n 's/^[Pp]ermit[Rr]oot[Ll]ogin[[:space:]]\+//p' | head -1)"
+` + sshdProbeFunctions + `
+lcm_sshd_root_values permitrootlogin
+lcm_sshd_match_lines permitrootlogin 1
 echo "LCMSOURCES"
 grep -rniE '^[[:space:]]*PermitRootLogin' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null || true`
 
@@ -413,6 +418,16 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 			mismatch = rootLoginMismatch(disabled, effective, sources)
 		}
 
+		// Global gesperrt heißt noch nicht gesperrt: Ein Match-Block kann den
+		// Login wieder öffnen. Solche Blöcke ändert LCM nicht, es meldet sie.
+		// Im eingeschränkten Modus steht der Befund in der Ausgabe des Helpers.
+		probed := applyOut + "\n" + verifyOut
+		if mismatch == nil && disabled {
+			if opening := sshdOpeningError("PermitRootLogin", probed); opening != nil {
+				mismatch = fmt.Errorf("die Sperre greift nicht für jede Anmeldung: %w", opening)
+			}
+		}
+
 		if mismatch != nil {
 			// Der DB-Stand bleibt unverändert: Er soll den Server beschreiben,
 			// nicht die Absicht.
@@ -420,6 +435,8 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 		}
 		if effective == "" {
 			out += "\nHinweis: `sshd -T` lieferte keinen Wert - die Wirkung ist auf diesem Server nicht überprüfbar."
+		} else if disabled && !strings.Contains(probed, "LCMROOT=") {
+			out += "\nHinweis: Match-Blöcke ließen sich nicht prüfen (im eingeschränkten Modus: LCM-Helper veraltet, Server neu verbinden)."
 		}
 	}
 

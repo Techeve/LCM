@@ -67,14 +67,22 @@ func pinNames(pins []domain.PackagePin, hold bool) []string {
 	return out
 }
 
-// pinShellPattern liefert das Glob-Muster fuer die Shell-Auswertung auf dem
-// Ziel (dort, wo konkrete Paketnamen aus dem Bestand gefiltert werden).
-func pinShellPattern(name string) string {
-	if strings.HasSuffix(name, "*") {
-		return strings.TrimSuffix(name, "*") + "*"
-	}
-	return name
+// pinMatchFunc definiert `pin_match "<Muster>"`: Von den Paketnamen auf der
+// Standardeingabe bleiben die, auf die ein Muster passt - ohne Gross- und
+// Kleinschreibung (wie PackagePin.Matches), ausgegeben in ihrer echten
+// Schreibung.
+const pinMatchFunc = `pin_match() {
+  awk -v list="$1" 'BEGIN { n = split(tolower(list), pat, " ") }
+    { name = tolower($0)
+      for (i = 1; i <= n; i++) {
+        stem = pat[i]
+        if (sub(/[*]$/, "", stem) ? index(name, stem) == 1 : name == stem) { print; next }
+      } }'
 }
+`
+
+// pinBodyHead beginnt jeden Root-Schritt: Unterschale, ohne Dateinamen-Muster.
+const pinBodyHead = "( set -f\n" + pinMatchFunc
 
 // pkgPinScript schreibt die Pins auf dem Ziel fest. Braucht root (privRun).
 //
@@ -138,11 +146,7 @@ owned=; seed=
 if [ -f "$state" ]; then owned=$(tr '\n' ' ' < "$state"); else seed=1; fi
 want=
 if [ -n "$HOLD" ]; then
-  for p in $(pin_installed 2>/dev/null | sort -u); do
-    # $pat ist bewusst ein Glob-Muster (Pins wie linux-image-*).
-    # shellcheck disable=SC2254
-    for pat in $HOLD; do case "$p" in $pat) want="$want $p"; break ;; esac; done
-  done
+  for p in $(pin_installed 2>/dev/null | sort -u | pin_match "$HOLD"); do want="$want $p"; done
   [ -n "$want" ] || echo 'LCM: keine installierten Pakete passen auf die Hold-Pins'
 fi
 mine=; add=; foreign=; release=
@@ -190,16 +194,15 @@ exit "$rc"`
 const (
 	// APT::NeverAutoRemove schuetzt vor autoremove (Updates laufen weiter),
 	// `apt-mark hold` friert die Version ein. Die Muster werden zu verankerten
-	// Regexen: Namen duerfen nur [a-z0-9._+-] enthalten, also
-	// sind `.` und `+` die einzigen zu maskierenden Zeichen.
-	pinAptBody = `( set -f
-install -d -m 755 /etc/apt/apt.conf.d
+	// Regexen: Namen duerfen nur [A-Za-z0-9._+-] enthalten, also sind `.` und
+	// `+` die einzigen zu maskierenden Zeichen. dpkg-Namen sind immer klein.
+	pinAptBody = pinBodyHead + `install -d -m 755 /etc/apt/apt.conf.d
 if [ -z "$NOREMOVE" ]; then
   rm -f ` + aptPinFile + `
 else
   { printf '// von LCM verwaltet - nicht von Hand aendern\nAPT::NeverAutoRemove\n{\n'
     for p in $NOREMOVE; do
-      esc=$(printf '%s' "${p%\*}" | sed 's/[.+]/\\&/g')
+      esc=$(printf '%s' "${p%\*}" | tr 'A-Z' 'a-z' | sed 's/[.+]/\\&/g')
       case "$p" in *\*) printf '  "^%s.*$";\n' "$esc" ;; *) printf '  "^%s$";\n' "$esc" ;; esac
     done
     printf '};\n'
@@ -218,15 +221,11 @@ pin_unhold() { apt-mark unhold "$@"; }
 	// friert die Version ein; `versionlock list` nennt je nach Fassung
 	// name-[epoch:]version-release.* (dnf4), epoch:name-version-release.*
 	// (yum) oder "Package name: name" (dnf5) - pin_held macht daraus Namen.
-	pinDnfBody = `( set -f
-install -d -m 755 /etc/dnf/protected.d
+	pinDnfBody = pinBodyHead + `install -d -m 755 /etc/dnf/protected.d
 if [ -z "$NOREMOVE" ]; then
   rm -f ` + dnfPinFile + `
 else
-  : > ` + dnfPinFile + `
-  # $pat ist bewusst ein Glob-Muster (Pins wie kernel-*).
-  # shellcheck disable=SC2254
-  for p in $(rpm -qa --qf '%{NAME}\n' 2>/dev/null | sort -u); do for pat in $NOREMOVE; do case "$p" in $pat) echo "$p" >> ` + dnfPinFile + `; break ;; esac; done; done
+  rpm -qa --qf '%{NAME}\n' 2>/dev/null | sort -u | pin_match "$NOREMOVE" > ` + dnfPinFile + `
   echo "LCM: $(wc -l < ` + dnfPinFile + `) Pakete vor dem Entfernen geschuetzt (` + dnfPinFile + `)"
 fi
 bin=dnf; command -v dnf >/dev/null 2>&1 || bin=yum
@@ -244,8 +243,7 @@ pin_unhold() { "$bin" versionlock delete "$@"; }
 	// liefert eine Tabelle; die Spalten Name und Type sucht pin_held ueber die
 	// Kopfzeile. Schloesser mit Muster (kernel*) passen auf kein konkretes
 	// Paket und bleiben damit fremd.
-	pinZypperBody = `( set -f
-pin_installed() { rpm -qa --qf '%{NAME}\n'; }
+	pinZypperBody = pinBodyHead + `pin_installed() { rpm -qa --qf '%{NAME}\n'; }
 pin_held() {
   LC_ALL=C zypper --non-interactive locks | awk '
     {n = split($0, f, "|"); for (i = 1; i <= n; i++) gsub(/^[ \t]+|[ \t]+$/, "", f[i])}
@@ -259,8 +257,7 @@ pin_unhold() { zypper --non-interactive removelock "$@"; }
 	// apk: `apk hold` gibt es erst in neueren apk-tools, eine Liste der Holds
 	// nicht. pin_held nennt deshalb die Eintraege der Zustandsdatei - fremde
 	// Holds kann LCM hier nicht sehen und gibt sie damit auch nie frei.
-	pinApkBody = `( set -f
-if ! apk hold --help >/dev/null 2>&1; then
+	pinApkBody = pinBodyHead + `if ! apk hold --help >/dev/null 2>&1; then
   [ -z "$HOLD" ] || echo 'LCM: dieses apk kennt kein hold - die Versions-Fixierung wurde NICHT gesetzt'
   exit 0
 fi
@@ -274,15 +271,34 @@ pin_unhold() { apk unhold "$@"; }
 	// IgnorePkg = keine Upgrades). Beide stehen in einer eigenen LCM-Datei,
 	// die per Include aus pacman.conf gezogen wird (einmalig, idempotent).
 	// Fremde Holds gibt es hier nicht anzufassen: sie stehen in pacman.conf.
-	pinPacmanBody = `( set -f
+	// pacman vergleicht HoldPkg und IgnorePkg mit Schreibung: pin_real haengt
+	// die installierten Namen an, die nur darin vom Muster abweichen.
+	pinPacmanBody = pinBodyHead + `pin_real() {
+  out="$1"
+  for p in $(pacman -Qq 2>/dev/null | pin_match "$1"); do
+    hit=
+    # $pat ist bewusst ein Glob-Muster (Pins wie linux-*).
+    # shellcheck disable=SC2254
+    for pat in $1; do case "$p" in $pat) hit=1; break ;; esac; done
+    [ -n "$hit" ] || out="$out $p"
+  done
+  echo "$out"
+}
 install -d -m 755 /etc/pacman.d
 if [ -z "$NOREMOVE" ] && [ -z "$HOLD" ]; then
+  # Erst die Include-Zeile, dann die Datei: Fehlt eine eingebundene Datei,
+  # verweigert pacman jeden Aufruf.
+  if grep -q '^Include = ` + pacmanPinFile + `$' /etc/pacman.conf 2>/dev/null; then
+    sed '\#^Include = ` + pacmanPinFile + `$#d' /etc/pacman.conf > /etc/pacman.conf.lcm
+    chmod 644 /etc/pacman.conf.lcm
+    mv /etc/pacman.conf.lcm /etc/pacman.conf
+  fi
   rm -f ` + pacmanPinFile + `
   echo 'LCM: keine Paket-Pins gesetzt'
 else
   { echo '# von LCM verwaltet - nicht von Hand aendern'; echo '[options]'
-    [ -z "$NOREMOVE" ] || echo "HoldPkg = $NOREMOVE"
-    [ -z "$HOLD" ] || echo "IgnorePkg = $HOLD"
+    [ -z "$NOREMOVE" ] || echo "HoldPkg = $(pin_real "$NOREMOVE")"
+    [ -z "$HOLD" ] || echo "IgnorePkg = $(pin_real "$HOLD")"
   } > ` + pacmanPinFile + `
   grep -q '` + pacmanPinFile + `' /etc/pacman.conf 2>/dev/null || printf '\nInclude = ` + pacmanPinFile + `\n' >> /etc/pacman.conf
   echo 'LCM: Paket-Pins geschrieben (` + pacmanPinFile + `)'
@@ -349,16 +365,6 @@ func zypperPinScript(restricted bool, noRemove, hold []string) string {
 	return strings.Join(steps, "\n")
 }
 
-// expandStars macht aus LCM-Mustern pacman-Glob-Muster (pacman versteht in
-// HoldPkg/IgnorePkg Shell-Globs).
-func expandStars(names []string) []string {
-	out := make([]string, 0, len(names))
-	for _, n := range names {
-		out = append(out, pinShellPattern(n))
-	}
-	return out
-}
-
 // apkPinScript: apk kennt kein Autoremove (Abhaengigkeiten verschwinden nur
 // beim gezielten Deinstallieren), eine reine Entfernsperre gibt es daher nicht.
 // Fuer Hold kennt apk-tools ab 2.14 `apk hold`; aeltere Versionen nicht -
@@ -389,16 +395,20 @@ func pkgAutoremoveScriptWithPins(mgr string, pins []domain.PackagePin) string {
 	case pkgZypper:
 		return "pkgs=$(zypper --non-interactive packages --unneeded 2>/dev/null | " +
 			"awk -F'|' 'NR>2 && $1 ~ /i/ {gsub(/^[ \\t]+|[ \\t]+$/,\"\",$3); if ($3!=\"\" && $3!=\"Name\") print $3}' | sort -u); " +
-			"keep=''; for p in $pkgs; do case \"$p\" in " + strings.Join(expandStars(noRemove), "|") +
-			") echo \"LCM: $p ist gepinnt - bleibt erhalten\";; *) keep=\"$keep $p\";; esac; done; " +
-			"if [ -n \"$keep\" ]; then zypper --non-interactive remove --clean-deps $keep; " +
-			"else echo 'LCM: keine nicht mehr benoetigten Pakete zum Entfernen'; fi"
+			keepUnpinnedStep(noRemove) +
+			removeOrphansStep(mgr, "keep", "LCM: keine nicht mehr benoetigten Pakete zum Entfernen", noRemove)
 	case pkgPacman:
-		return "orphans=$(pacman -Qdtq 2>/dev/null); " +
-			"keep=''; for p in $orphans; do case \"$p\" in " + strings.Join(expandStars(noRemove), "|") +
-			") echo \"LCM: $p ist gepinnt - bleibt erhalten\";; *) keep=\"$keep $p\";; esac; done; " +
-			"if [ -n \"$keep\" ]; then pacman -Rns --noconfirm $keep; " +
-			"else echo 'LCM: keine verwaisten Pakete zum Entfernen'; fi"
+		return "pkgs=$(pacman -Qdtq 2>/dev/null); " +
+			keepUnpinnedStep(noRemove) +
+			removeOrphansStep(mgr, "keep", "LCM: keine verwaisten Pakete zum Entfernen", noRemove)
 	}
 	return base
+}
+
+// keepUnpinnedStep sammelt aus $pkgs in $keep, was kein Pin haelt.
+func keepUnpinnedStep(noRemove []string) string {
+	return pinMatchFunc +
+		"pinned=\" $(printf '%s\\n' $pkgs | pin_match " + shellQuote(strings.Join(noRemove, " ")) + " | tr '\\n' ' ')\"; " +
+		"keep=''; for p in $pkgs; do case \"$pinned\" in *\" $p \"*) echo \"LCM: $p ist gepinnt - bleibt erhalten\";; " +
+		"*) keep=\"$keep $p\";; esac; done; "
 }

@@ -18,6 +18,7 @@ import (
 const (
 	PreviewFirewallApply   = "firewall-apply"   // POST firewall {enable:true}
 	PreviewFirewallDisable = "firewall-disable" // POST firewall {enable:false}
+	PreviewFirewallClose   = "firewall-close"   // POST firewall/openings/remove
 	PreviewSSHPort         = "ssh-port"         // POST ssh-port
 	PreviewRootLoginLock   = "ssh-root-login-lock"
 	PreviewRootLoginUnlock = "ssh-root-login-unlock"
@@ -114,10 +115,29 @@ func (s *ServerService) previewFirewall(server *domain.Server, enable bool, args
 	p.addRoot(be.statusCmd)
 	ports := strings.TrimSuffix(fmtPort(ssh.Port)+","+firewallRulesPortsCSV(applied), ",")
 	p.note("preview.firewall_default_deny", "ports", ports)
+	if backend == domain.FirewallToolFirewalld {
+		p.note("preview.firewall_zone_reset")
+	}
 	for _, w := range warnings {
 		p.note("preview.firewall_warning", "detail", w)
 	}
 	p.Duration = roughDuration(5, 0, 180, 0, 0)
+	return p, nil
+}
+
+// previewFirewallClose zeigt die Schritte von runFirewallCloseJob.
+func previewFirewallClose(server *domain.Server, requested []domain.FirewallOpening) (*ActionPreview, error) {
+	openings, err := planFirewallClose(server, requested)
+	if err != nil {
+		return nil, err
+	}
+	p := newActionPreview(PreviewFirewallClose, server)
+	for _, o := range openings {
+		p.addRoot(firewalldCloseCmd(server, o))
+	}
+	p.addRoot(firewallBackendOf(server, domain.FirewallToolFirewalld).statusCmd)
+	p.note("preview.firewall_close")
+	p.Duration = roughDuration(2, 0, 20, 0, 0)
 	return p, nil
 }
 
@@ -479,6 +499,9 @@ func previewHardenPaths(server *domain.Server, targets []HardenTarget) (*ActionP
 }
 
 func (s *ServerService) previewRestorePath(server *domain.Server, hardenedID uint) (*ActionPreview, error) {
+	if err := ensureFullSudo(server); err != nil {
+		return nil, err
+	}
 	hardened, err := s.servers.FindHardenedPath(server.ID, hardenedID)
 	if err != nil {
 		return nil, err

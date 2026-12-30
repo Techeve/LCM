@@ -37,8 +37,9 @@ type LogsController struct {
 	validate func(credential) (*domain.User, error)
 }
 
-func NewLogsController(logFile string, auth *services.AuthService, apiKeys *services.APIKeyService) *LogsController {
-	return &LogsController{path: logFile, validate: credentialValidator(auth, apiKeys)}
+func NewLogsController(logFile string, auth *services.AuthService, apiKeys *services.APIKeyService,
+	settings *services.SettingsService) *LogsController {
+	return &LogsController{path: logFile, validate: credentialValidator(auth, apiKeys, settings)}
 }
 
 // maxLines begrenzt, wie viele Zeilen eine Abfrage liefern darf. Mehr als das

@@ -1,12 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { readCertificate } from '../../api/endpoints';
 import { readGlobal } from '../../api/settings';
-import { certificateBody, certificateChoice, certificateRedirect, proxyBody, proxyChanged, proxyDraftOf, proxyDraftProblem, proxyEntries, proxyProblem, proxyProblemText } from './certificate-model';
+import { certificateBody, certificateChoice, certificateRedirect, ownCertificate, proxyBody, proxyChanged, proxyDraftOf, proxyDraftProblem, proxyEntries, proxyProblem, proxyProblemText } from './certificate-model';
 
 describe('certificateChoice', () => {
   it('starts with Let\'s Encrypt, or with the proxy when LCM already trusts one', () => {
     expect(certificateChoice({})).toBe('letsencrypt');
     expect(certificateChoice({ trust_proxy_header: false })).toBe('letsencrypt');
     expect(certificateChoice({ trust_proxy_header: true })).toBe('proxy');
+  });
+});
+
+describe('ownCertificate', () => {
+  const own = (over: Record<string, unknown> = {}) => readCertificate({ id: 'config-1', source: 'config', names: ['*.example.com'], ...over });
+  const names = ['lcm.example.com', 'Agent.example.com'];
+
+  it('finds a configured or uploaded certificate that carries every name', () => {
+    expect(ownCertificate([own()], names)?.id).toBe('config-1');
+    expect(ownCertificate([own({ id: 'upload-2', source: 'upload', names: ['lcm.example.com', 'agent.example.com'] })], names)?.id).toBe('upload-2');
+  });
+
+  it('skips expired, foreign and incomplete ones', () => {
+    expect(ownCertificate([own({ expired: true }), own({ source: 'acme' }), own({ source: 'lcm-ca' }), own({ names: ['lcm.example.com'] })], names)).toBeUndefined();
+    expect(ownCertificate([own()], ['a.b.example.com'])).toBeUndefined();
+    expect(ownCertificate([own()], [])).toBeUndefined();
   });
 });
 

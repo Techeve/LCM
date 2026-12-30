@@ -20,6 +20,7 @@ var (
 	errHostKeyMismatch        = apierr.Define(400, "server.host_key_mismatch", "SSH host key does not match the stored fingerprint")
 	errLoopbackInContainer    = apierr.Define(400, "server.loopback_in_container", "localhost is the container itself, use the network address of the Docker host")
 	errLoopbackAdminOnly      = apierr.Define(403, "server.loopback_admin_only", "only administrators may use an address that points to the LCM host itself")
+	errServerSharedGroups     = apierr.Define(403, "server.shared_groups", "this server also belongs to groups you do not manage, only an administrator can remove it")
 	errLcmHostAmbiguous       = apierr.Define(409, "server.lcm_host_ambiguous", "several servers point to the LCM host itself, remove all but one")
 	errPasswordAuthOff        = apierr.Define(400, "server.password_auth_unavailable", "the server does not offer password login")
 	errPasswordRejected       = apierr.Define(400, "server.password_rejected", "login rejected, wrong user name or password")
@@ -50,6 +51,7 @@ var (
 	errNotRetryable           = apierr.Define(409, "server.not_retryable", "the failed action cannot be retried")
 	errRetryUnavailable       = apierr.Define(409, "server.retry_unavailable", "retrying is not available on this instance")
 	errUnknownRepairAction    = apierr.Define(400, "server.unknown_repair_action", "unknown repair action")
+	errSSH2FAUnsupported      = apierr.Define(400, "server.ssh_2fa_unsupported", "SSH 2FA is not supported for the package manager of this server")
 	errRepairUnsupported      = apierr.Define(400, "server.repair_unsupported", "this repair is not supported for the package manager of this server")
 	errUnknownCapability      = apierr.Define(400, "server.unknown_capability", "unknown capability category")
 	errPreviewUnknownAction   = apierr.Define(404, "server.preview_unknown_action", "unknown action for the command preview")
@@ -68,6 +70,8 @@ var (
 	errTooManyDNSServers      = apierr.Define(400, "dns.too_many_servers", "too many DNS servers")
 	errNoAptCache             = apierr.Define(400, "apt_cache.not_selected", "no APT cache selected or configured")
 	errInvalidFirewallRules   = apierr.Define(400, "firewall.invalid_rules", "invalid firewall rules")
+	errInvalidFirewallOpening = apierr.Define(400, "firewall.invalid_opening", "not a removable firewalld opening of this server")
+	errFirewallOpeningSSH     = apierr.Define(409, "firewall.ssh_forward", "the forward covers the SSH port and LCM does not remove it")
 	errUnknownSecurityTool    = apierr.Define(400, "security_tool.unknown", "unknown security tool")
 	errBanListTimeout         = apierr.Define(504, "security_tool.bans_timeout", "server did not deliver the ban list in time")
 	errInvalidAllowlistIP     = apierr.Define(400, "security_tool.invalid_allowlist_ip", "invalid allowlist IP")
@@ -90,6 +94,9 @@ var (
 	errVersionOnePackage    = apierr.Define(422, "package.version_needs_one_package", "installing an exact version works for exactly one package")
 	errProtectedPackage     = apierr.Define(422, "package.protected", "this package is protected and cannot be removed through LCM")
 	errPinnedPackage        = apierr.Define(422, "package.pinned", "this package is protected by a pin, remove the pin first")
+	errHeldPackage          = apierr.Define(422, "package.held", "the version of this package is frozen by a pin, remove the pin first")
+	errPackageNotInstalled  = apierr.Define(422, "package.not_installed", "the package is not in the recorded inventory of the server, refresh the package list")
+	errNoPackageInventory   = apierr.Define(409, "package.no_inventory", "no package inventory recorded for this server yet, refresh the package list first")
 	errInvalidPinName       = apierr.Define(422, "package.invalid_pin_name", "invalid package name for the pin")
 	errPinNeedsEffect       = apierr.Define(422, "package.pin_needs_effect", "a pin needs at least one effect")
 	errPinsUnavailable      = apierr.Define(409, "server.pins_unavailable", "package pins are not available on Proxmox systems")
@@ -123,6 +130,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrLoopbackInContainer, errLoopbackInContainer},
 	{services.ErrLoopbackAdminOnly, errLoopbackAdminOnly},
 	{services.ErrLcmHostAmbiguous, errLcmHostAmbiguous},
+	{services.ErrServerSharedGroups, errServerSharedGroups},
 	{services.ErrServerBusy, errServerBusy},
 	{services.ErrMaintenance, apierr.Maintenance},
 	{services.ErrProxmoxRestricted, errProxmoxRestricted},
@@ -166,6 +174,8 @@ var serverErrors = []sentinelCode{
 	{services.ErrUnbanIPMissing, errUnbanIPInvalid},
 	{services.ErrCrowdSecUnsupported, errCrowdSecUnsupported},
 	{services.ErrInvalidFirewallRules, errInvalidFirewallRules},
+	{services.ErrInvalidFirewallOpening, errInvalidFirewallOpening},
+	{services.ErrFirewallOpeningSSH, errFirewallOpeningSSH},
 	{services.ErrNoAptCacheURL, errNoAptCache},
 	{services.ErrTooManyDNSServers, errTooManyDNSServers.With("limit", domain.MaxDNSServers)},
 	{services.ErrInvalidDNSServer, errInvalidDNSServer},
@@ -174,6 +184,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrTooManyNTPServers, errTooManyNTPServers.With("limit", domain.MaxNTPServers)},
 	{services.ErrUnknownRepairAction, errUnknownRepairAction},
 	{services.ErrRepairUnsupported, errRepairUnsupported},
+	{services.ErrSSH2FAUnsupported, errSSH2FAUnsupported},
 	{services.ErrUnknownCapability, errUnknownCapability},
 	{services.ErrUnknownPreviewAction, errPreviewUnknownAction},
 	{services.ErrPreviewUnavailable, errPreviewUnavailable},
@@ -192,6 +203,9 @@ var serverErrors = []sentinelCode{
 	{services.ErrVersionOnePkg, errVersionOnePackage},
 	{services.ErrProtectedPackage, errProtectedPackage},
 	{services.ErrPinnedPackage, errPinnedPackage},
+	{services.ErrHeldPackage, errHeldPackage},
+	{services.ErrPackageNotInstalled, errPackageNotInstalled},
+	{services.ErrNoPackageInventory, errNoPackageInventory},
 	{services.ErrPackagePinName, errInvalidPinName},
 	{services.ErrPackagePinEffect, errPinNeedsEffect},
 	{services.ErrUnknownRepo, errUnknownRepo},

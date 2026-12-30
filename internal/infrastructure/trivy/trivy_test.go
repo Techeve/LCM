@@ -214,6 +214,8 @@ func (r *blockingRunner) scanImage(context.Context, string) ([]byte, error) {
 	return []byte(`{"Results":[]}`), nil
 }
 
+func (r *blockingRunner) cleanScanCache(context.Context) error { return nil }
+
 func (r *blockingRunner) updateDB(context.Context) (DBUpdate, error) {
 	r.enter()
 	return DBUpdate{}, nil
@@ -289,6 +291,8 @@ func (r *firstRunRunner) info(context.Context) domain.CVEDBStatus {
 	}
 	return r.blockingRunner.info(context.Background())
 }
+
+func (r *firstRunRunner) cleanScanCache(context.Context) error { return nil }
 
 func (r *firstRunRunner) updateDB(context.Context) (DBUpdate, error) {
 	r.updates++

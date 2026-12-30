@@ -1,0 +1,13 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages were automatically installed and are no longer required:
+  libcom-err2 libedit2 libgssapi-krb5-2
+Use 'apt autoremove' to remove them.
+The following packages will be REMOVED:
+  libpq5 postgresql-19 postgresql-19-jit postgresql-client-19
+0 upgraded, 0 newly installed, 4 to remove and 0 not upgraded.
+Remv postgresql-19-jit [19.0-2.pgdg13+1]
+Remv postgresql-19 [19.0-2.pgdg13+1]
+Remv postgresql-client-19 [19.0-2.pgdg13+1]
+Remv libpq5 [19.0-2.pgdg13+1]

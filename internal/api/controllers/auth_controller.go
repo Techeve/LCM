@@ -412,6 +412,10 @@ type totpCodeRequest struct {
 }
 
 // EnableTOTP - POST /api/v1/auth/2fa/enable (RequireAuth)
+//
+// Gegen Brute-Force gesperrt wie DisableTOTP: Wer ein Token besitzt, könnte den
+// Code sonst ungebremst durchprobieren und die laufende Einrichtung an sich
+// ziehen.
 func (ctrl *AuthController) EnableTOTP(c fiber.Ctx) error {
 	user := middlewares.CurrentUser(c)
 	var req totpCodeRequest
@@ -421,9 +425,17 @@ func (ctrl *AuthController) EnableTOTP(c fiber.Ctx) error {
 	if err := checkLine("code", req.Code, maxNameLen); err != nil {
 		return err
 	}
+	if locked, retry := ctrl.guard.beginAttempt(totpGuardKey(user.ID), maxLoginFails); locked {
+		c.Set("Retry-After", retryAfterSeconds(retry))
+		return errTOTPLocked
+	}
 	if err := ctrl.totp.Enable(user.ID, req.Code); err != nil {
+		if errors.Is(err, services.ErrTOTPInvalid) {
+			middlewares.SecurityEvent(c, "2fa.enable.failed", "user", user.Username)
+		}
 		return map2FAError(err)
 	}
+	ctrl.guard.reset(totpGuardKey(user.ID))
 	// Die übrigen Sitzungen entstanden ohne den zweiten Faktor.
 	current := middlewares.CurrentSessionID(c)
 	ctrl.auth.RevokeOtherSessions(user.ID, current)

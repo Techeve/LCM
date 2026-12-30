@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -149,6 +150,11 @@ func rotateDBKey(configPath, dataDir string) error {
 	if err != nil {
 		return err
 	}
+	release, err := lockForRotation(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if configPath == "" {
 		configPath = filepath.Join(dataDir, config.DefaultFileName)
 	}
@@ -165,6 +171,9 @@ func rotateDBKey(configPath, dataDir string) error {
 		_ = crypto.ShredKeyFile(filepath.Join(dataDir, crypto.KeyFileName))
 		return fmt.Errorf("kein bestehender master-key gefunden - rotation nicht möglich")
 	}
+	if source == crypto.SourceEnv {
+		return envKeyRotationError(filepath.Join(dataDir, crypto.KeyFileName))
+	}
 	oldCipher, err := crypto.NewCipher(oldKey)
 	if err != nil {
 		return err
@@ -175,11 +184,7 @@ func rotateDBKey(configPath, dataDir string) error {
 		return err
 	}
 
-	dbPath := cfg.DatabasePath
-	if !filepath.IsAbs(dbPath) && dbPath != ":memory:" {
-		dbPath = filepath.Join(dataDir, dbPath)
-	}
-	db, err := storage.Open(dbPath)
+	db, err := openDatabase(databasePath(cfg, dataDir), dataDir, oldCipher, source)
 	if err != nil {
 		return err
 	}
@@ -198,6 +203,35 @@ func rotateDBKey(configPath, dataDir string) error {
 	return nil
 }
 
+// envKeyRotationError erklärt, warum ein Schlüssel aus der Umgebung nicht
+// rotiert werden kann: Der neue läge in lcm.key, gelten würde weiter die
+// Variable - die Datenbank wäre nicht mehr lesbar.
+func envKeyRotationError(keyPath string) error {
+	return errors.New(i18n.Tf(
+		"the master key comes from %[1]s, which takes precedence over %[2]s - nothing was changed. "+
+			"Stop the service, write the value of %[1]s into %[2]s (owned by the service user, mode 0600), "+
+			"remove the variable from the service or container environment and run `lcm rotate-db-key` again",
+		"der Master-Key kommt aus %[1]s und hat Vorrang vor %[2]s - es wurde nichts geändert. "+
+			"Den Dienst beenden, den Wert von %[1]s in %[2]s schreiben (Eigentümer: Dienstbenutzer, Rechte 0600), "+
+			"die Variable aus der Umgebung des Dienstes bzw. Containers entfernen und `lcm rotate-db-key` erneut ausführen",
+		crypto.EnvKeyName, keyPath))
+}
+
+// forgetAdminPassword nimmt das Anfangspasswort aus der config.json, sobald es
+// Benutzer gibt: Es hat seinen Zweck erfüllt und läge sonst im Klartext auf der
+// Platte. Eine Demo legt ihre Datenbank immer wieder neu an und braucht es.
+func forgetAdminPassword(cfg *config.Config, configPath string) {
+	if cfg.AdminInitialPassword == "" || cfg.DemoMode {
+		return
+	}
+	if err := config.ClearAdminPassword(configPath); err != nil {
+		slog.Warn("admin_initial_password is still set in config.json - remove it yourself", "file", configPath, "error", err)
+		return
+	}
+	cfg.AdminInitialPassword = ""
+	slog.Info("admin_initial_password removed from config.json - it is only needed for the first start", "file", configPath)
+}
+
 func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// Datenverzeichnis: dorthin kommen config.json, Datenbank, lcm.key
 	// und version.json - im Container ist das der Volume-Mountpoint.
@@ -205,6 +239,12 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	if err != nil {
 		return err
 	}
+
+	releaseDataDir, err := holdDataDir(dataDir)
+	if err != nil {
+		return err
+	}
+	defer releaseDataDir()
 
 	// 1. Konfiguration
 	if configPath == "" {
@@ -244,8 +284,22 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	if err != nil {
 		return err
 	}
-	keyCreated := keySource == crypto.SourceGenerated
-	if keyCreated {
+
+	// 2. Datenbank. Geöffnet wird sie gleich nach dem Laden des Schlüssels:
+	// Passt er nicht, endet der Start, bevor etwas geschrieben ist.
+	dbPath := databasePath(cfg, dataDir)
+	// Erststart-Erkennung: Existierte die DB-Datei vor diesem Start?
+	freshInstall := false
+	if dbPath != ":memory:" {
+		if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+			freshInstall = true
+		}
+	}
+	db, err := openDatabase(dbPath, dataDir, cipher, keySource)
+	if err != nil {
+		return err
+	}
+	if keySource == crypto.SourceGenerated {
 		fmt.Println(i18n.Tf(
 			"crypto: new master key created (%s) - keep it safe!",
 			"crypto: neuer Master-Key erzeugt (%s) - sicher aufbewahren!",
@@ -325,23 +379,6 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 				"the file wins (restore or rotation); run `lcm credentials init` to move it back")
 	}
 
-	// 2. Datenbank: relativer Pfad wird im Datenverzeichnis aufgelöst,
-	// damit sich der Service unabhängig vom Arbeitsverzeichnis verhält.
-	dbPath := cfg.DatabasePath
-	if !filepath.IsAbs(dbPath) && dbPath != ":memory:" {
-		dbPath = filepath.Join(dataDir, dbPath)
-	}
-	// Erststart-Erkennung: Existierte die DB-Datei vor diesem Start?
-	freshInstall := false
-	if dbPath != ":memory:" {
-		if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-			freshInstall = true
-		}
-	}
-	db, err := storage.Open(dbPath)
-	if err != nil {
-		return err
-	}
 	// Cipher für die feldweise At-Rest-Verschlüsselung (SSH-/Job-Output)
 	// registrieren, BEVOR geschrieben/gelesen wird (u.a. Demo-Seed).
 	storage.SetFieldCipher(cipher)
@@ -368,6 +405,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	if err := storage.Seed(db, cfg); err != nil {
 		return err
 	}
+	forgetAdminPassword(cfg, configPath)
 
 	// 4. Dependency-Wiring: Repository -> Service -> Router
 	userRepo := repositories.NewUserRepository(db)
@@ -376,29 +414,6 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	serverRepo := repositories.NewServerRepository(db)
 	jobRepo := repositories.NewJobRepository(db)
 
-	// Diagnose: Wurde ein NEUER Master-Key erzeugt, obwohl bereits
-	// verschlüsselte Server-Zugänge in der DB liegen, ist die lcm.key-Datei
-	// zwischen zwei Starts verloren gegangen (typisch: nicht persistentes
-	// Datenverzeichnis / fehlendes Volume). Die gespeicherten SSH-Credentials
-	// sind dann nicht mehr entschlüsselbar - ohne diese Warnung äußert sich
-	// das erst später als kryptischer Verbindungsfehler.
-	if keyCreated {
-		if existing, err := serverRepo.FindAllUnscoped(); err == nil {
-			encrypted := 0
-			for i := range existing {
-				if existing[i].PrivateKeyEnc != "" {
-					encrypted++
-				}
-			}
-			if encrypted > 0 {
-				slog.Warn("WARNING: new master key created although encrypted server credentials already exist - "+
-					"the lcm.key file was lost between two starts (data directory not persistent?). "+
-					"the stored ssh credentials can no longer be decrypted; the affected servers must be reconnected",
-					"affected_servers", encrypted,
-					"keyfile", filepath.Join(dataDir, crypto.KeyFileName))
-			}
-		}
-	}
 	auditRepo := repositories.NewAuditRepository(db)
 	groupRepo := repositories.NewGroupRepository(db)
 	settingsRepo := repositories.NewSettingsRepository(db)
@@ -545,6 +560,11 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// liegengebliebene Momentaufnahme ist eine unverschlüsselte Kopie der
 	// Datenbank. Danach übernimmt Prune nach jeder Sicherung.
 	backupService.CleanStaleTemp(0)
+	// Ältere Einträge ohne Verzeichnis bekommen das geltende, bevor jemand die
+	// Einstellung ändern kann.
+	if err := backupService.RememberBackupDirs(); err != nil {
+		slog.Warn("recording the directories of existing backups failed", "error", err)
+	}
 	// R2-027: Das geplante Backup war ab Werk aktiv, konnte aber ohne
 	// Passphrase PRINZIPBEDINGT nie laufen - 13 stille Fehlversuche im
 	// Langzeittest. Konnte es nie laufen, wird es abgeschaltet und das laut

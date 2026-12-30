@@ -307,3 +307,33 @@ func TestDetailFromNenntFixJeDistribution(t *testing.T) {
 		t.Errorf("fix-versionen = %v, erwartet %v", got, want)
 	}
 }
+
+// TestDetailFromNenntJedeBehebendeVersion: Mehrere Abschnitte haben je eine
+// eigene behebende Version; Commit-Spannen (GIT) nennen keine Paketversion.
+func TestDetailFromNenntJedeBehebendeVersion(t *testing.T) {
+	var v osvVuln
+	record := `{"id":"CVE-1","affected":[{"package":{"name":"openssl","ecosystem":"Debian:12"},"ranges":[
+		{"type":"GIT","events":[{"introduced":"0"},{"fixed":"deadbeef"}]},
+		{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.2"},{"introduced":"1.5"},{"fixed":"1.7"}]}]}]}`
+	if err := json.Unmarshal([]byte(record), &v); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"openssl": "1.2", "Debian:12/openssl": "1.2 1.7"}
+	if got := detailFrom(v).FixedVersions; !maps.Equal(got, want) {
+		t.Errorf("fix-versionen = %v, erwartet %v", got, want)
+	}
+}
+
+// TestDetailFromOhneFreieVersionUnterDemPaketnamen: Eine Version aus der
+// erweiterten Ausgabe gilt für keine normale Installation.
+func TestDetailFromOhneFreieVersionUnterDemPaketnamen(t *testing.T) {
+	var v osvVuln
+	record := `{"id":"CVE-1","affected":[
+		{"package":{"name":"openssl","ecosystem":"Ubuntu:Pro:18.04:LTS"},"ranges":[{"events":[{"fixed":"1.1.1"}]}]}]}`
+	if err := json.Unmarshal([]byte(record), &v); err != nil {
+		t.Fatal(err)
+	}
+	if got := detailFrom(v).FixedVersions; len(got) != 0 {
+		t.Errorf("fix-versionen = %v, erwartet keine", got)
+	}
+}

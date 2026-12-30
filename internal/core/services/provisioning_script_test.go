@@ -38,6 +38,7 @@ const (
 func newScriptBox(t *testing.T, switcher string) *scriptBox {
 	t.Helper()
 	box := &scriptBox{t: t, dir: t.TempDir()}
+	box.write("etc/passwd", "max:x:1000:1000::/home/max:/bin/sh\n", 0o644)
 	box.write("etc/shadow", "max:$y$hash:1::::::\n", 0o644)
 	box.write("etc/sudoers.d/.keep", "", 0o644)
 	box.write("etc/login.defs", "UID_MIN 1000\n", 0o644)
@@ -104,6 +105,13 @@ func (b *scriptBox) write(name, body string, mode os.FileMode) {
 
 func (b *scriptBox) fake(name, body string) { b.write("bin/"+name, "#!/bin/sh\n"+body, 0o755) }
 
+func (b *scriptBox) remove(name string) {
+	b.t.Helper()
+	if err := os.Remove(b.path(name)); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
 func (b *scriptBox) read(name string) string {
 	content, _ := os.ReadFile(b.path(name))
 	return string(content)
@@ -129,11 +137,12 @@ func (b *scriptBox) process(pid, parent, uid int) {
 func (b *scriptBox) run(script, stdin string, env ...string) (int, string) {
 	b.t.Helper()
 	script = strings.NewReplacer("/home/", b.path("falle")+"/", "/etc/shadow", b.path("etc/shadow"),
+		"/etc/passwd", b.path("etc/passwd"),
 		"/etc/sudoers.d", b.path("etc/sudoers.d"), "/etc/login.defs", b.path("etc/login.defs"),
 		"/usr/etc/ssh", b.path("usr/etc/ssh"), "/etc/ssh", b.path("etc/ssh"), "/run/sshd", b.path("run/sshd"),
 		"/proc/[0-9]", b.path("proc")+"/[0-9]", boundPath, b.path("fd9"),
 		"/proc/self/mountinfo", b.path("mountinfo")).Replace(script)
-	cmd := exec.Command(b.path("bin/sh"), "-c", b.killFake()+script)
+	cmd := exec.Command(b.path("bin/sh"), helperFile(b.t, b.killFake()+script))
 	cmd.Dir = b.dir
 	cmd.Env = append([]string{"PATH=" + b.path("bin")}, env...)
 	cmd.Stdin = strings.NewReader(stdin)

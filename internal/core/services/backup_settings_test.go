@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 	"LCM/internal/storage/repositories"
 )
@@ -153,5 +154,51 @@ func TestBackupEmpfaengerErsetzenPassphrase(t *testing.T) {
 	}, "admin")
 	if !errors.Is(err, services.ErrBackupNeedsPassphrase) {
 		t.Fatalf("ohne empfänger und passphrase muss abgelehnt werden, bekam %v", err)
+	}
+}
+
+// Die gespeicherte Passphrase lässt sich ausdrücklich entfernen - nicht, solange
+// sie der einzige Weg des eingeschalteten Zeitplans ist.
+func TestGespeichertePassphraseEntfernen(t *testing.T) {
+	pub, _, err := services.GenerateBackupRecipient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		enabled    bool
+		recipients string
+		env        string
+		want       error
+	}{
+		{name: "Zeitplan aus", enabled: false},
+		{name: "Zeitplan mit Empfängern", enabled: true, recipients: pub},
+		{name: "Zeitplan mit Passphrase aus der Umgebung", enabled: true, env: "korrekt-pferd-umgebung"},
+		{name: "Zeitplan ohne anderen Weg", enabled: true, want: services.ErrBackupPassphraseInUse},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			t.Setenv(services.EnvBackupPassphrase, tt.env)
+			if _, err := env.Settings.UpdateBackupSettings(services.BackupSettingsInput{
+				Enabled: tt.enabled, IntervalHours: 24, Retention: 14,
+				Passphrase: "korrekt-pferd-batterie", Recipients: tt.recipients,
+			}, "admin"); err != nil {
+				t.Fatal(err)
+			}
+
+			err := env.Settings.RemoveBackupPassphrase("admin")
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Entfernen = %v, erwartet %v", err, tt.want)
+			}
+			if stored := env.Settings.BackupPassphraseStored(); stored != (tt.want != nil) {
+				t.Errorf("Passphrase gespeichert = %v", stored)
+			}
+			var audits int64
+			env.DB().Model(&domain.AuditLog{}).Where("action = ?", "settings.backup.passphrase_removed").Count(&audits)
+			if audited := audits == 1; audited != (tt.want == nil) {
+				t.Errorf("Audit-Einträge = %d", audits)
+			}
+		})
 	}
 }

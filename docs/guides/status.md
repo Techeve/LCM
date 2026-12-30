@@ -83,6 +83,12 @@ fehlschlägt, wie oft in Folge, die Ursache und was zu tun ist.
   heilt aber auch fehlgeschlagene Security-Updates.
 - Ein vom Job-Watchdog abgebrochener Lauf zählt als Fehlschlag, ein von Hand
   abgebrochener nicht. Abgewiesene Läufe (Server gerade belegt) zählen nicht.
+- Bricht LCM das gezielte Entfernen von Paketen ab, weil ein geschütztes oder
+  angepinntes Paket mit wegfiele, ist der Job fehlgeschlagen und nennt den
+  Grund. Der Bereich bleibt, wie er war: Dem Server fehlt nichts. Scheitert
+  dagegen schon die Prüfung selbst, zählt das als Fehlschlag. Ein abgelehntes
+  Aufräumen zählt ebenfalls, weil du handeln musst: Markiere das genannte Paket,
+  sonst scheitert jeder weitere Lauf.
 - „Paketliste aktualisieren" wertet die Ausgabe von `apt-get update` aus:
   Scheitern alle Quellen oder meldet apt einen allgemeinen Fehler, schlägt
   der Lauf fehl; scheitert nur eine von mehreren Quellen, gilt er als Erfolg
@@ -91,7 +97,8 @@ fehlschlägt, wie oft in Folge, die Ursache und was zu tun ist.
   einen **Reparatur-Knopf** (`dpkg --configure -a` bzw. `apt -f install`,
   bei zypper `zypper verify`). Danach führt **„Erneut versuchen"** die
   gescheiterte Aktion noch einmal aus - erst deren Erfolg setzt den Bereich
-  zurück.
+  zurück. Ein gezieltes Entfernen von Paketen wird so nicht wiederholt: Wähle
+  die Pakete dafür erneut aus.
 - Die Kachel **„LCM handlungsunfähig"** auf dem Dashboard führt zur
   Serverliste mit allen Servern, bei denen Paketverwaltung oder Verbindung
   ausgefallen sind oder der Paketstand kritisch veraltet ist. Der Alarm **„Aktion fehlgeschlagen"**

@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -331,10 +332,15 @@ func TestPreviewPackagesAndReboot(t *testing.T) {
 		t.Errorf("Security-Pakete: %+v", sec.Packages)
 	}
 
-	// Einzelnes Paket: Version aus dem Bestand; unbekanntes Paket als Hinweis.
-	one := previewOf(t, env, id, services.PreviewUpdate, services.PreviewArgs{Packages: []string{"openssl,htop"}})
-	if len(one.Packages) != 1 || one.Packages[0].To != "3.0.14" || !hasNote(one, "preview.package_not_installed") {
+	// Einzelnes Paket: Version aus dem Bestand; unbekanntes Paket wird abgelehnt.
+	one := previewOf(t, env, id, services.PreviewUpdate, services.PreviewArgs{Packages: []string{"openssl"}})
+	if len(one.Packages) != 1 || one.Packages[0].To != "3.0.14" {
 		t.Errorf("update: %+v %+v", one.Packages, one.Notes)
+	}
+	unknown := services.PreviewArgs{Packages: []string{"openssl,htop"}}
+	_, err = env.Servers.PreviewAction(repositories.ScopeAll(), id, services.PreviewUpdate, unknown)
+	if !errors.Is(err, services.ErrPackageNotInstalled) {
+		t.Errorf("unbekanntes Paket: %v", err)
 	}
 	rm := previewOf(t, env, id, services.PreviewRemove, services.PreviewArgs{Packages: []string{"nginx"}})
 	if len(rm.Packages) != 1 || rm.Packages[0] != (services.PreviewPackage{Name: "nginx", From: "1.22.1"}) {
@@ -513,5 +519,59 @@ func TestPreviewScope(t *testing.T) {
 	_, err := env.Servers.PreviewAction(repositories.ScopeManager(4711), id, services.PreviewRefresh, services.PreviewArgs{})
 	if !errors.Is(err, repositories.ErrNotFound) {
 		t.Errorf("fremder Server: %v", err)
+	}
+}
+
+// TestPreviewRemoveSagtDieProbeAn: Die Vorschau zeigt den Probelauf samt Pins
+// und sagt ihn an, ohne den Server anzusprechen. pacman braucht keinen.
+func TestPreviewRemoveSagtDieProbeAn(t *testing.T) {
+	cases := []struct {
+		mgr     string
+		checked bool
+	}{{"apt", true}, {"dnf", true}, {"zypper", true}, {"apk", true}, {"pacman", false}}
+	for _, tc := range cases {
+		t.Run(tc.mgr, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			setPackageManager(t, env, id, tc.mgr)
+			addPin(t, env, id, services.PackagePinInput{Name: "my-kernel*", NoRemove: true})
+			env.Dialer.Commands = nil
+
+			p := previewOf(t, env, id, services.PreviewRemove, services.PreviewArgs{Packages: []string{"nginx"}})
+
+			noted := slices.ContainsFunc(p.Notes, func(n services.PreviewNote) bool { return n.Code == "preview.removal_checked" })
+			run := firstRun(t, p)
+			if noted != tc.checked || strings.Contains(run, "my-kernel*") != tc.checked {
+				t.Errorf("hinweis %v, erwartet %v:\n%s", noted, tc.checked, run)
+			}
+			if len(env.Dialer.Commands) != 0 {
+				t.Errorf("vorschau sprach den server an: %v", env.Dialer.Commands)
+			}
+		})
+	}
+}
+
+func TestPreviewAutoremoveSagtDieProbeAn(t *testing.T) {
+	cases := []struct {
+		mgr     string
+		checked bool
+	}{{"apt", true}, {"dnf", true}, {"zypper", true}, {"pacman", true}, {"apk", false}}
+	for _, tc := range cases {
+		t.Run(tc.mgr, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			setPackageManager(t, env, id, tc.mgr)
+			env.Dialer.Commands = nil
+
+			p := previewOf(t, env, id, services.PreviewAutoremove, services.PreviewArgs{})
+
+			noted := slices.ContainsFunc(p.Notes, func(n services.PreviewNote) bool { return n.Code == "preview.autoremove_checked" })
+			if noted != tc.checked {
+				t.Errorf("hinweis %v, erwartet %v", noted, tc.checked)
+			}
+			if len(env.Dialer.Commands) != 0 {
+				t.Errorf("vorschau sprach den server an: %v", env.Dialer.Commands)
+			}
+		})
 	}
 }

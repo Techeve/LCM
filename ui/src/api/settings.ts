@@ -416,6 +416,11 @@ export const settingsApi = {
     return api.download(`${BACKUPS_URL}/${encodeURIComponent(name)}/download`);
   },
 
+  async removeBackupPassphrase(): Promise<void> {
+    await api.delete(`${BACKUPS_URL}/settings/passphrase`);
+    refreshGlobal();
+  },
+
   async deleteBackup(name: string): Promise<void> {
     await api.delete(`${BACKUPS_URL}/${encodeURIComponent(name)}`);
     store.invalidate(BACKUPS_URL);
@@ -492,8 +497,8 @@ export const settingsApi = {
     return readActivationLink(raw);
   },
 
-  async createApiKey(name: string, scope: KeyScope, expiresInDays: number | null): Promise<CreatedKey> {
-    const body: Record<string, unknown> = { name, scope };
+  async createApiKey(name: string, scope: KeyScope, expiresInDays: number | null, currentPassword: string): Promise<CreatedKey> {
+    const body: Record<string, unknown> = { name, scope, current_password: currentPassword };
     if (expiresInDays !== null) body.expires_in_days = expiresInDays;
     const created = readCreatedKey(await api.post<unknown>(API_KEYS_URL, body));
     store.invalidate(API_KEYS_URL);

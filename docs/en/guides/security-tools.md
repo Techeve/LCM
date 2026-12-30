@@ -31,7 +31,7 @@ change of the LCM host (e.g. after a move) does not defeat lockout protection.
 Server detail → **Actions → "Security tools"**. Choose the tool in the modal:
 
 - **fail2ban** - only asks for allowlist IPs. LCM installs fail2ban, writes its
-  own drop-in `/etc/fail2ban/jail.d/99-lcm.local` (`backend = systemd`,
+  own drop-in `/etc/fail2ban/jail.d/99-lcm.local` (`backend = systemd` on systemd hosts,
   `ignoreip` with the allowlist, sshd jail enabled) and starts the service. An
   existing `jail.local` is left **untouched** - your own jails and tightened
   settings (`bantime`, `maxretry`) stay in effect.
@@ -50,10 +50,16 @@ same script parts, every parameter strictly checked). The action runs as an
 **asynchronous, logged job**; afterwards LCM re-reads the actual state
 (installed + active) and stores it.
 
+If the tool is not running afterwards, the job fails and shows the last messages
+of the service. LCM keeps checking for a few seconds, because CrowdSec, for
+example, only exits shortly after the start when it cannot reach the central
+LAPI.
+
 ### What fail2ban writes
 
 The generated drop-in `/etc/fail2ban/jail.d/99-lcm.local` is deliberately
-minimal and robust across distributions (`backend = systemd`):
+minimal and robust across distributions. On servers without systemd (Alpine) the line
+`backend = systemd` is left out and fail2ban reads the log files instead:
 
 ```ini
 [DEFAULT]
@@ -149,8 +155,9 @@ is left behind.
 
 - **Central LAPIs** - a list, each LAPI with a **label** (e.g. "LAPI
   Techeve", "LAPI Service 2000"), URL, machine login and password (stored
-  encrypted; empty when editing = unchanged). This way several sites or
-  customers can each have their own LAPI.
+  encrypted; empty when editing = unchanged; after changing the address or
+  login, enter the password again). This way several sites or customers can
+  each have their own LAPI.
 - **CrowdSec Console** - enrollment key (stored encrypted).
 
 For *Central LAPI*, the install form offers a choice of the stored LAPIs.
@@ -176,6 +183,10 @@ Step by step:
    `lcm-managed`.
 4. From now on, managed servers can enroll in **remote mode** with no further
    input: just *Actions → Security tools → CrowdSec → Central LAPI*.
+
+If CrowdSec is not running after the setup, the job fails. LCM stores the new
+credentials anyway, because the old password is no longer valid on the LCM host.
+Fix the cause or run the setup again.
 
 The plain-text password is blacked out in the job log and in the SSH log - afterwards
 it exists only encrypted in the settings. (LCM host only, Debian/Ubuntu/apt only.)
@@ -228,12 +239,20 @@ can **no longer** reach that machine.
 | **Service** | Start, stop, restart and autostart on/off. Covers systemd, SysV and OpenRC. |
 | **Allowlist** | Rewrites `ignoreip` (fail2ban) or the parser whitelist (CrowdSec) and reloads it - without reinstalling. Free-form IPs plus the centrally managed [IP allowlists](/en/guides/allowlists) via multi-select. |
 | **Ban list** | Shows the currently banned addresses (fail2ban: jail, CrowdSec: scenario, cause and remaining time) and lifts a ban with one click. |
-| **Uninstall** | Removes package, service and configuration (for CrowdSec the bouncer as well). Only after an explicit confirmation. |
+| **Uninstall** | Removes package, service and configuration (for CrowdSec the bouncer as well). Only after an explicit confirmation. If the package cannot be removed (held, package manager busy), the configuration stays and the job reports the failure; the service is then stopped. |
 
 Every action runs as a **job** on the server. The card's buttons stay disabled
 while the job runs; "completed" is only reported once the job has actually
 finished - a failed job is reported as an error. Afterwards state and ban list
 are reloaded automatically.
+
+For the service, what LCM measures afterwards counts: if it is not running after
+start or restart, or still running after stop, the job fails and shows the
+messages. Autostart on/off fails if the service manager rejects the command.
+
+After lifting a ban, LCM checks the ban list: if the address is still there, the job
+fails and, for fail2ban, names the jails. The allowlist only counts as applied once
+the service has loaded it and is running.
 
 :::note[Lockout protection applies here too]
 When applying the allowlist, LCM always adds the IP it currently reaches the

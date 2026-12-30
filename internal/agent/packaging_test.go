@@ -182,7 +182,9 @@ func TestPaketInhalt(t *testing.T) {
 	}
 	nfpm := string(raw)
 	for _, want := range []string{
-		"src: ./packaging/lcm-agent-start.sh\n    dst: " + guardScriptPath + "\n",
+		// Unter SELinux darf nur ein Skript aus /usr/libexec das vorige Binary starten.
+		"src: ./packaging/lcm-agent-start.sh\n    dst: /usr/libexec/lcm-agent/lcm-agent-start\n",
+		"src: /usr/libexec/lcm-agent/lcm-agent-start\n    dst: " + guardScriptPath + "\n    type: symlink\n",
 		"dst: /etc/needrestart/conf.d/lcm-agent.conf\n    packager: deb\n",
 		"preinstall: ./packaging/scripts/agent-preinstall.sh\n",
 		"postinstall: ./packaging/scripts/agent-postinstall.sh\n",

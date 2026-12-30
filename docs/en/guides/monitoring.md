@@ -363,12 +363,30 @@ apk) - LCM picks the right command automatically.
 | **Version…** (per package) | pick a specific installable version (downgrade allowed) | `apt-get install -y --allow-downgrades name=version` |
 | **Remove** (per package) | uninstall a package specifically | `apt-get -y remove name` |
 
+Targeted **removal** and **updates** only accept names that appear exactly like
+that in the recorded package inventory of the server. If the inventory is still
+empty or outdated, refresh the package list first.
+
 **Remove unneeded packages** is the antidote to an ever-growing package set: after many
 updates, old kernel meta-packages, superseded libraries and orphaned
 dependencies pile up. Per package manager LCM uses the right tool - `apt/dnf
 autoremove`, zypper `packages --unneeded` + `remove --clean-deps`, pacman
 orphans (`pacman -Qdtq | pacman -Rns`). apk already drops dependencies when
 uninstalling and reports that honestly.
+
+Before that, LCM checks in a dry run what would disappear - on click as well as
+in the rule. If a protected system package is among it (such as the SSH server,
+`sudo` or the package manager), **nothing** is removed and the job names the
+package. Old kernels are still cleaned up. To keep the package, mark it on the
+server as installed by you:
+
+| Package manager | Command |
+|---|---|
+| apt | `apt-mark manual <package>` |
+| dnf | `dnf mark user <package>` (older versions: `dnf mark install <package>`) |
+| yum | `yumdb set reason user <package>` |
+| zypper | `zypper install --force <package>` |
+| pacman | `pacman -D --asexplicit <package>` |
 
 “Remove unneeded packages” is also available as a **scheduled group rule** - so a
 schedule keeps the package set of entire server groups lean over time (see
@@ -415,14 +433,23 @@ offers **Remove old kernels**. Always kept:
 
 - the **running** kernel (`uname -r`),
 - anything **newer** than it - that is what the next reboot activates,
-- the **next-oldest** one as the fallback.
+- the **next-oldest** one as the fallback,
+- every release with a package covered by a “never remove”
+  [package pin](#package-pins-what-the-cleanup-must-not-touch). Preview and job
+  name it together with the pin.
 
 Everything below that is removed together with its companion packages
-(modules, headers, tools). The package names are not guessed but looked up on
+(modules, headers, tools). Shared headers and tools that a remaining variant
+still needs stay. The package names are not guessed but looked up on
 the target; the running kernel is excluded a second time inside the script, in
 case the machine rebooted since the last inventory. Currently apt systems only
 (Debian, Ubuntu, Proxmox); restricted sudo mode is enough, because the script
 only reads and runs `apt-get purge`.
+
+`apt-get purge` also takes along whatever depends on the kernel packages. So
+right before it LCM works that out in a dry run (`apt-get -s purge`). If a
+package pinned as “never remove” or a protected system package would be among
+them, **nothing** is removed and the job names the package.
 
 ### Package pins: what the cleanup must NOT touch
 
@@ -437,13 +464,14 @@ A pin lives in the **Packages** tab and has two separate effects:
 | Effect | Meaning | Use for |
 |---|---|---|
 | **never remove** | The package survives cleanup runs and targeted removal, but keeps receiving updates. | Kernels - keep several versions and still get security updates. |
-| **freeze version** | The installed version stays put, no more updates. | Applications with a delicate version binding. **Dangerous for kernels** - security updates stop arriving. |
+| **freeze version** | The installed version stays put, no more updates; a targeted update is refused too. | Applications with a delicate version binding. **Dangerous for kernels** - security updates stop arriving. |
 
 A pin is either **global** (all servers) or **for this server only**; on the
 target the union of both takes effect. A trailing `*` is a prefix pattern:
 `linux-image-*` covers the whole kernel series. The **Protect kernels** button
 adds exactly those patterns for the server's package manager - deliberately as
-“never remove”, not as a freeze.
+“never remove”, not as a freeze. The spelling of a name is kept
+(`NetworkManager`); matching ignores upper and lower case.
 
 Each package manager gets its own mechanism:
 
@@ -451,7 +479,7 @@ Each package manager gets its own mechanism:
 |---|---|---|
 | apt | `APT::NeverAutoRemove` (`/etc/apt/apt.conf.d/99lcm-package-pins`) | `apt-mark hold` |
 | dnf / yum | `/etc/dnf/protected.d/lcm-package-pins.conf` | `versionlock` (plugin installed on demand) |
-| zypper | no dedicated mechanism - LCM skips the packages during the cleanup run | `zypper addlock` |
+| zypper | no dedicated mechanism - LCM skips the packages during the cleanup run and stops if the chain would take them along (same for pacman) | `zypper addlock` |
 | pacman | `HoldPkg` | `IgnorePkg` |
 | apk | not applicable (apk has no autoremove) | `apk hold`, if the apk version supports it |
 
@@ -471,6 +499,15 @@ system packages outright: the SSH server (lockout protection), `sudo` and init
 (LCM would lose its privileges), the package manager itself, the kernel and
 libc. Trying to remove one of them ends with a clear message - not a broken
 server.
+
+LCM also checks **what would go along with it**: removing a library otherwise
+takes every package that needs it. Right before removing, the package manager
+works out in a dry run what would disappear (`apt-get -s`, `dnf --assumeno`,
+`zypper --dry-run`, `apk del --simulate`). If that includes a protected package
+or one pinned as “never remove”, **nothing** is removed and the job fails,
+naming those packages. The same applies if the dry run fails or its output
+cannot be read. pacman does not need this: `pacman -R` removes only the named
+packages and aborts if one of them is still required.
 :::
 
 ## Jobs & logs

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,20 +67,26 @@ type SecurityToolBan struct {
 	Tool  string `json:"tool"`
 }
 
-// serviceCommand baut ein Dienst-Kommando, das systemd, SysV und OpenRC
-// abdeckt - dieselbe Reihenfolge wie bei der Einrichtung, damit sich Alpine
-// und Debian nicht unterschiedlich verhalten.
+// serviceCommand baut das Dienst-Kommando für den Dienstverwalter des Servers
+// (systemd, OpenRC, SysV). Fehler bleiben sichtbar und bestimmen den
+// Exit-Status. Unter systemd gibt es keinen Rückfall auf "service": der
+// verdeckte den eigentlichen Fehler.
 func serviceCommand(action, name string) string {
+	systemd := "systemctl " + action + " " + name
+	openrc := "rc-service " + name + " " + action
+	sysv := "service " + name + " " + action
 	switch action {
 	case SecurityToolActionEnable:
-		return "systemctl enable " + name + " 2>/dev/null || rc-update add " + name + " default 2>/dev/null || true"
+		openrc = "rc-update add " + name + " default"
+		sysv = "update-rc.d " + name + " enable"
 	case SecurityToolActionDisable:
-		return "systemctl disable " + name + " 2>/dev/null || rc-update del " + name + " default 2>/dev/null || true"
-	default: // start | stop | restart
-		return "systemctl " + action + " " + name + " 2>/dev/null" +
-			" || service " + name + " " + action + " 2>/dev/null" +
-			" || rc-service " + name + " " + action + " 2>/dev/null || true"
+		// rc-update del scheitert auch, wenn der Dienst nicht im Autostart steht.
+		openrc = "{ rc-update del " + name + " default || ! rc-update show default | grep -q \"^ *\"" + name + "\" |\"; }"
+		sysv = "update-rc.d " + name + " disable"
 	}
+	return "if [ -d /run/systemd/system ]; then " + systemd +
+		"; elif command -v rc-service >/dev/null 2>&1; then " + openrc +
+		"; else " + sysv + "; fi"
 }
 
 // serviceUnit liefert den Dienstnamen des Werkzeugs.
@@ -94,7 +101,10 @@ func serviceUnit(tool string) string {
 // erwartet den Dienstnamen in $UNIT. Voll-Modus und Helper
 // (security-service) benutzen denselben Rumpf.
 func securityServiceBody(action string) string {
-	return serviceCommand(action, `"$UNIT"`) + "\necho \"LCM: $UNIT " + action + "\""
+	if action == securityServiceLog {
+		return securityServiceLogBody
+	}
+	return serviceCommand(action, `"$UNIT"`) + " && echo \"LCM: $UNIT " + action + "\""
 }
 
 // securityServiceStep steuert den Dienst des Werkzeugs: der Rumpf im
@@ -149,13 +159,29 @@ func uninstallScript(restricted bool, mgr, tool string) string {
 		securityServiceStep(restricted, SecurityToolActionStop, tool),
 		securityServiceStep(restricted, SecurityToolActionDisable, tool),
 	}
-	for _, p := range pkgs {
+	// Ob das Hauptpaket weg ist, entscheidet die Pruefung danach - seine
+	// Meldungen bleiben in der Ausgabe.
+	steps = append(steps, pkgRemovePackagesScript(mgr, pkgs[:1])+" || true")
+	for _, p := range pkgs[1:] {
 		// Fehlende Pakete duerfen den Lauf nicht abbrechen (der Bouncer ist
 		// optional, und die Bouncer-Variante haengt an der Firewall).
 		steps = append(steps, pkgRemovePackagesScript(mgr, []string{p})+" 2>/dev/null || true")
 	}
-	steps = append(steps, rootStep(restricted, purgeBody(tool), "security-purge", tool))
+	steps = append(steps, stillInstalledGuard(tool), rootStep(restricted, purgeBody(tool), "security-purge", tool))
 	return strings.Join(steps, "\n")
+}
+
+// stillInstalledGuard bricht vor dem Aufraeumen ab, wenn das Werkzeug noch da
+// ist (Paket gehalten, Paketverwaltung belegt, Abhaengigkeit) - sonst verlöre
+// eine weiter installierte Schutzsoftware ihre Konfiguration. Gesucht wird ohne
+// das Shim-Verzeichnis des eingeschraenkten Modus.
+func stillInstalledGuard(tool string) string {
+	found := realBinaryExists("fail2ban-client")
+	if tool == SecurityToolCrowdSec {
+		found = realBinaryExists("cscli") + " || " + realBinaryExists("crowdsec")
+	}
+	return "if " + found + "; then echo 'LCM-FEHLER: " + tool +
+		" ist noch installiert - die Konfiguration bleibt, Grund siehe oben'; exit 1; fi"
 }
 
 // allowlistUpdateScript schreibt NUR die Allowlist neu und laedt sie nach -
@@ -173,13 +199,27 @@ func allowlistUpdateScript(restricted bool, tool, srcIP string, extra []string) 
 // Rümpfe von Entsperren (erwarten die IP in $IP) und Sperrliste. Der Helper
 // trägt dieselben (security-unban, security-bans).
 const (
-	// fail2ban: Die IP kann in mehreren Jails sitzen - alle durchgehen.
-	unbanFail2banBody = `for j in $(fail2ban-client status | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' '); do
-  fail2ban-client set "$j" unbanip "$IP" >/dev/null 2>&1 && echo "LCM: $j -> $IP entsperrt"
+	// fail2ban: Die IP kann in mehreren Jails sitzen - alle durchgehen. Ob sie
+	// frei ist, sagt danach die Sperrliste, nicht der Exit-Code von unbanip.
+	unbanFail2banBody = `lcm_banned() {
+  fail2ban-client status "$1" 2>/dev/null | sed -n 's/.*Banned IP list:[[:space:]]*//p' | tr ' ' '\n' | grep -qxF "$IP"
+}
+LCM_JAILS=$(fail2ban-client status 2>&1) || { printf '%s\n' "$LCM_JAILS"; echo 'LCM-FEHLER: fail2ban antwortet nicht, es wurde nichts entsperrt'; exit 1; }
+LCM_FREED=''; LCM_LEFT=''
+for j in $(printf '%s\n' "$LCM_JAILS" | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' '); do
+  lcm_banned "$j" || continue
+  fail2ban-client set "$j" unbanip "$IP" >/dev/null 2>&1 || true
+  if lcm_banned "$j"; then LCM_LEFT="$LCM_LEFT $j"; else LCM_FREED="$LCM_FREED $j"; echo "LCM: $j -> $IP entsperrt"; fi
 done
-fail2ban-client unban "$IP" >/dev/null 2>&1 || true`
-	unbanCrowdSecBody = `cscli decisions delete --ip "$IP"
-echo "LCM: CrowdSec-Entscheidungen fuer $IP aufgehoben"`
+fail2ban-client unban "$IP" >/dev/null 2>&1 || true
+[ -z "$LCM_LEFT" ] || { echo "LCM-FEHLER: $IP ist weiter gesperrt in:$LCM_LEFT"; exit 1; }
+[ -n "$LCM_FREED" ] || echo "LCM: $IP war in keinem Jail gesperrt"`
+	unbanCrowdSecBody = `cscli decisions delete --ip "$IP" || { echo "LCM-FEHLER: CrowdSec hat die Sperre von $IP nicht aufgehoben"; exit 1; }
+LCM_LEFT=$(cscli decisions list --ip "$IP" -o json 2>/dev/null || true)
+case "$LCM_LEFT" in
+  ''|null|'[]') echo "LCM: $IP ist bei CrowdSec nicht mehr gesperrt" ;;
+  *) echo "LCM-FEHLER: $IP ist bei CrowdSec weiter gesperrt"; exit 1 ;;
+esac`
 
 	banListCrowdSecBody = `cscli decisions list -o json 2>/dev/null || echo '[]'`
 	// Je Zeile "jail|ip" - bewusst einfach, damit kein Parser-Format der
@@ -380,20 +420,63 @@ func (s *ServerService) runSecurityToolManageJob(job *domain.Job, server *domain
 	// Zustand nach der Aktion mitliefern - sonst muesste der Anwender raten,
 	// ob der Dienst jetzt wirklich laeuft.
 	after := s.readSecurityToolState(conn, server)
+	if in.Action == SecurityToolActionUninstall {
+		s.completeUninstall(job, server, in.Tool, out, code, after)
+		return
+	}
+	s.completeManage(job, conn, server, in, out, code, after)
+}
+
+// completeManage leitet das Ergebnis einer Aktion aus dem nachgemessenen
+// Zustand ab.
+func (s *ServerService) completeManage(job *domain.Job, conn sshx.Conn, server *domain.Server,
+	in SecurityToolManageInput, out string, code int, after securityToolState) {
 	active := after.fail2banActive
 	if in.Tool == SecurityToolCrowdSec {
 		active = after.crowdsecActive
 	}
-	status := "\n\nZustand danach: "
-	switch {
-	case in.Action == SecurityToolActionUninstall:
-		status += in.Tool + " ist entfernt."
-	case active:
-		status += in.Tool + " laeuft."
-	default:
-		status += in.Tool + " laeuft NICHT."
+	failed := serviceActionError(in.Tool, in.Action, code, active)
+	if in.Action == SecurityToolActionAllowlist && failed == nil && strings.Contains(out, securityConfigNotLoaded) {
+		failed = fmt.Errorf("%s hat die neue Allowlist nicht geladen", in.Tool)
 	}
-	s.jobs.Complete(job, out+status, &code, nil)
+	// Auch die Allowlist startet den Dienst neu.
+	if failed == nil && slices.Contains([]string{SecurityToolActionStart, SecurityToolActionRestart, SecurityToolActionAllowlist}, in.Action) {
+		if active = staysActive(conn, server, in.Tool); !active {
+			var messages string
+			messages, failed = notRunning(conn, server, in.Tool)
+			out += messages
+		}
+	}
+	status := "\n\nZustand danach: " + in.Tool + " laeuft NICHT."
+	if active {
+		status = "\n\nZustand danach: " + in.Tool + " laeuft."
+	}
+	_ = s.servers.UpdateFields(server.ID, map[string]any{in.Tool + "_active": active})
+	s.jobs.Complete(job, out+status, &code, failed)
+}
+
+// completeUninstall leitet das Ergebnis des Entfernens aus dem nachgemessenen
+// Zustand ab und haelt ihn am Server fest.
+func (s *ServerService) completeUninstall(job *domain.Job, server *domain.Server, tool, out string, code int, after securityToolState) {
+	installed, active := after.fail2banInstalled, after.fail2banActive
+	if tool == SecurityToolCrowdSec {
+		installed, active = after.crowdsecInstalled, after.crowdsecActive
+	}
+	switch {
+	case installed:
+		running := "laeuft NICHT"
+		if active {
+			running = "laeuft"
+		}
+		_ = s.servers.UpdateFields(server.ID, map[string]any{tool + "_active": active})
+		s.jobs.Complete(job, out+"\n\nZustand danach: "+tool+" ist noch installiert und "+running+".", &code,
+			fmt.Errorf("%s wurde nicht entfernt - die Paketentfernung ist gescheitert", tool))
+	case code != 0:
+		s.jobs.Complete(job, out, &code, fmt.Errorf("entfernen von %s endete mit exit-code %d", tool, code))
+	default:
+		_ = s.servers.UpdateFields(server.ID, map[string]any{tool + "_installed": false, tool + "_active": false})
+		s.jobs.Complete(job, out+"\n\nZustand danach: "+tool+" ist entfernt.", &code, nil)
+	}
 }
 
 // buildManageScript waehlt das Skript zur Aktion. Nur das Neuschreiben der

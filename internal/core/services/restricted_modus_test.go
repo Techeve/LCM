@@ -1,11 +1,13 @@
 package services
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -234,7 +236,7 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"package-pins", "apt", "a;b", "-"},
 		{"package-pins", "apt", "-", "x y"},
 		{"package-pins", "apt", "$(id)", "-"},
-		{"package-pins", "apt", "GROSS", "-"},
+		{"package-pins", "apt", "-nginx", "-"},
 		{"package-pins", "apt", "-o", "-"},
 		{"package-pins", "yum", "-", "-"},
 		{"firewall-apply", "nftables", zeilen("flush ruleset")},
@@ -332,7 +334,9 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 			t.Errorf("%v wurde angenommen:\n%s", args, out)
 			continue
 		}
-		if !strings.Contains(string(out), "lcm-helper:") {
+		// Am Zeilenanfang: Ein Fehler der Shell nennt den Pfad des Helpers und
+		// sähe sonst aus wie eine Ablehnung, etwa wenn nur das Schreibrecht fehlt.
+		if !strings.HasPrefix(string(out), "lcm-helper: ") && !strings.Contains(string(out), "\nlcm-helper: ") {
 			t.Errorf("%v: Ablehnung ohne Meldung des Helpers:\n%s", args, out)
 		}
 	}
@@ -521,6 +525,10 @@ func TestPinRuempfeSchreibenDieDateien(t *testing.T) {
 	if strings.Count(lies("/etc/pacman.conf"), "Include = ") != 1 {
 		t.Error("der Include in pacman.conf muss idempotent bleiben")
 	}
+	lauf(false, pkgPacman, nil)
+	if conf := lies("/etc/pacman.conf"); strings.Contains(conf, "Include = ") || lies("/etc/pacman.d/99-lcm-package-pins.conf") != "" {
+		t.Errorf("ohne Pins verweist pacman.conf auf eine fehlende Datei, pacman verweigert dann jeden Aufruf:\n%s", conf)
+	}
 }
 
 // TestKernelAufraeumenImEingeschraenktenModus: Das Skript braucht keine
@@ -533,11 +541,11 @@ func TestKernelAufraeumenImEingeschraenktenModus(t *testing.T) {
 		InstalledKernels: `[{"name":"linux-image-6.8.0-45-generic","release":"6.8.0-45-generic"},{"name":"linux-image-6.8.0-40-generic","release":"6.8.0-40-generic"},` +
 			`{"name":"linux-image-6.8.0-35-generic","release":"6.8.0-35-generic"},{"name":"linux-image-6.8.0-30-generic","release":"6.8.0-30-generic"}]`,
 	}
-	plan, releases, err := s.planKernelCleanup(server)
+	plan, cleanup, err := s.planKernelCleanup(server)
 	if err != nil {
 		t.Fatalf("im eingeschränkten Modus abgewiesen: %v", err)
 	}
-	if len(releases) == 0 {
+	if len(cleanup.releases) == 0 {
 		t.Fatal("keine Kernel zum Entfernen ausgewählt")
 	}
 	for _, want := range []string{`uname -r`, `grep -v -F "$RUNNING"`, "lcm_apt -y purge"} {
@@ -545,8 +553,11 @@ func TestKernelAufraeumenImEingeschraenktenModus(t *testing.T) {
 			t.Errorf("Sicherung %q fehlt im Skript", want)
 		}
 	}
+	// Die Schutzliste nennt sudo als Paketnamen, ohne es aufzurufen.
+	protected := strings.Join(slices.Sorted(maps.Keys(protectedPackageExact)), " ")
+	commands := strings.ReplaceAll(plan.script, protected, "")
 	for _, bad := range []string{"sudo", "systemctl", "rm ", "/etc/"} {
-		if strings.Contains(plan.script, bad) {
+		if strings.Contains(commands, bad) {
 			t.Errorf("%q braucht root und steht im Kernel-Skript", bad)
 		}
 	}

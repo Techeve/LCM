@@ -184,7 +184,7 @@ func (b *buehne) neuesOpfer(t *testing.T, name string) *opfer {
 
 func (o *opfer) neuerMCPSchluessel(t *testing.T, b *buehne) {
 	t.Helper()
-	o.mcpKey = feld(t, b.sitzung(t, o.sitzungsWert, "POST", "/apikeys", `{"name":"mcp","scope":"mcp"}`), "key")
+	o.mcpKey = feld(t, b.sitzung(t, o.sitzungsWert, "POST", "/apikeys", `{"name":"mcp","scope":"mcp","current_password":"`+tenantPassword+`"}`), "key")
 	if err := b.db.Table("api_keys").Where("user_id = ? AND scope = ?", o.id, domain.APIKeyScopeMCP).
 		Select("id").Scan(&o.mcpID).Error; err != nil {
 		t.Fatal(err)

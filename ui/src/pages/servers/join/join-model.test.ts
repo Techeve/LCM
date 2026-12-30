@@ -131,7 +131,8 @@ describe('helpers', () => {
     const commands = agentCommands(where, { port: 9333, url: '' });
     expect(commands.enroll).toBe('sudo lcm-agent enroll https://lcm.example.com:9333 -');
     expect(commands.manual).toContain('https://lcm.example.com/api/v1/agent/download/amd64');
-    expect(commands.manual.endsWith(commands.enroll)).toBe(true);
+    // sudo sucht auf der RHEL-Familie nicht in /usr/local/bin.
+    expect(commands.manual.endsWith(commands.enroll.replace('sudo lcm-agent', 'sudo /usr/local/bin/lcm-agent'))).toBe(true);
     expect(agentCommands(where, { port: 0, url: '' }).enroll).toBe('sudo lcm-agent enroll https://lcm.example.com -');
   });
 

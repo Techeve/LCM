@@ -63,7 +63,8 @@ func credentialsInit(configPath, dataDir string, args []string) error {
 	if _, err := os.Stat(configPath); err != nil {
 		return fmt.Errorf("konfiguration %s nicht lesbar: %w - mit -config angeben", configPath, err)
 	}
-	if _, err := config.LoadFrom(configPath); err != nil {
+	cfg, err := config.LoadFrom(configPath)
+	if err != nil {
 		return err
 	}
 
@@ -82,6 +83,11 @@ func credentialsInit(configPath, dataDir string, args []string) error {
 		return errors.New("kein Master-Key vorhanden - erst den Dienst einmal starten, dann umstellen")
 	case crypto.SourceCredential:
 		return errors.New("der Master-Key kommt bereits aus dem systemd-Credential - nichts zu tun")
+	}
+	// Ein falscher Schlüssel dürfte weder ein vorhandenes Credential
+	// überschreiben noch die Datei vernichten.
+	if err := checkExistingDatabase(databasePath(cfg, dataDir), dataDir, key, source); err != nil {
+		return err
 	}
 
 	// 1. Verschlüsseln - der Schlüssel geht über stdin an systemd-creds,

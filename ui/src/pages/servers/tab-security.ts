@@ -33,6 +33,7 @@ import { t } from '../../lib/i18n';
 import { LiveData } from '../../lib/live-data';
 import { router } from '../../lib/router';
 import '../security/sec-cell';
+import { openingText } from './sec-firewall-model';
 import './sec-harden';
 import './sec-portscan';
 import './sec-tool';
@@ -84,6 +85,7 @@ export class SrvSecurity extends SrvTab {
         gap: var(--space-2);
       }
       .extra {
+        display: block;
         margin: var(--space-4) 0 0;
       }
     `,
@@ -122,16 +124,28 @@ export class SrvSecurity extends SrvTab {
     </div>`;
   }
 
+  #renderOpenings(s: ServerSecurity): TemplateResult | typeof nothing {
+    if (!s.firewallActive || s.proxmox || s.openings.every((o) => o.ssh)) return nothing;
+    return html`<lcm-notice
+      class="extra"
+      tone="warn"
+      heading=${t('serverSecurity.firewall.openings.title')}
+      action-label=${this.canWrite ? t('serverSecurity.firewall.openings.view') : ''}
+      @lcm-action=${() => router.setQuery({ modal: 'firewall' })}
+      >${s.openings.map((o) => openingText(o)).join(' · ')}</lcm-notice
+    >`;
+  }
+
   #renderProtection(s: ServerSecurity): TemplateResult {
     return html`<lcm-card collapsible heading=${t('servers.security.protection')} subtitle=${t('servers.security.protectionHint')}>
       ${this.#renderProtectionActions(s)}
       <ul class="protection">
-        ${this.#protectionItem(s.firewallActive, 'firewall', s.firewallActive ? s.firewallTool : '')}
+        ${this.#protectionItem(s.firewallActive || s.firewallOwnDrop, 'firewall', s.firewallOwnDrop ? t('serverSecurity.firewall.ownRules') : s.firewallActive ? s.firewallTool : '')}
         ${this.#protectionItem(s.sshHardened, 'sshHardened')} ${this.#protectionItem(s.rootLoginDisabled, 'rootLogin')} ${this.#protectionItem(s.twoFactor, 'twoFactor')}
         ${this.#protectionItem(s.active.fail2ban, 'fail2ban')} ${this.#protectionItem(s.active.crowdsec, 'crowdsec')}
       </ul>
-      ${s.firewallActive && s.firewallPorts ? html`<p class="muted extra">${t('servers.security.ports')}: <span class="mono">${s.firewallPorts}</span></p>` : nothing}
-      ${s.proxmox ? html`<p class="muted extra">${t('serverSecurity.firewall.proxmox')}</p>` : nothing}
+      ${(s.firewallActive || s.firewallOwnDrop) && s.firewallPorts ? html`<p class="muted extra">${t('servers.security.ports')}: <span class="mono">${s.firewallPorts}</span></p>` : nothing}
+      ${s.proxmox ? html`<p class="muted extra">${t('serverSecurity.firewall.proxmox')}</p>` : nothing} ${this.#renderOpenings(s)}
     </lcm-card>`;
   }
 
@@ -196,7 +210,7 @@ export class SrvSecurity extends SrvTab {
     return html`${this.#renderProtection(s)}
       ${canPortScan(this.server) ? html`<lcm-srv-portscan server-id=${this.server.id} server-name=${this.server.name} ?can-write=${this.canWrite}></lcm-srv-portscan>` : nothing}
       ${this.#renderTwoFactor(s)} ${this.#renderTools(s)}
-      <lcm-srv-harden server-id=${this.server.id} server-name=${this.server.name} ?has-acl=${s.hasAcl} ?acl-usable=${s.aclUsable} ?can-write=${this.canWrite}></lcm-srv-harden>
+      <lcm-srv-harden server-id=${this.server.id} server-name=${this.server.name} ?has-acl=${s.hasAcl} ?acl-usable=${s.aclUsable} ?can-write=${this.canWrite} ?restricted=${s.restrictedSudo}></lcm-srv-harden>
       ${this.#renderInstall(s)}`;
   }
 

@@ -261,6 +261,8 @@ export interface ServerItem {
   ssh_hardened: boolean;
   kex_algorithm: string;
   firewall_active: boolean;
+  /** Der Betreiber sperrt eingehend mit eigenen nftables-Regeln, unabhängig von LCMs Firewall. */
+  firewall_own_drop: boolean;
   firewall_tool: string;
   firewall_allowed_ports: string;
   fail2ban_installed: boolean;
@@ -404,6 +406,7 @@ export function normaliseServer(raw: unknown): ServerItem {
     ssh_hardened: r.ssh_hardened === true,
     kex_algorithm: text(r.kex_algorithm),
     firewall_active: r.firewall_active === true,
+    firewall_own_drop: r.firewall_own_drop === true,
     firewall_tool: text(r.firewall_tool),
     firewall_allowed_ports: text(r.firewall_allowed_ports),
     fail2ban_installed: r.fail2ban_installed === true,

@@ -10,16 +10,19 @@ import (
 
 	"LCM/internal/api/apierr"
 	"LCM/internal/api/middlewares"
+	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
 )
 
 // APIKeyController verwaltet API-Keys (Permission: apikeys:manage).
 type APIKeyController struct {
 	apiKeys *services.APIKeyService
+	users   *services.UserService
+	guard   *loginGuard
 }
 
-func NewAPIKeyController(apiKeys *services.APIKeyService) *APIKeyController {
-	return &APIKeyController{apiKeys: apiKeys}
+func NewAPIKeyController(apiKeys *services.APIKeyService, users *services.UserService, guard *loginGuard) *APIKeyController {
+	return &APIKeyController{apiKeys: apiKeys, users: users, guard: guard}
 }
 
 // Schlüssel stellt und widerruft nur eine Browser-Sitzung: Sonst legte ein
@@ -42,6 +45,9 @@ type createKeyRequest struct {
 	// abgewiesen (R2-050 - negative Werte ergaben früher einen
 	// UNBEFRISTETEN Key statt eines Fehlers).
 	ExpiresInDays *int `json:"expires_in_days"`
+	// CurrentPassword: Ein Schlüssel überlebt die Abmeldung, deshalb reicht
+	// die Sitzung allein nicht.
+	CurrentPassword string `json:"current_password"`
 }
 
 // Create - POST /api/v1/apikeys
@@ -60,11 +66,15 @@ func (ctrl *APIKeyController) Create(c fiber.Ctx) error {
 	if err := dec.Decode(&req); err != nil {
 		return apierr.InvalidBody.With("detail", err.Error())
 	}
-	if err := checkLines(lineField{"name", req.Name, maxNameLen}, lineField{"scope", req.Scope, maxNameLen}); err != nil {
+	if err := checkLines(lineField{"name", req.Name, maxNameLen}, lineField{"scope", req.Scope, maxNameLen},
+		lineField{"current_password", req.CurrentPassword, maxPasswordLen}); err != nil {
 		return err
 	}
 	if req.Name == "" {
 		return missingFields("name")
+	}
+	if req.CurrentPassword == "" {
+		return missingFields("current_password")
 	}
 
 	var expiresAt *time.Time
@@ -81,6 +91,9 @@ func (ctrl *APIKeyController) Create(c fiber.Ctx) error {
 
 	// Der Key läuft im Rechte-Kontext des erstellenden Users.
 	user := middlewares.CurrentUser(c)
+	if err := ctrl.confirmPassword(c, user, req.CurrentPassword); err != nil {
+		return err
+	}
 	plaintext, key, err := ctrl.apiKeys.Create(req.Name, user.ID, req.Scope, expiresAt, actor(c))
 	if err != nil {
 		return mapServiceError(err)
@@ -90,6 +103,20 @@ func (ctrl *APIKeyController) Create(c fiber.Ctx) error {
 		"key":     plaintext, // einmalige Anzeige!
 		"api_key": key,
 	})
+}
+
+// confirmPassword prüft das aktuelle Passwort, mit derselben Sperre wie beim
+// Einrichten von 2FA und beim Passwortwechsel.
+func (ctrl *APIKeyController) confirmPassword(c fiber.Ctx, user *domain.User, password string) error {
+	matches := func() bool {
+		ok, err := ctrl.users.CheckPassword(user.ID, password)
+		return err == nil && ok
+	}
+	if err := guardPassword(c, ctrl.guard, user.ID, matches, errPasswordIncorrect); err != nil {
+		middlewares.SecurityEvent(c, "apikey.create.denied", "user", user.Username)
+		return err
+	}
+	return nil
 }
 
 // Revoke - DELETE /api/v1/apikeys/:id

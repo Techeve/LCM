@@ -110,9 +110,21 @@ func TestPruneRaeumtResteMit(t *testing.T) {
 // TestBackupTraegtMasterKeyAuchOhneDatei: Nach der Umstellung auf ein
 // systemd-Credential gibt es keine lcm.key im Datenverzeichnis. Das Archiv
 // muss den Schlüssel trotzdem enthalten - sonst wäre die Sicherung auf einer
-// anderen Maschine wertlos.
-func TestBackupTraegtMasterKeyAuchOhneDatei(t *testing.T) {
+// anderen Maschine wertlos. Liegt eine veraltete lcm.key neben einem anderen
+// geltenden Schlüssel (LCM_ENCRYPTION_KEY), zählt der geltende.
+func TestBackupTraegtDenGeltendenMasterKey(t *testing.T) {
+	for name, keyFile := range map[string]string{"ohne datei": "", "veraltete datei": "veraltet"} {
+		t.Run(name, func(t *testing.T) { testArchiveHoldsMasterKey(t, keyFile) })
+	}
+}
+
+func testArchiveHoldsMasterKey(t *testing.T, keyFile string) {
 	bs, _ := staleEnv(t)
+	if keyFile != "" {
+		if err := os.WriteFile(filepath.Join(bs.dataDir, crypto.KeyFileName), []byte(keyFile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	key := make([]byte, 32)
 	for i := range key {
 		key[i] = byte(i)

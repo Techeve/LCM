@@ -25,6 +25,9 @@ type Fake struct {
 	UpdateCalls  int
 	// DBUpdated meldet einen tatsächlich neuen Datenbank-Stand.
 	DBUpdated bool
+	// Cleaned zählt das Leeren des Scan-Caches, CleanErr lässt es scheitern.
+	Cleaned  int
+	CleanErr error
 	// CacheStatsVal setzt den gemeldeten Zwischenspeicher-Zustand.
 	CacheStatsVal *CacheStats
 }
@@ -76,6 +79,12 @@ func (f *Fake) UpdateDB(_ context.Context) (DBUpdate, error) {
 		return DBUpdate{Output: output, Updated: f.DBUpdated}, err
 	}
 	return DBUpdate{Output: "fake: datenbank aktualisiert", Updated: f.DBUpdated}, nil
+}
+
+// CleanScanCache zählt nur.
+func (f *Fake) CleanScanCache(_ context.Context) error {
+	f.Cleaned++
+	return f.CleanErr
 }
 
 // CacheStats liefert CacheStatsVal (Standard: leerer Zustand).

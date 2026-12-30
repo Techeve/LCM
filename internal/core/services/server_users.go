@@ -3,7 +3,6 @@ package services
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/infrastructure/sshx"
@@ -31,29 +30,20 @@ var (
 	ErrInvalidServerUsername = errors.New("ungültiger Benutzername")
 )
 
-// disableUserScript sperrt ein beliebiges Konto vollständig: Passwort gesperrt
-// UND Ablaufdatum gesetzt. Das Ablaufdatum ist der entscheidende Teil -
-// usermod -L sperrt nur das Passwort, SSH-Key-Logins gehen weiter durch;
-// erst ein abgelaufenes Konto blockiert jeden Login. (Gegenstück im
-// eingeschränkten Modus: Helper-Unterkommando user-disable.)
-// Offene Sitzungen enden mit; ein zweites Konto mit UID 0 behält sie, seine
-// Prozesse sind von denen root nicht zu unterscheiden.
+// disableUserScript sperrt ein beliebiges Konto vollständig (siehe
+// lcm_disable_account). Gegenstück im eingeschränkten Modus:
+// Helper-Unterkommando user-disable.
 func disableUserScript(username string) string {
-	return accountFunctions() + "\n" + strings.Join([]string{
-		fmt.Sprintf("lcm_require_login_account %s || exit 1", username),
-		fmt.Sprintf("usermod -L %s 2>/dev/null || passwd -l %s 2>/dev/null || true", username, username),
-		fmt.Sprintf("usermod -e 1970-01-02 %s 2>/dev/null || chage -E 1 %s 2>/dev/null || true", username, username),
-		fmt.Sprintf("[ \"$(id -u %s)\" = 0 ] || lcm_end_sessions %s", username, username),
-	}, "; ")
+	return userToggleScript("lcm_disable_account", username)
 }
 
 // enableUserScript hebt Passwortsperre und Ablaufdatum wieder auf.
 func enableUserScript(username string) string {
-	return accountFunctions() + "\n" + strings.Join([]string{
-		fmt.Sprintf("lcm_require_login_account %s || exit 1", username),
-		fmt.Sprintf("usermod -U %s 2>/dev/null || passwd -u %s 2>/dev/null || true", username, username),
-		fmt.Sprintf("usermod -e '' %s 2>/dev/null || chage -E -1 %s 2>/dev/null || true", username, username),
-	}, "; ")
+	return userToggleScript("lcm_enable_account", username)
+}
+
+func userToggleScript(function, username string) string {
+	return accountFunctions() + "\n" + fmt.Sprintf("lcm_require_login_account %[2]s || exit 1\n%[1]s %[2]s", function, username)
 }
 
 // ListServerUsers liefert die gespeicherten Konten des letzten Scans,

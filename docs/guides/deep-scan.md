@@ -117,3 +117,13 @@ unberührt. Ebenso bleiben bereits auskommentierte Zeilen und die Drop-ins
 selbst unangetastet. Jede Änderung läuft mit Sicherung, `sshd -t` und Rollback
 - lehnt sshd die geänderte Datei ab, ist der alte Stand sofort wieder da. Was
 stillgelegt wurde, steht mit Zeilennummer im Job-Protokoll.
+
+**Match-Blöcke** ändert LCM nicht. Ein `Match User root` oder `Match Address`
+mit `PermitRootLogin` kann den Login trotz globaler Sperre wieder öffnen. LCM
+prüft deshalb zusätzlich den Wert für eine Anmeldung von root und jede
+Fundstelle in einem Match-Block, meldet Datei und Zeile und führt den Server
+nicht als gesperrt. Dasselbe gilt für die SSH-Härtung: Erlaubt ein
+Match-Block weiterhin `PasswordAuthentication yes` - auch nur für ein einzelnes
+Konto -, gilt der Server nicht als gehärtet. Passen Sie den Block an und führen
+Sie die Aktion erneut aus. Im eingeschränkten Modus braucht die Prüfung den
+aktuellen LCM-Helper (Server neu verbinden).

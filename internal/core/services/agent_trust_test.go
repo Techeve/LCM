@@ -178,7 +178,7 @@ func TestTokenTraegtPinsDesAusgeliefertenZertifikats(t *testing.T) {
 		return services.AgentTrustFor(tp.pool, tp.lcmCA, host)
 	})
 
-	_, token, err := env.Servers.CreateAgentServer("eigen", "tester", "lcm.home")
+	_, token, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "eigen", "tester", "lcm.home")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestTokenTraegtPinsDesAusgeliefertenZertifikats(t *testing.T) {
 		t.Errorf("Token für den eigenen Namen: %+v", parsed)
 	}
 
-	_, token, err = env.Servers.CreateAgentServer("lcm-eigen", "tester", "192.0.2.7")
+	_, token, err = env.Servers.CreateAgentServer(repositories.ScopeAll(), "lcm-eigen", "tester", "192.0.2.7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestTokenFolgtDerOeffentlichenAgentAdresse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server, token, err := env.Servers.CreateAgentServer("hinter-adresse", "tester", "192.0.2.7")
+	server, token, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "hinter-adresse", "tester", "192.0.2.7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestTokenFolgtDerOeffentlichenAgentAdresse(t *testing.T) {
 	if err := settings.UpdateFields(map[string]any{"public_agent_url": "https://agent.example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	_, token, err = env.Servers.CreateAgentServer("andere-adresse", "tester", "lcm.home")
+	_, token, err = env.Servers.CreateAgentServer(repositories.ScopeAll(), "andere-adresse", "tester", "lcm.home")
 	if err != nil {
 		t.Fatal(err)
 	}

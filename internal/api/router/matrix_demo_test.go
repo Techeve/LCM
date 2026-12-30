@@ -142,6 +142,7 @@ const demoErlaubt = `
 	POST /servers/{id}/docker/remove-image
 	POST /servers/{id}/dsm/apply
 	POST /servers/{id}/firewall
+	POST /servers/{id}/firewall/openings/remove
 	POST /servers/{id}/harden-ssh
 	POST /servers/{id}/hardened-paths
 	POST /servers/{id}/hardened-paths/bulk
@@ -177,6 +178,7 @@ const demoErlaubt = `
 	POST /servers/{id}/ssh-port
 	POST /servers/{id}/ssh-root-login
 	POST /servers/{id}/sync-users
+	POST /servers/{id}/system-users/approve
 	POST /servers/{id}/terminal/ticket
 	POST /servers/{id}/time-check
 	POST /servers/{id}/timezone

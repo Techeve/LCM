@@ -23,9 +23,11 @@ import (
 func scanRouterOS(conn sshx.Conn) *scanResult {
 	res := &scanResult{OSName: "MikroTik RouterOS", OSID: domain.OSIDRouterOS}
 	var log strings.Builder
+	var last error
 
 	run := func(cmd string) string {
 		out, code, err := conn.Run(cmd)
+		last = err
 		log.WriteString("$ " + cmd + "\n")
 		if err != nil {
 			log.WriteString("(transportfehler: " + err.Error() + ")\n")
@@ -80,6 +82,7 @@ func scanRouterOS(conn sshx.Conn) *scanResult {
 		res.RouterOSUpdateAvailable = installed != "" && latest != installed
 	}
 
+	res.Err = connectionLost(conn, last)
 	res.Output = log.String()
 	return res
 }

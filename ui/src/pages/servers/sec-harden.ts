@@ -5,6 +5,7 @@ import '../../components/lcm-card';
 import '../../components/lcm-data-table';
 import '../../components/lcm-dialog';
 import '../../components/lcm-input';
+import '../../components/lcm-notice';
 import '../../components/lcm-server-action';
 import '../../components/lcm-skeleton';
 import type { Column } from '../../components/lcm-data-table';
@@ -67,7 +68,7 @@ const EMPTY_FORM: HardenForm = { path: '', group: '', unit: '' };
 const EXAMPLE: HardenForm = { path: '/srv/kundendaten', group: 'www-data', unit: 'nginx' };
 
 /**
- * `<lcm-srv-harden server-id server-name has-acl acl-usable can-write>`: Verzeichnisrechte des Servers. Zeigt, ob ACLs
+ * `<lcm-srv-harden server-id server-name has-acl acl-usable can-write restricted>`: Verzeichnisrechte des Servers. Zeigt, ob ACLs
  * wirken (Voraussetzung für die Verzeichnisrechte der Berechtigungsprofile), und schottet Verzeichnisse ab: Welt-Zugriff
  * entfernen, vorher die Gruppe der Inhalte setzen. Vorschläge sucht LCM selbst; jeder Eingriff lässt sich zurücknehmen.
  */
@@ -79,6 +80,7 @@ export class SrvHarden extends LitElement {
     hasAcl: { type: Boolean, attribute: 'has-acl' },
     aclUsable: { type: Boolean, attribute: 'acl-usable' },
     canWrite: { type: Boolean, attribute: 'can-write' },
+    restricted: { type: Boolean },
     _suggestions: { state: true },
     _chosen: { state: true },
     _searching: { state: true },
@@ -115,6 +117,8 @@ export class SrvHarden extends LitElement {
   declare hasAcl: boolean;
   declare aclUsable: boolean;
   declare canWrite: boolean;
+  /** Eingeschränkter Modus: Verzeichnisse abschotten braucht eine Root-Shell, ACL einrichten nicht. */
+  declare restricted: boolean;
   /** Fehler der bestätigten Aktion; steht im Dialog über dem Fuß. */
   declare _dialogError: string;
   declare _suggestions: HardenSuggestion[] | undefined;
@@ -139,6 +143,7 @@ export class SrvHarden extends LitElement {
     this.hasAcl = false;
     this.aclUsable = false;
     this.canWrite = false;
+    this.restricted = false;
     this._suggestions = undefined;
     this._chosen = [];
     this._searching = false;
@@ -147,6 +152,10 @@ export class SrvHarden extends LitElement {
     this._preview = undefined;
     this._busy = false;
     new I18nController(this);
+  }
+
+  get #canHarden(): boolean {
+    return this.canWrite && !this.restricted;
   }
 
   async #search(): Promise<void> {
@@ -249,7 +258,7 @@ export class SrvHarden extends LitElement {
       { key: 'before', label: t('serverSecurity.harden.before'), kind: 'mono', render: (r) => `${r.prevMode} ${r.prevGroup}`.trim() },
       { key: 'after', label: t('serverSecurity.harden.after'), kind: 'mono', render: (r) => `${r.mode} ${r.group}`.trim() },
       { key: 'unit', label: t('serverSecurity.harden.unit'), kind: 'mono', render: (r) => r.unit || '–' },
-      ...(this.canWrite
+      ...(this.#canHarden
         ? [
             {
               key: 'restore',
@@ -400,7 +409,8 @@ export class SrvHarden extends LitElement {
         <h3>${t('serverSecurity.harden.listTitle')}</h3>
         ${this.#renderPaths()}
       </section>
-      ${this.canWrite ? html`${this.#renderSuggestions()} ${this.#renderForm()} ${this.#renderDialog()}` : nothing}
+      ${this.canWrite && this.restricted ? html`<lcm-notice>${t('serverSecurity.harden.restricted')}</lcm-notice>` : nothing}
+      ${this.#canHarden ? html`${this.#renderSuggestions()} ${this.#renderForm()} ${this.#renderDialog()}` : nothing}
     </lcm-card>`;
   }
 }

@@ -18,6 +18,7 @@ const serverUrl = (id: number) => `${SERVERS_URL}/${id}`;
 export const opsDockerUrl = (id: number) => `${serverUrl(id)}/docker`;
 export const opsUsersUrl = (id: number) => `${serverUrl(id)}/users`;
 export const pendingSyncsUrl = (id: number) => `${serverUrl(id)}/users/pending`;
+export const systemUsersUrl = (id: number) => `${serverUrl(id)}/system-users`;
 export const loginsUrl = (id: number, username: string) => `${serverUrl(id)}/users/${encodeURIComponent(username)}/logins`;
 export const opsDeepScanUrl = (id: number) => `${serverUrl(id)}/deep-scan`;
 export const deepScanReportUrl = (id: number, reportId: string) => `${serverUrl(id)}/deep-scan/reports/${encodeURIComponent(reportId)}`;
@@ -45,9 +46,29 @@ export const opsApi = {
   userEnable: (id: number, username: string) => api.post<unknown>(`${opsUsersUrl(id)}/enable`, { username }),
   userRemove: (id: number, username: string) => api.post<unknown>(`${opsUsersUrl(id)}/remove`, { username }),
   assignUser: (id: number, linuxUserId: number) => api.post<unknown>(`${serverUrl(id)}/assign-user`, { linux_user_id: linuxUserId }),
+  approveSystemUsers: (id: number) => api.post<unknown>(`${systemUsersUrl(id)}/approve`),
   installDeepScanTools: (id: number) => job(`${opsDeepScanUrl(id)}/install-tools`),
   setVolumeMonitor: (id: number, body: VolumeMonitorBody) => api.put(`${opsVolumesUrl(id)}/monitor`, body),
 };
+
+// ---- Linux-Benutzer der System-Gruppe ----
+
+export interface SystemUsers {
+  /** Sie warten auf die Freigabe durch einen Admin. */
+  pending: boolean;
+  mayApprove: boolean;
+  /** Konten, die erst mit der Freigabe auf den Server kommen; nur Admins bekommen die Namen. */
+  linuxUsers: string[];
+}
+
+export function normaliseSystemUsers(raw: unknown): SystemUsers {
+  const r = isRecord(raw) ? raw : {};
+  return {
+    pending: r.pending === true,
+    mayApprove: r.may_approve === true,
+    linuxUsers: Array.isArray(r.linux_users) ? r.linux_users.map(text).filter(Boolean) : [],
+  };
+}
 
 // ---- Server-Felder dieses Bereichs (aus der Serverliste mit `?ids=`) ----
 

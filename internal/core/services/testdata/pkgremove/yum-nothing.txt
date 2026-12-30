@@ -1,0 +1,3 @@
+Loaded plugins: fastestmirror
+Resolving Dependencies
+No Packages marked for removal

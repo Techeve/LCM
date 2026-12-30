@@ -61,11 +61,16 @@ empty and LCM only reports *that* the application is present.
 
 **Which account it runs as:** as root only if nobody but root can change the
 files involved (the location found including what lies directly in it, the
-directories above it and the programs called). If any of that belongs to
-another account - `/opt/odoo` to the user `odoo`, the Nextcloud in the web root
-to `www-data` - the command runs as that account. If something is writable for
-its group or for everyone, it runs as `nobody`. A command of your own therefore
-has to work with that account's rights.
+directories above it and the programs called). If the command runs more than
+reading tools, the whole tree under the location found counts, including the
+targets of its symlinks; for plain `git` queries the `.git` directory. If any
+of that belongs to another account - `/opt/odoo` to the user `odoo`, the
+Nextcloud in the web root to `www-data` - the command runs as that account. If
+something is writable for its group or for everyone, also through a POSIX ACL
+(for instance from a privilege profile), it runs as `nobody`. A command of your
+own therefore has to work with that account's rights. Code that a program loads
+from outside the location found is not checked: the location should therefore
+be the application's directory, not a single file in it.
 
 **Version pattern** - a regular expression; the first capture group is the
 version. `AdGuard Home, version v0.107.52` becomes `0.107.52` with

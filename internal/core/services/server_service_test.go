@@ -30,6 +30,8 @@ func joinTestServer(t *testing.T, env *testEnv, name string) uint {
 		"apt list":           {Output: "Listing...\nopenssl/stable-security 3.0.14 amd64 [upgradable from: 3.0.11]\n"},
 		"@@@DEB822@@@":       {Output: "deb https://deb.debian.org/debian bookworm main\ndeb http://old.example/debian bookworm main\n"},
 	}
+	// Ein eingerichteter Dienst läuft auch.
+	env.Dialer.Responses[serviceProbe] = sshx.FakeResponse{Output: "active\n"}
 	// Host aus dem Namen ableiten, damit mehrere Test-Server EINDEUTIGE Hosts
 	// haben (die Duplikat-Host-Prüfung im Join lehnt gleiche Hosts sonst ab).
 	server, err := env.Servers.Join(services.JoinRequest{

@@ -114,7 +114,7 @@ func TestAdvisoryPollFragtDebianNachDemQuellpaket(t *testing.T) {
 // Version von Debian 12 genannt, auch wenn es selbst noch keine gab.
 func TestAdvisoryPollNenntFixDerEigenenVersion(t *testing.T) {
 	fixes := map[string]string{"openssl": "3.0.22", "Debian:13/openssl": "3.5.7", "Debian:14/openssl": ""}
-	for version, want := range map[string]string{"13": "3.5.7", "14": "", "12": "3.0.22"} {
+	for version, want := range map[string]string{"13": "3.5.7", "14": "", "12": ""} {
 		env := newTestEnv(t)
 		enableAdvisories(t, env, 10)
 		id := seedPackages(t, env, "deb01", domain.Package{Name: "openssl", Version: "3.0.1"})
@@ -539,5 +539,35 @@ func TestAdvisoryPollTTLNullSchreibtNichts(t *testing.T) {
 	}
 	if entries != 0 {
 		t.Errorf("abgeschalteter Zwischenspeicher darf nichts schreiben, waren %d Einträge", entries)
+	}
+}
+
+// TestAdvisoryPollNenntNaechsteBehebendeVersion: Nennt eine Meldung mehrere
+// behebende Versionen, zählt die nächste über der installierten. Gibt es keine,
+// bleibt die Angabe leer.
+func TestAdvisoryPollNenntNaechsteBehebendeVersion(t *testing.T) {
+	for installed, want := range map[string]string{"1.0": "1.2", "1.6": "1.7", "3.5": ""} {
+		env := newTestEnv(t)
+		enableAdvisories(t, env, 10)
+		id := seedPackages(t, env, "deb01", domain.Package{Name: "openssl", Version: installed})
+		if err := repositories.NewServerRepository(env.DB()).UpdateFields(id, map[string]any{"os_id": "debian", "os_version_id": "12", "package_manager": "apt"}); err != nil {
+			t.Fatal(err)
+		}
+		env.AdvSource.QueryFunc = func(purls []string) (map[string][]advisories.Advisory, error) {
+			return map[string][]advisories.Advisory{purls[0]: {{ID: "CVE-1"}}}, nil
+		}
+		env.AdvSource.DetailsFunc = func([]string) (map[string]advisories.Detail, error) {
+			return map[string]advisories.Detail{"CVE-1": {ID: "CVE-1", FixedVersions: map[string]string{"Debian:12/openssl": "1.2 1.7"}}}, nil
+		}
+		if _, err := env.Advisories.Poll(context.Background()); err != nil {
+			t.Fatalf("Poll: %v", err)
+		}
+		var found []domain.AdvisoryFinding
+		if err := env.DB().Find(&found).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(found) != 1 || found[0].FixedVersion != want {
+			t.Errorf("installiert %s: %+v, erwartet Fix %q", installed, found, want)
+		}
 	}
 }

@@ -283,6 +283,19 @@ func (l *localRunner) updateDB(ctx context.Context) (DBUpdate, error) {
 	return l.refresher.Refresh(ctx)
 }
 
+// cleanScanCache ruft `trivy clean --scan-cache` auf (ab Trivy 0.53; ältere
+// Fassungen melden einen Fehler).
+func (l *localRunner) cleanScanCache(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, l.timeout)
+	defer cancel()
+	args := []string{"clean", "--scan-cache"}
+	if l.cacheDir != "" {
+		args = append(args, "--cache-dir", l.cacheDir)
+	}
+	_, err := l.run(ctx, false, nil, args...)
+	return err
+}
+
 // downloadDB lädt die Datenbank in cacheDir, ohne zu scannen
 // (`--download-db-only`). Der Pfad liegt unter l.cacheDir, die Sandbox gibt ihn
 // also frei.

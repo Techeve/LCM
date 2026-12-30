@@ -159,8 +159,19 @@ func helperFunktionAufrufen(t *testing.T, call string, args ...string) (bool, st
 		t.Skip("kein sh")
 	}
 	script := helperDefinitionen(t) + "\n" + call + "\n"
-	out, err := exec.Command(sh, append([]string{"-c", script, "sh"}, args...)...).CombinedOutput()
+	out, err := exec.Command(sh, append([]string{helperFile(t, script)}, args...)...).CombinedOutput()
 	return err == nil, string(out)
+}
+
+// helperFile legt ein Skript mit dem Helper als Datei ab: Als ein Argument
+// nimmt Linux es nicht (höchstens 128 KiB).
+func helperFile(t *testing.T, script string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "helper.sh")
+	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
 }
 
 // profilRegelGeprueft ruft profile_rule_ok des Helpers für eine Zeile auf.

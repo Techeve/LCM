@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
+import { live } from 'lit/directives/live.js';
 import '../../../components/lcm-badge';
 import '../../../components/lcm-button';
 import '../../../components/lcm-card';
@@ -9,7 +10,8 @@ import '../../../components/lcm-notice';
 import '../../../components/lcm-select';
 import '../../../components/lcm-server-action';
 import type { Column, Row } from '../../../components/lcm-data-table';
-import type { Impact } from '../../../components/lcm-dialog';
+import type { Impact, LcmDialog } from '../../../components/lcm-dialog';
+import type { LcmInput } from '../../../components/lcm-input';
 import { toast } from '../../../components/lcm-toaster';
 import { baseStyles } from '../../../components/shared';
 import { API_KEYS_URL, USERS_URL, readApiKeys, readUsers, settingsApi, type ApiKey, type CreatedKey, type KeyScope, type LoginUser } from '../../../api/settings';
@@ -42,7 +44,8 @@ const SCOPE_LABEL: Record<KeyScope, string> = {
  * <lcm-settings-key-list mode="rest|mcp"> – API-Schlüssel anlegen, einmal anzeigen und widerrufen. Die REST-Seite
  * zeigt Lese- und Schreibschlüssel, die MCP-Seite nur MCP-Schlüssel. Der Klartext steht nur in der Antwort auf das
  * Anlegen und bleibt hier, bis du ihn wegklickst oder die Seite verlässt. Mit `aside` steht der Inhalt des Slots
- * `aside` (etwa eine Erklärspalte) rechts neben Formular und Tabelle.
+ * `aside` (etwa eine Erklärspalte) rechts neben Formular und Tabelle. Vor dem Anlegen fragt ein Dialog nach dem
+ * aktuellen Passwort.
  */
 export class LcmSettingsKeyList extends LitElement {
   static override properties = {
@@ -53,6 +56,8 @@ export class LcmSettingsKeyList extends LitElement {
     _formError: { state: true },
     _busy: { state: true },
     _created: { state: true },
+    _confirming: { state: true },
+    _password: { state: true },
     _revoking: { state: true },
     _dialogError: { state: true },
   };
@@ -81,6 +86,8 @@ export class LcmSettingsKeyList extends LitElement {
   declare _formError: string;
   declare _busy: boolean;
   declare _created: CreatedKey | undefined;
+  declare _confirming: boolean;
+  declare _password: string;
   declare _revoking: ApiKey | undefined;
   declare _dialogError: string;
 
@@ -96,9 +103,16 @@ export class LcmSettingsKeyList extends LitElement {
     this._formError = '';
     this._busy = false;
     this._created = undefined;
+    this._confirming = false;
+    this._password = '';
     this._revoking = undefined;
     this._dialogError = '';
     new I18nController(this);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#closeConfirm(); // das Passwort bleibt nicht im Speicher liegen
   }
 
   override willUpdate(changed: Map<string, unknown>): void {
@@ -114,16 +128,33 @@ export class LcmSettingsKeyList extends LitElement {
     this._errors = {};
   }
 
-  async #create(): Promise<void> {
+  async #askPassword(): Promise<void> {
     if (this._busy) return;
     const errors = validateKeyForm(this._form);
     this._errors = errors;
     this._formError = '';
     if (Object.keys(errors).length > 0) return;
+    this._dialogError = '';
+    this._confirming = true;
+    await this.updateComplete;
+    await this.renderRoot.querySelector<LcmDialog>('lcm-dialog')?.updateComplete;
+    this.renderRoot.querySelector<LcmInput>('lcm-input.password')?.focus();
+  }
+
+  #closeConfirm(): void {
+    this._confirming = false;
+    this._password = '';
+    this._dialogError = '';
+  }
+
+  async #create(): Promise<void> {
+    if (this._busy || !this._password) return;
     this._busy = true;
+    this._dialogError = '';
     try {
-      this._created = await settingsApi.createApiKey(this._form.name.trim(), this._form.scope, expiryDays(this._form));
+      this._created = await settingsApi.createApiKey(this._form.name.trim(), this._form.scope, expiryDays(this._form), this._password);
       this._form = emptyKeyForm(this.#defaultScope);
+      this.#closeConfirm();
     } catch (error) {
       this.#showError(error);
     } finally {
@@ -131,8 +162,15 @@ export class LcmSettingsKeyList extends LitElement {
     }
   }
 
+  /** Ein abgelehntes Passwort meldet der Dialog; alles andere schließt ihn und steht am Formular. */
   #showError(error: unknown): void {
     const message = errorText(error);
+    if (error instanceof ApiError && error.code.startsWith('auth.password_')) {
+      this._dialogError = message;
+      this._password = '';
+      return;
+    }
+    this.#closeConfirm();
     if (error instanceof ApiError && error.code === 'apikey.invalid_expiry') this._errors = { days: message };
     else if (error instanceof ApiError && (error.params.field === 'name' || error.code === 'request.missing_fields')) this._errors = { name: message };
     else this._formError = message;
@@ -143,6 +181,13 @@ export class LcmSettingsKeyList extends LitElement {
     if (event.key !== 'Enter' || !(target instanceof HTMLInputElement)) return;
     event.preventDefault();
     event.stopPropagation(); // sonst speichert auch das Formular, in dem die Liste steht (MCP)
+    void this.#askPassword();
+  }
+
+  #onPasswordKey(event: KeyboardEvent): void {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    event.stopPropagation();
     void this.#create();
   }
 
@@ -214,11 +259,39 @@ export class LcmSettingsKeyList extends LitElement {
           meaning=${t('settings.apikeys.form.createMeaning')}
           .labels=${helpLabels()}
           ?busy=${this._busy && !this._revoking}
-          @click=${() => void this.#create()}
+          @click=${() => void this.#askPassword()}
         ></lcm-server-action>
       </span>
     </div>
     ${this._formError ? html`<lcm-notice class="spaced-top" tone="crit">${this._formError}</lcm-notice>` : nothing}`;
+  }
+
+  #passwordDialog(): TemplateResult | typeof nothing {
+    if (!this._confirming) return nothing;
+    return html`<lcm-dialog
+      open
+      heading=${t('settings.apikeys.confirm.title', { name: this._form.name.trim() })}
+      message=${t('settings.apikeys.confirm.message')}
+      confirm-label=${t('settings.apikeys.form.create')}
+      cancel-label=${t('settings.form.cancel')}
+      ?confirm-disabled=${!this._password}
+      ?busy=${this._busy}
+      error=${this._dialogError}
+      @lcm-confirm=${() => void this.#create()}
+      @lcm-cancel=${() => this.#closeConfirm()}
+    >
+      <lcm-input
+        class="password"
+        label=${t('settings.apikeys.confirm.password')}
+        type="password"
+        width="m"
+        autocomplete="current-password"
+        maxlength=${LIMITS.password}
+        .value=${live(this._password)}
+        @lcm-input=${(e: CustomEvent<{ value: string }>) => (this._password = e.detail.value)}
+        @keydown=${this.#onPasswordKey}
+      ></lcm-input>
+    </lcm-dialog>`;
   }
 
   #createdNote(): TemplateResult | typeof nothing {
@@ -345,7 +418,7 @@ export class LcmSettingsKeyList extends LitElement {
         </div>
         ${this.aside ? html`<slot name="aside"></slot>` : nothing}
       </div>
-      ${this.#revokeDialog()}`;
+      ${this.#passwordDialog()} ${this.#revokeDialog()}`;
   }
 }
 customElements.define('lcm-settings-key-list', LcmSettingsKeyList);

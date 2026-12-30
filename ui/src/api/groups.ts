@@ -29,6 +29,8 @@ export interface GroupServer {
   os_name: string;
   proxmox_type: string;
   hardware_model: string;
+  /** Die Linux-Benutzer der System-Gruppe kommen hier erst nach der Freigabe durch einen Admin. */
+  system_users_pending: boolean;
 }
 
 export interface GroupManager {
@@ -184,6 +186,7 @@ function normalizeServer(raw: Raw): GroupServer {
     os_name: text(raw.os_name),
     proxmox_type: text(raw.proxmox_type),
     hardware_model: text(raw.hardware_model),
+    system_users_pending: raw.system_users_pending === true,
   };
 }
 

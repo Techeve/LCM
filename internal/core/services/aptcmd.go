@@ -22,6 +22,10 @@ var (
 	// (SSH-Server, sudo, Paketverwaltung, Kernel, libc …) wurde abgelehnt, weil
 	// es den Server oder den LCM-Zugang unbrauchbar machen würde.
 	ErrProtectedPackage = errors.New("dieses paket ist geschützt und kann nicht über LCM entfernt werden (kritisch für system oder LCM-zugang)")
+	// Entfernen und Aktualisieren nehmen nur Namen aus dem erfassten Bestand
+	// (checkInstalled).
+	ErrPackageNotInstalled = errors.New("paket steht nicht im erfassten paketbestand des servers - ist er veraltet, zuerst die paketliste aktualisieren")
+	ErrNoPackageInventory  = errors.New("für diesen server ist noch kein paketbestand erfasst - zuerst die paketliste aktualisieren")
 	// Paketnamen: apt (klein) wie auch RPM (auch "_" und Großbuchstaben); alle Zeichen sind
 	// shell-sicher (kein Whitespace/Metazeichen) - Schutz vor Injection.
 	rePackageName      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]*$`)
@@ -45,7 +49,7 @@ func parsePackageNames(s string) ([]string, error) {
 		if name == "" {
 			continue
 		}
-		if !rePackageName.MatchString(name) {
+		if !validPackageName(name) {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidPackage, f)
 		}
 		if seen[name] {
@@ -58,6 +62,12 @@ func parsePackageNames(s string) ([]string, error) {
 		return nil, ErrNoPackages
 	}
 	return out, nil
+}
+
+// validPackageName prüft einen Paketnamen. Ein abschließendes "-" liest
+// apt-get als „entfernen"; so heißt kein Paket. "+" bleibt erlaubt (g++).
+func validPackageName(name string) bool {
+	return rePackageName.MatchString(name) && !strings.HasSuffix(name, "-")
 }
 
 // aptUpgradeRounds ist die Zahl der Anläufe, die ein Upgrade bekommt.
@@ -176,8 +186,11 @@ func aptInstallVersionScript(name, version string) string {
 // keinem anderen Paket mehr benötigt werden (klassisches apt autoremove).
 // Bewusst OHNE --purge: die Konfigurationsdateien bleiben erhalten, das
 // Entfernen ist damit weniger einschneidend und im Zweifel umkehrbar.
+// Der Probelauf davor steht wie beim gezielten Entfernen hinter dem Warten und
+// der Reparatur (siehe pkgGuardedRemoveScript).
 func aptAutoremoveScript() string {
-	return aptScript("lcm_apt -y autoremove")
+	return aptScript("lcm_apt_wait || exit $?", "lcm_dpkg_repair",
+		autoremoveGuardScript(pkgApt, "", nil), "lcm_apt -y autoremove")
 }
 
 // aptRemovePackagesScript deinstalliert gezielt die genannten Pakete

@@ -28,8 +28,8 @@ effective address with a copy button, the MCP keys and a ready-made example.
 2. You set **address and port** in *Settings → General* in the **Public
    addresses** block, not on this page (default port `9330`). The page only shows
    what follows from it.
-3. Create an **MCP API key** (its own separate list on the same page). The
-   plaintext is shown **once**.
+3. Create an **MCP API key** (its own separate list on the same page) and confirm
+   it with your password. The plaintext is shown **once**.
 
 In address mode C, MCP has a name of its own on the shared port. If the name is
 missing, MCP is off and the switch stays locked until you enter a name under

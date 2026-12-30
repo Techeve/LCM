@@ -155,3 +155,55 @@ func TestInspectImageRef(t *testing.T) {
 		t.Error("kaputte Ausgabe muss abgewiesen werden")
 	}
 }
+
+// fakeDocker führt je Container eine Datei mit seinem Zustand. fail-rename und
+// fail-create lassen den jeweiligen Schritt scheitern.
+const fakeDocker = `d=@DIR@
+case "$1" in
+    container) [ -f "$d/$3" ] ;;
+    stop) echo stopped > "$d/$2" ;;
+    start) [ -f "$d/$2" ] && echo running > "$d/$2" ;;
+    rename) [ ! -f "$d/fail-rename" ] && [ ! -f "$d/$3" ] && mv "$d/$2" "$d/$3" ;;
+    rm) shift; [ "$1" = -f ] && shift; rm -f "$d/$1" ;;
+esac
+`
+
+// TestRecreateScriptLaesstNieGestopptZurueck führt das Skript mit einem
+// nachgestellten docker aus: Scheitert ein Schritt, läuft der alte Container.
+func TestRecreateScriptLaesstNieGestopptZurueck(t *testing.T) {
+	cases := map[string]struct {
+		setup       string // zusätzliche Datei im Docker-Zustand
+		ok          bool
+		output      string
+		keepsBackup bool
+	}{
+		"rest aus früherem lauf":  {setup: "cache.lcm-old", output: "cache.lcm-old ist schon vorhanden", keepsBackup: true},
+		"umbenennen scheitert":    {setup: "fail-rename", output: "läuft wieder"},
+		"neuer startet nicht":     {setup: "fail-create"},
+		"erfolgreicher austausch": {ok: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			box := newScriptBox(t, "runuser")
+			box.write("docker/cache", "running\n", 0o644)
+			if tc.setup != "" {
+				box.write("docker/"+tc.setup, "stopped\n", 0o644)
+			}
+			box.fake("docker", strings.Replace(fakeDocker, "@DIR@", box.path("docker"), 1))
+			box.fake("curl", "cat >/dev/null\n[ -f "+box.path("docker/fail-create")+" ] && exit 22\necho created > "+box.path("docker/cache")+"\n")
+
+			code, out := box.run(recreateScript("cache", "redis:7", "sha256:old"), "{}")
+
+			if (code == 0) != tc.ok || !strings.Contains(out, tc.output) {
+				t.Errorf("exit %d, ausgabe %q", code, out)
+			}
+			if got := box.read("docker/cache"); got != "running\n" {
+				t.Errorf("container %q, erwartet laufend", got)
+			}
+			if got := box.read("docker/cache.lcm-old"); (got != "") != tc.keepsBackup {
+				t.Errorf("cache.lcm-old: %q", got)
+			}
+		})
+	}
+}

@@ -79,3 +79,6 @@ func (s *ACMEService) RunNamesForTest(st *domain.GlobalSettings) []string { retu
 // WaitReconcilesForTest wartet, bis alle Benutzer-Abgleiche im Hintergrund
 // fertig sind - statt auf ihr Ergebnis zu pollen.
 func (s *ProvisioningService) WaitReconcilesForTest() { s.reconciles.Wait() }
+
+// Tests warten nicht echt darauf, dass ein Dienst weiterläuft.
+func init() { serviceCheckDelay = 0 }

@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/storage/repositories"
@@ -148,6 +149,10 @@ func (s *ServerService) retryPlanFor(c *domain.ServerCapability) (retryPlan, err
 	}
 	if rule := s.ruleOfFailedJob(c); rule != nil {
 		return retryPlan{rule: rule}, nil
+	}
+	// Ein gezieltes Entfernen wiederholt nur, wer die Pakete erneut auswählt.
+	if strings.HasPrefix(c.LastJobName, removePackagesJobPrefix) {
+		return retryPlan{}, ErrNotRetryable
 	}
 	switch c.LastJobType {
 	case domain.RuleTypeUpdate, domain.RuleTypeSecurity, domain.RuleTypePackageScan,

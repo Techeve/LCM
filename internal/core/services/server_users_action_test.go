@@ -126,14 +126,14 @@ func TestServerUserDisableLaeuftUndErhebtNeu(t *testing.T) {
 	}
 	var sperrKommando string
 	for _, c := range env.Dialer.Commands {
-		if strings.Contains(c, "usermod -L gast") {
+		if strings.Contains(c, "lcm_disable_account gast") {
 			sperrKommando = c
 		}
 	}
 	if sperrKommando == "" {
 		t.Fatalf("sperr-skript lief nicht: %v", env.Dialer.Commands)
 	}
-	if !strings.Contains(sperrKommando, "usermod -e 1970-01-02 gast") {
+	if !strings.Contains(sperrKommando, `lcm_expire_account "$1"`) {
 		t.Error("deaktivierung setzt kein ablaufdatum - SSH-Key-Logins blieben offen")
 	}
 	// Neuerhebung in derselben Aktion: der Bestand ist gefüllt.

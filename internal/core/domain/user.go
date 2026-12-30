@@ -65,6 +65,9 @@ type User struct {
 	// Code-Bestätigung gesetzt.
 	TOTPSecretEnc string `json:"-"`
 	TOTPEnabled   bool   `gorm:"default:false" json:"totp_enabled"`
+	// TOTPSetupStartedAt ist der Beginn einer noch nicht bestätigten
+	// Einrichtung. Nur ihr Geheimnis läuft ab, ein aktiver zweiter Faktor nie.
+	TOTPSetupStartedAt *time.Time `json:"-"`
 
 	// Language ist die gewählte Oberflächensprache (BCP 47, etwa "de", "en-GB").
 	// Leer = noch nicht gewählt; die Oberfläche schlägt dann die Browsersprache vor.

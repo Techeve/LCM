@@ -321,6 +321,22 @@ func (r *GroupRepository) ScheduleStates() (map[uint]bool, error) {
 	return states, nil
 }
 
+// HasUnmanagedGroup meldet, ob der Server in einer Gruppe liegt, die der
+// Sichtbereich nicht verwaltet. Die System-Gruppe zählt nicht: Ihr wird jeder
+// Server beim Aufnehmen zugeordnet.
+func (r *GroupRepository) HasUnmanagedGroup(scope AccessScope, serverID uint) (bool, error) {
+	if scope.All {
+		return false, nil
+	}
+	var n int64
+	err := r.db.Table("server_group_servers sgs").
+		Joins("JOIN server_groups g ON g.id = sgs.server_group_id").
+		Where("sgs.server_id = ? AND g.is_system = ?", serverID, false).
+		Where("sgs.server_group_id NOT IN (SELECT server_group_id FROM server_group_managers WHERE user_id = ?)", scope.UserID).
+		Count(&n).Error
+	return n > 0, err
+}
+
 // ServersOfGroup liefert die Mitglieds-Server einer Gruppe.
 func (r *GroupRepository) ServersOfGroup(groupID uint) ([]domain.Server, error) {
 	var group domain.ServerGroup

@@ -1,6 +1,9 @@
 package services
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,5 +96,39 @@ func TestFail2banRepoStep(t *testing.T) {
 	}
 	if !strings.Contains(script, "dl.fedoraproject.org") {
 		t.Error("RHEL kennt epel-release nicht und braucht die direkte Adresse")
+	}
+}
+
+// Eine Quelle mit signierten Metadaten bringt dnf dazu, nach dem Schlüssel zu
+// fragen. Ohne Antwort bräche es ab, und LCM kennte den Update-Stand nicht.
+func TestDnfFragtNichtNachDemSchluessel(t *testing.T) {
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+case " $* " in *" -y "*) echo "curl.x86_64  8.1-1  baseos"; exit 0 ;; esac
+echo "Is this ok [y/N]: Error: Failed to download metadata: Signing key not found"; exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "dnf"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shell := func(cmd string) string {
+		c := exec.Command("/bin/sh", "-c", cmd)
+		c.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		out, _ := c.CombinedOutput()
+		return string(out)
+	}
+	pkgs, _, problem := scanPackagesAndRepos(pkgDnf, func(label, cmd string) string {
+		switch label {
+		case "packages":
+			return "curl 8.0-1\n"
+		case "upgradable":
+			return shell(cmd)
+		}
+		return ""
+	})
+	if problem != "" || len(pkgs) != 1 || pkgs[0].CandidateVersion != "8.1-1" {
+		t.Errorf("Update nicht erkannt: %+v, Fehler %q", pkgs, problem)
+	}
+	if out := shell(pkgVersionsCommand(pkgDnf, "curl")); !strings.Contains(out, "8.1-1") {
+		t.Errorf("Versionen nicht gelesen: %s", out)
 	}
 }

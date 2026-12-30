@@ -8,7 +8,8 @@ import (
 // Unter welchem Konto ein Versionskommando läuft.
 //
 // Das Kommando führt aus oder liest, was auf dem Zielsystem unter dem Fundort
-// liegt - und das gehört oft dem Konto der Anwendung selbst (odoo, www-data).
+// liegt - und das gehört oft dem Konto der Anwendung selbst (odoo, www-data)
+// oder ist für weitere Konten freigegeben.
 // Als root gestartet, bestimmte dieses Konto, was root ausführt. Deshalb läuft
 // das Kommando nur dann als root, wenn ausschließlich root die beteiligten
 // Dateien ändern kann, sonst unter dem Konto, das es kann. Ohne Root
@@ -19,14 +20,19 @@ import (
 //
 // lcm_writer nennt als "uid:gid:name" das Konto außer root, das eines der
 // Argumente oder ein Verzeichnis darüber ändern kann, und schweigt, wenn das
-// nur root kann. Was sich nicht prüfen lässt, gilt als fremd.
+// nur root kann. Was sich nicht prüfen lässt, gilt als fremd. Ein
+// Gruppen-Schreibrecht zählt auch bei Gruppe root: Mit POSIX-ACL steht dort die
+// Maske der zusätzlich Berechtigten.
+//
+// lcm_tree prüft ebenso den ganzen Baum unter einem Verzeichnis samt den Zielen
+// seiner Verweise: Ein Programm lädt auch, was tiefer liegt.
 const appRunFuncs = `lcm_node() {
   set -- "$1" $(stat -c '%u %g %a %U' "$1" 2>/dev/null)
   [ $# -ge 5 ] || { echo 65534:65534:nobody; return 0; }
   [ "$2" = 0 ] || { echo "$2:$3:$5"; return 0; }
   [ -L "$1" ] && return 1
   md=$((0$4))
-  if [ $((md & 2)) -ne 0 ] || { [ "$3" != 0 ] && [ $((md & 16)) -ne 0 ]; }; then
+  if [ $((md & 18)) -ne 0 ]; then
     echo 65534:65534:nobody; return 0
   fi
   return 1
@@ -38,6 +44,13 @@ lcm_chain() {
     case $c in /|.) return 1 ;; esac
     c=$(dirname "$c")
   done
+}
+lcm_tree() {
+  [ -d "$1" ] || return 0
+  [ "$(find -L / -prune -print -quit 2>/dev/null)" = / ] || { echo 65534:65534:nobody; return 0; }
+  t=$($TO find -L "$1" \( -type f -o -type d \) \( ! -user 0 -o -perm -020 -o -perm -002 \) -print -quit 2>/dev/null)
+  [ $? -lt 124 ] || { echo 65534:65534:nobody; return 0; }
+  [ -z "$t" ] || lcm_node "$t" || echo 65534:65534:nobody
 }
 lcm_writer() {
   for t in "$@"; do
@@ -85,12 +98,24 @@ func versionRun(command string) string {
 	// $TO auf das GANZE Kommando und nicht nur auf dessen erstes Glied, und
 	// der Pfad wird übergeben statt in den Text geklebt.
 	inner := strings.ReplaceAll(command, "{path}", `"$1"`)
-	readOnly := "0"
+	readOnly, tree := "0", "  [ -n \"$w\" ] || w=$(lcm_tree "+loadedTree(command)+")\n"
 	if readsOnly(command) {
-		readOnly = "1"
+		readOnly, tree = "1", ""
 	}
-	return "  w=$(lcm_writer " + writerTargets(command) + ")\n" +
+	return "  w=$(lcm_writer " + writerTargets(command) + ")\n" + tree +
 		"  v=$(lcm_run \"$w\" " + readOnly + " $TO sh -c " + shellQuote(inner) + ` _ "$p" 2>/dev/null | head -c 4000)` + "\n"
+}
+
+// loadedTree ist der Baum, aus dem ein ausführendes Kommando laden kann. git
+// führt aus dem Arbeitsbaum nichts aus, dort genügt sein Verzeichnis.
+func loadedTree(command string) string {
+	_, programs := splitCommand(command)
+	for _, program := range programs {
+		if program != "git" {
+			return `"$p"`
+		}
+	}
+	return `"$p"/.git`
 }
 
 // writerTargets sind die Argumente für lcm_writer: der Fundort, was direkt

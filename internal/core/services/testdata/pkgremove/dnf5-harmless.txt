@@ -1,0 +1,15 @@
+Updating and loading repositories:
+Repositories loaded.
+Package                              Arch   Version        Repository      Size
+Removing:
+ nginx                               x86_64 2:1.28.0-1.fc42 <unknown>  120.0 KiB
+Removing dependent packages:
+ nginx-mod-stream                    x86_64 2:1.28.0-1.fc42 <unknown>  150.0 KiB
+Removing unused dependencies:
+ nginx-core                          x86_64 2:1.28.0-1.fc42 <unknown>    1.5 MiB
+
+Transaction Summary:
+ Removing:           3 packages
+
+After this operation, 2 MiB will be freed (install 0 B, remove 2 MiB).
+Is this ok [y/N]: Operation aborted by the user.

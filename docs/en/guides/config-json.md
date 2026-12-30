@@ -178,7 +178,7 @@ There is no field of its own for the bind address: MCP binds to `host`. More und
 | `trusted_proxies` | list | `[]` | Addresses, CIDR networks or `localhost`/`private` of the proxies whose header LCM believes. Empty means: nobody. LCM does not adopt `0.0.0.0/0` and `::/0`. | mirrored |
 | `api_key_rate_limit_per_minute` | number | `120` | Requests per API key and minute. `0` turns the limit off, a negative value is an error. Browser sessions do not count. | no |
 | `access_token_ttl_minutes` | number | `60` | Idle time of a browser session in minutes, greater than 0. | wins (*Session length in minutes*) |
-| `admin_initial_password` | text | empty | Password of the `admin` account, only when a fresh database is first created. Empty means: LCM generates one and prints it once on the console (`journalctl -u lcm \| grep -A3 'Admin account'`). It must be changed at the first login. | no |
+| `admin_initial_password` | text | empty | Password of the `admin` account, only when a fresh database is first created. Empty means: LCM generates one and prints it once on the console (`journalctl -u lcm \| grep -A3 'Admin account'`). It must be changed at the first login. Once users exist, LCM empties the value in the file at startup. | no |
 
 More on this: [Allowed networks](/en/guides/netzbereiche/) and
 [Reverse proxy & external hardening](/en/guides/reverse-proxy/#trusted_proxies-whose-x-forwarded-for-is-believed).
@@ -355,9 +355,12 @@ LCM believes. Grant that right only to those who look after the LCM host.
 | **Passwords and credentials** (SSH, mail, CrowdSec, providers) | encrypted in the database. |
 
 Two fields can carry a secret in clear text: `trivy_token` and
-`admin_initial_password`. Both end up in every backup together with the file. Use
-`LCM_TRIVY_TOKEN` or a credential for the token, and clear the initial password
-after the first login.
+`admin_initial_password`. The token ends up in every backup together with the
+file - use `LCM_TRIVY_TOKEN` or a credential instead. LCM empties the initial
+password in the file at startup once users exist and never puts it into a
+backup. If the file cannot be written (for example a read-only mount), the log
+warns: remove the value yourself then. In demo mode (`--demo`, `--demo-public`)
+it stays, because a demo creates its database anew.
 
 ## Typical mistakes
 

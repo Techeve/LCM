@@ -1,0 +1,9 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+The following packages will be REMOVED:
+  libwrap0 openssh-server sudo
+0 upgraded, 0 newly installed, 3 to remove and 0 not upgraded.
+Remv openssh-server [1:10.0p1-7] [libwrap0:amd64 ]
+Remv sudo [1.9.16p2-3]
+Remv libwrap0 [7.6.q-36]

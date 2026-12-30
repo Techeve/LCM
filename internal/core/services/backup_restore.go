@@ -45,6 +45,10 @@ var ErrBackupIncomplete = errors.New("backup-archiv enthält keine datenbank (ap
 // außerhalb des Datenverzeichnisses ab (siehe restoredDatabasePathAllowed).
 var ErrBackupDatabasePath = errors.New("backup-archiv legt die datenbank außerhalb des datenverzeichnisses ab")
 
+// ErrBackupForeignKey: LCM_ENCRYPTION_KEY nennt einen anderen Schlüssel als das
+// Archiv. Die Variable hat Vorrang, die Datenbank wäre danach nicht lesbar.
+var ErrBackupForeignKey = errors.New("backup-archiv gehört zu einem anderen master-key als LCM_ENCRYPTION_KEY")
+
 // StageRestore entschlüsselt ein Backup-Archiv aus dem Speicher. Bequemer
 // Einstieg für Tests und kleine Archive; der Weg über StageRestoreReader
 // belegt keinen Speicher in Archivgröße.
@@ -130,6 +134,9 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 	}
 	if !restoredDatabasePathAllowed(s.dataDir, currentConfig, filepath.Join(work, "config.json")) {
 		return ErrBackupDatabasePath
+	}
+	if !restoredKeyUsable(work) {
+		return ErrBackupForeignKey
 	}
 
 	staging, err := publishStaging(s.dataDir, work)
@@ -244,10 +251,12 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 		slog.Error("Restore abgelehnt: database_path in der Konfiguration des Backups liegt außerhalb des "+
 			"Datenverzeichnisses - LCM startet mit dem bisherigen Stand, das vorbereitete Backup wurde verworfen",
 			"database_path", configuredDatabasePath(dataDir, restored), "data_dir", dataDir)
-		if err := os.RemoveAll(staging); err != nil {
-			return false, fmt.Errorf("abgelehntes restore verwerfen: %w", err)
-		}
-		return false, nil
+		return discardRejectedRestore(staging)
+	}
+	if !restoredKeyUsable(staging) {
+		slog.Error("Restore abgelehnt: " + crypto.EnvKeyName + " passt nicht zum Schlüssel des Backups - LCM startet " +
+			"mit dem bisherigen Stand, das vorbereitete Backup wurde verworfen")
+		return discardRejectedRestore(staging)
 	}
 
 	// Programme und Pfade dieses Hosts bleiben, wie sie sind. Lässt sich die
@@ -327,6 +336,32 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 	}
 	slog.Info("restore applied", "database", dbPath)
 	return true, nil
+}
+
+// discardRejectedRestore verwirft ein abgelehntes Staging, damit der nächste
+// Start nicht erneut daran scheitert.
+func discardRejectedRestore(staging string) (bool, error) {
+	if err := os.RemoveAll(staging); err != nil {
+		return false, fmt.Errorf("abgelehntes restore verwerfen: %w", err)
+	}
+	return false, nil
+}
+
+// restoredKeyUsable prüft, ob LCM die Datenbank des Backups in dir nach dem
+// Einspielen lesen kann: LCM_ENCRYPTION_KEY überstimmt die lcm.key daneben.
+// Ältere Sicherungen von Installationen, deren Schlüssel nur in der Variable
+// stand, enthalten keine lcm.key. Sie lassen sich nur mit gesetzter Variable
+// einspielen, deshalb bleiben sie erlaubt.
+func restoredKeyUsable(dir string) bool {
+	keyFile, err := os.ReadFile(filepath.Join(dir, crypto.KeyFileName))
+	if os.IsNotExist(err) {
+		if os.Getenv(crypto.EnvKeyName) != "" {
+			slog.Warn("restore: the backup contains no master key - cannot check whether " +
+				crypto.EnvKeyName + " fits its database")
+		}
+		return true
+	}
+	return err == nil && !crypto.EnvKeyConflicts(keyFile)
 }
 
 // restoreTLSUploads legt die hochgeladenen Zertifikate aus dem Staging

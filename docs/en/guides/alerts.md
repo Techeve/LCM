@@ -38,6 +38,8 @@ If you change a channel's type, the SMTP server (host, port, encryption) or the
 SMTP user, enter the password or URL again. That way the stored secret never
 goes to a different destination.
 
+The same applies to the system mailer under *Settings → General*.
+
 ### Webhook target on your own network
 
 A public service like Teams brings its own certificate - for a receiver on

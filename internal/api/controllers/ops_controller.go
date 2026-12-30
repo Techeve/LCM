@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -187,6 +188,9 @@ func (ctrl *OpsController) DeleteBackup(c fiber.Ctx) error {
 		if errors.Is(err, services.ErrBackupNotFound) {
 			return errBackupNotFound
 		}
+		if errors.Is(err, services.ErrBackupDirUnavailable) {
+			return errBackupDirGone
+		}
 		return err
 	}
 	return c.SendStatus(fiber.StatusNoContent)
@@ -364,6 +368,18 @@ func (ctrl *OpsController) ConfigureBackups(c fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(updated)
+}
+
+// RemoveBackupPassphrase - DELETE /api/v1/system/backups/settings/passphrase
+// (backups:manage). Entfernt die in den Einstellungen gespeicherte Passphrase.
+func (ctrl *OpsController) RemoveBackupPassphrase(c fiber.Ctx) error {
+	if err := ctrl.settings.RemoveBackupPassphrase(actor(c)); err != nil {
+		if errors.Is(err, services.ErrBackupPassphraseInUse) {
+			return errBackupSecretInUse
+		}
+		return err
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 // ---- Globale Paket-Sichten ---------------------------------------------------
@@ -659,7 +675,10 @@ func (ctrl *OpsController) GetSettings(c fiber.Ctx) error {
 		*domain.GlobalSettings
 		CrowdSecConsoleConfigured bool `json:"crowdsec_console_configured"`
 		BackupPassphraseSet       bool `json:"backup_passphrase_set"`
-		BackupRecipientsSet       bool `json:"backup_recipients_set"`
+		// BackupPassphraseStored: in den Einstellungen gespeichert, also
+		// hier entfernbar - nicht aus Umgebung oder Credential.
+		BackupPassphraseStored bool `json:"backup_passphrase_stored"`
+		BackupRecipientsSet    bool `json:"backup_recipients_set"`
 		// BrowserSessionCookieAvailable: Diese Anfrage kam über HTTPS, die
 		// Cookie-Variante ist also wählbar.
 		BrowserSessionCookieAvailable bool `json:"browser_session_cookie_available"`
@@ -672,6 +691,7 @@ func (ctrl *OpsController) GetSettings(c fiber.Ctx) error {
 		AgentServers int `json:"agent_servers"`
 	}{settings, settings.CrowdSecConsoleConfigured(),
 		services.BackupPassphraseSet() || ctrl.settings.BackupPassphraseStored(),
+		ctrl.settings.BackupPassphraseStored(),
 		strings.TrimSpace(settings.BackupRecipients) != "",
 		middlewares.RequestIsHTTPS(c), addr.Locks, addr.URLs, agentServers})
 }
@@ -1031,6 +1051,9 @@ func (ctrl *OpsController) UpdateSettings(c fiber.Ctx) error {
 		if errors.Is(err, services.ErrMailerIncomplete) {
 			return errMailerIncomplete
 		}
+		if errors.Is(err, services.ErrMailPasswordRenew) {
+			return errMailPasswordRenew
+		}
 		if conflict := publicHostConflict(err); conflict != nil {
 			return conflict
 		}
@@ -1167,6 +1190,9 @@ func (ctrl *OpsController) CrowdSecLapiStatus(c fiber.Ctx) error {
 
 func mapLapiError(err error) error {
 	switch {
+	// Vor ErrCrowdSecLapiInvalid, den er umhüllt.
+	case errors.Is(err, services.ErrCrowdSecLapiSecretRenew):
+		return errLapiSecretRenew
 	case errors.Is(err, services.ErrCrowdSecLapiInvalid):
 		return errLapiInvalid.With("detail", err.Error())
 	case errors.Is(err, repositories.ErrNotFound):
@@ -1273,7 +1299,14 @@ func checkSettingsNumbers(req globalSettingsRequest) error {
 	return nil
 }
 
+// reLoginUser lässt auch Konten aus Verzeichnisdiensten zu (DOMAIN\name,
+// name@domain), aber keine Leer- und Shell-Zeichen. Leer = keine Vorgabe.
+var reLoginUser = regexp.MustCompile(`^([\pL\pN_][\pL\pN_.@\\-]*\$?)?$`)
+
 func checkGlobalSettings(req globalSettingsRequest) error {
+	if !reLoginUser.MatchString(deref(req.DefaultSSHUser)) {
+		return errLoginUserInvalid
+	}
 	if err := checkLines(
 		lineField{"default_ssh_user", deref(req.DefaultSSHUser), maxLoginUserLen},
 		lineField{"default_ssh_password", deref(req.DefaultSSHPassword), maxPasswordLen},

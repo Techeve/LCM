@@ -297,6 +297,13 @@ a row opens the description with three actions:
   fixed one exists, so that an update does not jump to an affected version.
 - **Acknowledge** - the finding stays visible but no longer raises an alert.
 
+The fixed version shown is only the one for the server's own distribution
+release. If the advisory names none for it, the field stays empty.
+
+LCM fetches severity and fixed version again as soon as the source changes an
+advisory, at most 500 advisories per run. An acknowledged finding that gets a
+higher rating this way raises an alert again.
+
 Alerts for new findings come from the rule *"Early warning: new findings"*
 (*Settings → Alerts*, see [Alerts](/en/guides/alerts/)); malicious packages
 always fire.
@@ -318,6 +325,13 @@ The count lives in memory and starts over with every restart of the service. A
 low rate is not a flaw: with very different servers there is simply little to
 repeat.
 
+On disk Trivy also keeps a result for every scanned image layer. So that this
+cache does not grow without bound, the log cleanup empties it every Sunday
+(`trivy clean --scan-cache`, Trivy 0.53 or later); the vulnerability database
+stays. The next Docker check then downloads the image layers again. If
+emptying fails, the job log says so. In container operation this needs a
+sidecar from this LCM release or later.
+
 ## SSH hardening
 
 On the server detail page a server can be **hardened**: LCM writes an
@@ -335,7 +349,9 @@ on deviation.
 ## Two-factor authentication (2FA)
 
 Any user can set up a TOTP method under *My account → Security*
-(QR code for authenticator apps). Optionally, 2FA can be **enforced** for
+(QR code for authenticator apps). A setup you started has to be confirmed with
+a code within **15 minutes**, otherwise LCM discards the secret and you start
+again. Optionally, 2FA can be **enforced** for
 certain roles (*Settings → Security*, card "Sign-in", field *Two-factor
 required for*).
 

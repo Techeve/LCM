@@ -64,7 +64,7 @@ takes over the host gets the archives - but not the key to them.
    restore later.
 3. The badge switches to **"Recipient keys set"**; the passphrase is no longer
    used from now on (it stays stored and applies again once the list is
-   empty).
+   empty; it can be removed, see below).
 
 A key pair can equally be generated with the `age-keygen` tool - the format
 is the same; then enter only the public part. An archive can also be opened
@@ -127,6 +127,11 @@ a key error - an unencrypted archive is **never** created. Manual backups keep
 working (passphrase in the confirmation dialog).
 :::
 
+A passphrase stored through the form is removed with **"Remove stored
+passphrase"** (API: `DELETE /api/v1/system/backups/settings/passphrase`). This
+is rejected while the enabled schedule has no other way to encrypt. Backups
+already encrypted with it can still only be opened with it.
+
 Further settings:
 
 - **Interval** (hours) and **retention** (count) - older backups are cleaned
@@ -142,6 +147,11 @@ Further settings:
   applies. It can be
   changed freely - handy for a persistent/external volume; clearing the field
   restores the default on save.
+  Existing backups stay in their previous directory and can still be
+  downloaded, restored and deleted there; moving the files into the new
+  directory yourself works as well. If the previous directory is not
+  available, the entries remain until it is back (create it empty if need be,
+  then delete).
 
 ### Overdue backups are caught up
 
@@ -189,6 +199,47 @@ after the restore. The Backups page then shows **"Key missing"** and, with
 automatic backups enabled, a warning; scheduled runs fail visibly (job history,
 "System backup overdue" alert). Enter the passphrase again under *Settings → Backups*.
 :::
+
+### If the key is in `LCM_ENCRYPTION_KEY`
+
+The environment variable `LCM_ENCRYPTION_KEY` takes precedence over the
+`lcm.key` from the archive. If it names a different key than the backup, LCM
+rejects the restore, because it could not read the database afterwards. The
+running state stays unchanged. If the variable was set only after the restore
+was prepared, LCM discards it on start and names the reason in the log.
+
+To restore such a backup anyway:
+
+1. Set up a **fresh** instance (empty data directory).
+2. Start it without `LCM_ENCRYPTION_KEY` or with the key of the backup.
+3. Upload the archive there.
+
+Do not simply change the variable on the running instance: the key then does not
+match the [database](#if-the-key-does-not-match-the-database), and LCM does not
+start.
+
+:::note
+Older backups of installations whose key was only in the variable contain no
+`lcm.key`. LCM cannot compare the key for them. Set `LCM_ENCRYPTION_KEY` to the
+value used back then before you restore.
+:::
+
+### If the key does not match the database
+
+On every start LCM checks that the master key can read the database before it
+writes anything. If it cannot, the start is aborted. The database stays
+unchanged, and the message in the journal (`journalctl -u lcm` or
+`docker compose logs lcm`) names where the key came from. The same applies to
+`lcm rotate-db-key` and `lcm credentials init`.
+
+| Where the key came from | What to do |
+|-------------------------|------------|
+| `LCM_ENCRYPTION_KEY` | correct or remove the variable |
+| `lcm.key` | put the right file back; if there is a systemd credential as well, move the wrong file away |
+| newly created because there was none | put the previous `lcm.key` back and check that the data directory is persistent |
+
+If the key is lost, set up a fresh instance with an empty data directory and
+restore a backup there - every archive carries its key.
 
 The restore runs via **staging + apply-on-startup**: LCM stages the
 files to be restored and applies them on the next start.
