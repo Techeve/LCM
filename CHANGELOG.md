@@ -1,5 +1,44 @@
 # Changelog
 
+## v2.5.6-beta.1 - 2026-12-31
+
+### 🐛 Bugfixes
+
+- **agent**: nach einem Update ersetzt die neue Version den Rückfall erst, wenn ihre Verbindung zu LCM eine Minute am Stück gehalten hat (242ecfe1)
+- **alarme**: ein Schadpaket wird sofort gemeldet, auch wenn kurz vorher schon ein gewöhnlicher Frühwarn-Alarm kam (d93979fe)
+- **alarme**: eine gescheiterte Benachrichtigung wird nachgeholt, statt bis zum Ende der Sperrfrist verloren zu sein (96785638)
+- **apt-cache**: Die Adresse eines APT-Caches erscheint bei Servern, im Audit-Log und in Job-Ausgaben ohne Benutzer und Passwort (27ba7e18)
+- **apt-cache**: Ein APT-Cache, den eine Gruppen-Regel nutzt, lässt sich nicht mehr löschen, und eine Regel ohne gültigen Cache meldet einen Fehler statt Erfolg (8311ce75)
+- **deep-scan**: scheitert ein Prüfschritt, entsteht kein „sauberer“ Bericht mehr; die früheren Befunde bleiben und der Job nennt den Schritt (f35a4ec1)
+- **demo**: die öffentliche demo zeigt einen eingerichteten cve-scanner statt eines fehlenden (8d3462fe)
+- **docker**: Beim Container-Update bleiben mit --mount eingebundene Ordner, tmpfs und Volume-Optionen erhalten (99dab60e)
+- **docker**: Container mit --rm werden beim automatischen Update nicht mehr gelöscht, sondern mit Hinweis ausgelassen (cec1c866)
+- **docker**: Ist Docker vorübergehend nicht lesbar, bleiben Bestand und CVE-Funde stehen; ein entfernter oder abgeschalteter Dienst räumt sie ab (e97fce94)
+- **docker**: auch Portbereiche wie 8080-8081 zählen jetzt als an der Firewall vorbei erreichbar und werden bei den CVEs bewertet (7afdb84c)
+- **firewall**: Wechselst du den SSH-Port des LCM-Hosts, bleiben Oberfläche und Agent-Port erreichbar (867d3911)
+- **firewall**: eine geleerte IP-Allowlist sperrt dich nicht mehr vom Server aus (38e408f8)
+- **frühwarnung**: die Online-Abfrage holt jetzt alle Seiten der Antwort, statt lange Trefferlisten abzuschneiden und offene Befunde als behoben zu melden (4e887e64)
+- **neustart**: Ein Neustart gilt erst als gelungen, wenn der Server wirklich neu gestartet hat (b1530fed)
+- **pakete**: Eingefrorene Versionen bleiben bei jedem Update eingefroren und halten andere Updates nicht auf (cdc56c3b)
+- **probe**: ein Update des Mess-Werkzeugs löscht deine eigene Dienstdatei nicht mehr (2eb26620)
+- **protokolle**: Job-Ausgaben, SSH-Protokoll und Audit-Log verdecken Passwörter und Schlüssel aus eigenen Befehlen, auch in JSON und Optionen wie --client-secret (d0ac4b67)
+- **regeln**: Gruppen-Regeln für Sicherung und Bereinigung lassen sich nicht mehr anlegen, und vorhandene melden beim Lauf, dass sie nichts ausführen, statt Erfolg (7736050c)
+- **sammel-update**: Die Live-Meldung zum Sammel-Update nennt keine Serverzahlen mehr, nur noch ob eines läuft (b852ccc5)
+- **schlüssel**: bricht rotate-db-key ab, geht der neue Schlüssel nicht mehr verloren, er liegt dann als lcm.key.new im Datenverzeichnis (9e3f23f9)
+- **server**: Agent-Server lassen sich mit Bereinigung entfernen, und LCM löscht dabei nur Konten, die es dort verteilt hat (e2505ff3)
+- **server**: Verbindet ein Gruppenverwalter einen Server mit einer anderen Maschine neu, gibt ein Admin die System-Benutzer erneut frei; ein neues Agent-Token stellt dort nur noch ein Admin aus (dcaf5182)
+- **server**: Ändert oder verbindet ein Gruppenverwalter einen Server, verrät LCM keine fremden Adressen und überschreibt keine zwischenzeitlichen Änderungen (17d9ebaa)
+- **speicher**: Ein nicht aktiver RAID-Verbund gilt als Ausfall statt als gesund, und Container melden die Verbünde ihres Wirts nicht mehr (a0c9ce36)
+- **ssh**: Scheitert ein Wechsel des SSH-Ports, stellt LCM SSH und Firewall zurück und meldet, was offen geblieben ist (7d19edeb)
+- **subscription**: ein gescheitertes erneutes Einrichten lässt deinen Enterprise-Zugang bestehen (960f28e1)
+- **zeitpläne**: Nach einem Datenbankfehler beim Neuladen bleiben die Zeitpläne aktiv, und LCM holt das Neuladen nach (7648d7de)
+
+### 🔧 Sonstiges
+
+- **deps**: ws auf 8.23.4 anheben, behebt zwei gemeldete Lücken im Testwerkzeug (e917e895)
+- **release**: Hinweise zu 2.5.6, eingeschränkte Server mit eingefrorenen Versionen neu verbinden (d5089dae)
+- **ui**: Zwei Browser-Tests warten auf den fertigen Zustand und stellen ihre Einstellungen zuverlässig zurück (51d9d01b)
+
 ## v2.5.5 - 2026-12-30
 
 ### 🚀 Features
