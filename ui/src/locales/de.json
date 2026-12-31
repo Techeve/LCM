@@ -1912,6 +1912,7 @@
           "other": "Netzbereiche gespeichert, {count} Agenten getrennt"
         },
         "lockoutHelp": "Trage deine Adresse oder das Netz, in dem sie liegt, in die Liste ein.",
+        "missingFamily": "In der Liste steht keine {family}-Adresse. Wer LCM über {family} erreicht, wird abgewiesen. Ist LCM auch über {family} erreichbar, trage dieses Netz mit ein.",
         "agentsDialog": {
           "heading": "Verbundene Agenten werden getrennt",
           "message": {

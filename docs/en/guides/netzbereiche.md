@@ -62,6 +62,15 @@ networks.
   them. They can only reconnect once their address is allowed.
 - **MCP:** The range applies from the next request.
 
+### IPv4 and IPv6
+
+If LCM is reachable over IPv4 **and** IPv6, browsers, agents and MCP clients choose the
+path anew for every connection. If the list contains only one of the two address
+families, LCM rejects connections over the other one, including your own. The interface
+points this out while you edit the list. In that case enter both networks, for example
+`192.168.1.0/24` and `fd00:1::/64`. The word `private` covers private networks of both
+families.
+
 ## In `config.json`
 
 The lists are also in `config.json`, in step with the interface

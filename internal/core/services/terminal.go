@@ -322,27 +322,33 @@ type ConsoleLogin struct {
 type terminalTicket struct {
 	login    ConsoleLogin
 	serverID uint
-	// clientIP ist die Adresse, die die Fahrkarte geholt hat. Nur sie darf
-	// sie einlösen - eine mitgelesene Fahrkarte nützt von woanders nichts.
-	clientIP string
+	// viaCookie: Der Browser meldet sich per Cookie an und schickt es auch beim
+	// Verbinden mit. Dann löst nur dieselbe Sitzung die Fahrkarte ein - eine
+	// mitgelesene nützt woanders nichts.
+	viaCookie bool
 }
 
 func NewTerminalTickets() *TerminalTickets {
 	return &TerminalTickets{store: newTicketStore[terminalTicket]()}
 }
 
-// Issue stellt eine Fahrkarte für eine Anmeldung und einen Server aus,
-// gebunden an die Client-Adresse, die sie geholt hat.
-func (t *TerminalTickets) Issue(login ConsoleLogin, serverID uint, clientIP string) (string, error) {
-	return t.store.issue(terminalTicket{login: login, serverID: serverID, clientIP: clientIP})
+// Issue stellt eine Fahrkarte für eine Anmeldung und einen Server aus.
+// viaCookie sagt, ob die Anmeldung per Cookie kam.
+func (t *TerminalTickets) Issue(login ConsoleLogin, serverID uint, viaCookie bool) (string, error) {
+	return t.store.issue(terminalTicket{login: login, serverID: serverID, viaCookie: viaCookie})
 }
 
-// Redeem löst eine Fahrkarte ein. Sie gilt genau einmal, nur für den
-// Server, für den sie ausgestellt wurde, und nur von der Adresse, die sie
-// geholt hat. Ob die Anmeldung noch gilt, prüft der Aufrufer.
-func (t *TerminalTickets) Redeem(token string, serverID uint, clientIP string) (ConsoleLogin, bool) {
+// Redeem löst eine Fahrkarte ein. Sie gilt genau einmal und nur für den Server,
+// für den sie ausgestellt wurde. sessionID ist die Sitzung, die beim Verbinden
+// mitkam ("" = keine); bei einer Anmeldung per Cookie muss es dieselbe sein. Ob
+// die Anmeldung noch gilt, prüft der Aufrufer.
+//
+// An die Client-Adresse ist sie nicht gebunden: Bei IPv4 und IPv6 nebeneinander
+// wählt der Browser den Weg je Verbindung, die Adresse wechselt also zwischen
+// Holen und Einlösen.
+func (t *TerminalTickets) Redeem(token string, serverID uint, sessionID string) (ConsoleLogin, bool) {
 	ticket, ok := t.store.redeem(token, func(tk terminalTicket) bool {
-		return tk.serverID == serverID && tk.clientIP == clientIP
+		return tk.serverID == serverID && (!tk.viaCookie || tk.login.Credential == sessionID)
 	})
 	return ticket.login, ok
 }

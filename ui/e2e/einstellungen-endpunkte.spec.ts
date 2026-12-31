@@ -338,6 +338,16 @@ test.describe('Zugriff: Netzbereiche je Dienst', () => {
     expect(gesendet).toBe(false);
   });
 
+  test('fehlt eine Adressart ganz, weist die Gruppe vor dem Speichern darauf hin', async ({ page }) => {
+    const mcp = await oeffneGruppe(page, 'mcp');
+    const netze = mcp.getByRole('textbox', { name: 'Erlaubte Netze' });
+    const hinweis = mcp.getByText('In der Liste steht keine IPv6-Adresse.', { exact: false });
+    await netze.fill('10.0.0.0/8');
+    await expect(hinweis).toBeVisible();
+    await netze.fill('10.0.0.0/8\nfd00::/8');
+    await expect(hinweis).toHaveCount(0);
+  });
+
   test('ein engerer Agent-Bereich fragt vor dem Trennen verbundener Agenten und bestätigt mit confirm', async ({ page }) => {
     const bodies: Array<{ allowed: string[]; confirm: boolean }> = [];
     await page.route('**/api/v1/system/network/agent', async (route) => {

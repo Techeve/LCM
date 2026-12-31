@@ -65,6 +65,15 @@ Das Recht dazu, `system:endpoints`, hat nur ein **Admin**. Weder ein Manager mit
   erlaubt ist.
 - **MCP:** Der Bereich gilt ab der nächsten Anfrage.
 
+### IPv4 und IPv6
+
+Ist LCM über IPv4 **und** IPv6 erreichbar, wählen Browser, Agent und MCP-Client den
+Weg bei jeder Verbindung neu. Steht in der Liste nur eine der beiden Adressarten, weist
+LCM Verbindungen über die andere ab, auch deine eigenen. Die Oberfläche weist beim
+Eintragen darauf hin. Trage in diesem Fall beide Netze ein, zum Beispiel
+`192.168.1.0/24` und `fd00:1::/64`. Das Wort `private` deckt private Netze beider
+Adressarten ab.
+
 ## In der `config.json`
 
 Die Listen stehen auch in der `config.json`, im Gleichklang mit der Oberfläche

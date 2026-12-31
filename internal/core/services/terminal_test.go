@@ -105,14 +105,14 @@ func TestFahrkarteGiltNurEinmal(t *testing.T) {
 	tickets := services.NewTerminalTickets()
 
 	login := services.ConsoleLogin{UserID: 3, Credential: "sitzung"}
-	token, err := tickets.Issue(login, 7, "203.0.113.9")
+	token, err := tickets.Issue(login, 7, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := tickets.Redeem(token, 7, "203.0.113.9"); !ok || got != login {
+	if got, ok := tickets.Redeem(token, 7, ""); !ok || got != login {
 		t.Fatalf("erstes Einlösen fehlgeschlagen: login=%+v ok=%v", got, ok)
 	}
-	if _, ok := tickets.Redeem(token, 7, "203.0.113.9"); ok {
+	if _, ok := tickets.Redeem(token, 7, ""); ok {
 		t.Error("die Fahrkarte wurde ein zweites Mal angenommen")
 	}
 }
@@ -123,15 +123,15 @@ func TestFahrkarteGiltNurEinmal(t *testing.T) {
 func TestFahrkarteGiltNurFuerIhrenServer(t *testing.T) {
 	tickets := services.NewTerminalTickets()
 
-	token, err := tickets.Issue(services.ConsoleLogin{UserID: 1}, 7, "203.0.113.9")
+	token, err := tickets.Issue(services.ConsoleLogin{UserID: 1}, 7, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := tickets.Redeem(token, 8, "203.0.113.9"); ok {
+	if _, ok := tickets.Redeem(token, 8, ""); ok {
 		t.Error("die Fahrkarte galt für einen fremden Server")
 	}
 	// Und sie ist dadurch nicht verbraucht - der richtige Server geht noch.
-	if _, ok := tickets.Redeem(token, 7, "203.0.113.9"); !ok {
+	if _, ok := tickets.Redeem(token, 7, ""); !ok {
 		t.Error("ein Fehlversuch auf einem fremden Server hat die Fahrkarte entwertet")
 	}
 }
@@ -139,7 +139,7 @@ func TestFahrkarteGiltNurFuerIhrenServer(t *testing.T) {
 // TestUnbekannteFahrkarteWirdAbgewiesen: die Gegenprobe zum Raten.
 func TestUnbekannteFahrkarteWirdAbgewiesen(t *testing.T) {
 	tickets := services.NewTerminalTickets()
-	if _, ok := tickets.Redeem("ausgedacht", 1, "203.0.113.9"); ok {
+	if _, ok := tickets.Redeem("ausgedacht", 1, ""); ok {
 		t.Error("eine erfundene Fahrkarte wurde angenommen")
 	}
 }
@@ -154,19 +154,31 @@ func TestKonsolenRechtIstNichtImVerwalterRecht(t *testing.T) {
 	}
 }
 
-// TestFahrkarteGiltNurVonIhrerAdresse: Eine mitgelesene Fahrkarte (Proxy-Log,
-// Schulterblick) nützt von einem anderen Rechner aus nichts.
-func TestFahrkarteGiltNurVonIhrerAdresse(t *testing.T) {
+// TestFahrkarteMitCookieVerlangtDieselbeSitzung: Eine mitgelesene Fahrkarte
+// (Proxy-Log, Schulterblick) nützt ohne die Sitzung nichts. Ohne Cookie kann der
+// Browser beim Verbinden keine Sitzung zeigen, dort zählt die Fahrkarte allein.
+func TestFahrkarteMitCookieVerlangtDieselbeSitzung(t *testing.T) {
 	tickets := services.NewTerminalTickets()
-	token, err := tickets.Issue(services.ConsoleLogin{UserID: 1}, 7, "203.0.113.9")
-	if err != nil {
-		t.Fatal(err)
+	login := services.ConsoleLogin{UserID: 1, Credential: "sitzung-a"}
+	issue := func(viaCookie bool) string {
+		token, err := tickets.Issue(login, 7, viaCookie)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
 	}
-	if _, ok := tickets.Redeem(token, 7, "198.51.100.7"); ok {
-		t.Error("die Fahrkarte galt von einer fremden Adresse")
+
+	token := issue(true)
+	for _, session := range []string{"", "sitzung-b"} {
+		if _, ok := tickets.Redeem(token, 7, session); ok {
+			t.Errorf("mit Sitzung %q angenommen", session)
+		}
 	}
-	if _, ok := tickets.Redeem(token, 7, "203.0.113.9"); !ok {
-		t.Error("von der eigenen Adresse muss sie gelten")
+	if _, ok := tickets.Redeem(token, 7, "sitzung-a"); !ok {
+		t.Error("die eigene Sitzung muss gelten")
+	}
+	if _, ok := tickets.Redeem(issue(false), 7, ""); !ok {
+		t.Error("ohne Cookie muss die Fahrkarte allein gelten")
 	}
 }
 

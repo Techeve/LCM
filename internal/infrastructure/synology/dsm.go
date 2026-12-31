@@ -103,9 +103,14 @@ func New(cfg Config) *Client {
 		},
 	}
 	return &Client{
-		base: fmt.Sprintf("https://%s:%d/webapi/", cfg.Host, port),
+		base: "https://" + hostPort(cfg.Host, port) + "/webapi/",
 		http: &http.Client{Transport: tr, Timeout: requestTimeout, CheckRedirect: sameDeviceOnly},
 	}
+}
+
+// hostPort setzt eine IPv6-Adresse in Klammern, ob sie schon welche hat oder nicht.
+func hostPort(host string, port int) string {
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 }
 
 // sameDeviceOnly folgt Weiterleitungen nur auf demselben Gerät und nur über
@@ -150,7 +155,7 @@ func probeFingerprint(ctx context.Context, host string, port int) (string, error
 		port = DefaultPort
 	}
 	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // genau dieser Aufruf HOLT den Fingerprint
-	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	addr := hostPort(host, port)
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return "", fmt.Errorf("verbindung zu %s: %w", addr, err)

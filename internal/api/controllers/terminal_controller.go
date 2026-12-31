@@ -78,7 +78,8 @@ func (ctrl *TerminalController) Ticket(c fiber.Ctx) error {
 	if err != nil {
 		return mapServerError(err)
 	}
-	token, err := ctrl.tickets.Issue(consoleLogin(c), id, middlewares.ClientIP(c))
+	viaCookie := middlewares.CurrentSessionTransport(c) == services.TransportCookie
+	token, err := ctrl.tickets.Issue(consoleLogin(c), id, viaCookie)
 	if err != nil {
 		return errTerminalTicketFailed
 	}
@@ -103,7 +104,8 @@ type wsMessage struct {
 //
 // Der Endpunkt läuft OHNE die übliche Anmelde-Middleware: Die Fahrkarte ist
 // hier der Nachweis - einmalig, dreißig Sekunden gültig, an genau diesen
-// Server, die Client-Adresse und die Anmeldung gebunden, die sie geholt hat.
+// Server und die Anmeldung gebunden, die sie geholt hat. Kam die per Cookie,
+// muss es beim Verbinden wieder mitkommen.
 // Anmeldung, Recht und Sichtbarkeit werden beim Einlösen frisch geprüft und
 // danach, solange die Konsole offen ist (siehe terminal_access.go).
 func (ctrl *TerminalController) Connect(c fiber.Ctx) error {
@@ -111,7 +113,7 @@ func (ctrl *TerminalController) Connect(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	login, ok := ctrl.tickets.Redeem(c.Query("ticket"), id, middlewares.ClientIP(c))
+	login, ok := ctrl.tickets.Redeem(c.Query("ticket"), id, middlewares.CurrentSessionID(c))
 	if !ok {
 		return rejectTicket(c)
 	}

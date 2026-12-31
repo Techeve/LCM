@@ -104,7 +104,9 @@ brute-force counter, so switching endpoints does not bypass the lockout.
 
 Failed attempts are counted on **two** keys simultaneously:
 
-- **per client IP** (threshold 5) - stops rapid guessing from a single source;
+- **per client IP** (threshold 5) - stops rapid guessing from a single source.
+  With IPv6, the `/64` counts as well (threshold 15), because one connection has a vast
+  number of addresses there;
 - **per account** (threshold 15) - stops password spraying distributed across many
   IPs that would deliberately evade the IP lockout. The higher threshold and the
   capped lockout duration prevent an attacker from cheaply locking out a
@@ -206,7 +208,9 @@ ways. Sessions also end on deactivation and role change.
 **WebSockets.** A browser cannot set a header on a WebSocket. The event channel
 (`GET /api/v1/events`) and the console therefore connect with a **one-time ticket**
 (`POST /api/v1/events/ticket` and `.../terminal/ticket`): valid for 30 seconds, exactly once,
-bound to user and session (console: server and client address). The event channel keeps
+bound to user and session, for the console also to the server. With `cookie`, the console also
+requires the cookie of the same session when connecting. No ticket is bound to the client
+address, which can switch between IPv4 and IPv6. The event channel keeps
 checking the session on a timer (without extending it), limits connections per session,
 checks the origin, and closes on sign-out - the same for both ways. Scripts connect with
 `X-API-Key`. The access log redacts the value of `ticket`.

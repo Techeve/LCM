@@ -128,3 +128,30 @@ func TestLoginGuardUncountWithoutFails(t *testing.T) {
 		t.Errorf("%d Einträge nach einer Anmeldung ohne Fehlversuch", len(g.state))
 	}
 }
+
+// Eine schon gesperrte Adresse darf den Zähler ihres Netzes nicht weiter füllen,
+// sonst sperrte ein einzelnes Gerät alle anderen aus.
+func TestGesperrteAdresseSperrtNichtIhrNetz(t *testing.T) {
+	g := newLoginGuard()
+	for range 100 {
+		g.beginAll(sourceLimits("ip:", "2001:db8::1"))
+	}
+	if locked, _ := g.blocked("ip:2001:db8::1"); !locked {
+		t.Fatal("die Adresse selbst ist nicht gesperrt")
+	}
+	if locked, _ := g.beginAll(sourceLimits("ip:", "2001:db8::2")); locked {
+		t.Error("eine andere Adresse im selben Netz ist gesperrt")
+	}
+}
+
+// Gelungene Anmeldungen zählen auch für das Netz nicht.
+func TestGelungeneAnmeldungenSperrenDasNetzNicht(t *testing.T) {
+	g := newLoginGuard()
+	for range 3 * maxNetworkFails {
+		source := sourceLimits("ip:", "2001:db8::1")
+		if locked, _ := g.beginAll(source); locked {
+			t.Fatal("trotz gelungener Anmeldungen gesperrt")
+		}
+		g.uncountAll(source)
+	}
+}

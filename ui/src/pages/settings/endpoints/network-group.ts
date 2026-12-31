@@ -11,7 +11,7 @@ import { I18nController } from '../../../lib/controllers';
 import { errorText, t } from '../../../lib/i18n';
 import { unsaved } from '../../../lib/unsaved';
 import { settingsStyles } from '../system/settings-styles';
-import { MAX_NETWORK_ENTRIES, formatNetworks, networkFailure, networkProblem, parseNetworks, sameNetworks } from './network-model';
+import { MAX_NETWORK_ENTRIES, formatNetworks, missingFamily, networkFailure, networkProblem, parseNetworks, sameNetworks } from './network-model';
 
 /**
  * <lcm-network-group endpoint="ui" .state=${…}> – die erlaubten Netzbereiche eines Dienstes mit eigenem Speichern.
@@ -137,6 +137,12 @@ export class LcmNetworkGroup extends LitElement {
       : t('settings.endpoint.net.tooMany', { max: MAX_NETWORK_ENTRIES });
   }
 
+  #familyNotice(): TemplateResult | typeof nothing {
+    const family = missingFamily(parseNetworks(this._list));
+    if (!family) return nothing;
+    return html`<lcm-notice tone="warn" data-field="missing-family">${t('settings.endpoint.net.missingFamily', { family })}</lcm-notice>`;
+  }
+
   #agentsDialog(): TemplateResult {
     const agents = this._agents ?? [];
     const impacts: Impact[] = agents.map((agent) => ({ label: agent.name || agent.id, value: agent.address || t('settings.endpoint.net.agentsDialog.unknownAddress'), tone: 'warn' }));
@@ -179,6 +185,7 @@ export class LcmNetworkGroup extends LitElement {
         .value=${this._list}
         @lcm-input=${(e: CustomEvent<{ value: string }>) => ((this._list = e.detail.value), (this._saved = ''), (this._error = ''))}
       ></lcm-textarea>
+      ${this.#familyNotice()}
       ${client
         ? html`<p class="muted">
             ${t('settings.endpoint.net.yourAddress')}: <span class="mono" data-field="client-address">${client}</span>

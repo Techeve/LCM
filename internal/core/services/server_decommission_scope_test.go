@@ -51,6 +51,7 @@ func TestAbbauNurMitAllenGruppen(t *testing.T) {
 			for _, name := range tc.others {
 				addToGroup(name)
 			}
+			env.Prov.WaitReconcilesForTest() // der Abgleich nach AssignServer läuft im Hintergrund
 			env.Dialer.Commands = nil
 
 			_, err := env.Servers.Decommission(tc.scope, id, "mia", services.DecommissionOptions{PurgeTarget: true})
