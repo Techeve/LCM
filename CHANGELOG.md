@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.5.7-beta.1 - 2026-12-31
+
+### 🐛 Bugfixes
+
+- **anmeldung**: Die Anmeldebremse greift auch, wenn Fehlversuche von wechselnden IPv6-Adressen kommen (7732943a)
+- **konsole**: Das Terminal öffnet sich auch, wenn LCM über IPv4 und IPv6 zugleich erreichbar ist (674353e5)
+- **mcp**: Die MCP-Schnittstelle startet auch, wenn LCM an eine IPv6-Adresse gebunden ist (9b7e5d40)
+- **netzbereiche**: LCM weist darauf hin, wenn in den erlaubten Netzen IPv4 oder IPv6 ganz fehlt (3de0cd65)
+- **synology**: Synology-Geräte lassen sich auch über eine IPv6-Adresse anbinden (58450396)
+
+### 🔧 Sonstiges
+
+- **release**: Hinweise zu 2.5.7 ergänzt (50f4634f)
+- **server**: Der Abbau-Test wartet auf den Abgleich im Hintergrund (6a91caf4)
+
 ## v2.5.6 - 2026-12-31
 
 ### 🐛 Bugfixes
