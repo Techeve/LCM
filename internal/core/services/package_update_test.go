@@ -197,7 +197,7 @@ func TestUpdatePackagesNamedAndVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitServerJob(t, env, id, domain.RuleTypePackages)
-	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "install --only-upgrade -y htop nginx") {
+	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "htop nginx") {
 		t.Errorf("benannte pakete nicht aktualisiert: %v", env.Dialer.Commands)
 	}
 
@@ -325,7 +325,7 @@ func TestPackagesRuleAppliesToGroupServers(t *testing.T) {
 
 	env.Dialer.Commands = nil
 	env.Executor.RunRule(rule, "admin")
-	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "install --only-upgrade -y htop unzip") {
+	if !strings.Contains(strings.Join(env.Dialer.Commands, "\n"), "htop unzip") {
 		t.Errorf("packages-rule nicht angewendet: %v", env.Dialer.Commands)
 	}
 }

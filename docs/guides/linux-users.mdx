@@ -43,10 +43,18 @@ Der Hinweis steht am Server im Reiter **Benutzer**, sobald die System-Gruppe
 Linux-Benutzer hat. **Freigeben** kann nur ein Admin; die Rückfrage nennt die
 Konten, die dadurch auf den Server kommen. Die Freigabe steht im Audit-Log.
 
-Das gilt für jeden Weg des Anbindens, beim Agent auch für das Konto, das für
-einen noch nie verbundenen Agent ein neues Token erzeugt. Von einem Admin
-angebundene Server und alle Server, die es vor dieser Änderung schon gab,
-brauchen keine Freigabe.
+Das gilt für jeden Weg des Anbindens. Verbindet jemand ohne Admin-Rolle einen
+Server **neu** und ist der Host-Key ein anderer, gilt er als andere Maschine,
+und die Freigabe ist wieder nötig.
+
+Ein neues **Agent-Token** kann ebenfalls eine andere Maschine anbinden. Ohne
+Admin-Rolle gibt es das Token für einen verbundenen, freigegebenen Server
+deshalb nur, solange die System-Gruppe keine Linux-Benutzer hat; die Freigabe
+ist danach wieder nötig. Hat sie welche, stellt ein Admin das Token aus. Auf
+Proxmox verteilt LCM keine Konten, dort gibt es das Token immer.
+
+Von einem Admin angebundene Server und alle Server, die es vor dieser Änderung
+schon gab, brauchen sonst keine Freigabe.
 
 ## Berechtigungsprofile
 
@@ -570,6 +578,20 @@ und versucht es erneut. Systemkonten (UID unter `UID_MIN`) werden weder
 gelöscht noch abgelaufen gesetzt. Wird ein Server mit Bereinigung entfernt und
 ein verteiltes Konto lässt sich nicht entfernen, bleibt der Server samt
 LCM-Zugang bestehen.
+
+Die Bereinigung gibt es auch für **Agent-Server**: LCM entfernt die verteilten
+Konten, ihre sudoers-Dateien und die Profile über den Agent, der dafür verbunden
+sein muss. Der Agent selbst bleibt, entferne ihn auf dem Server mit
+`lcm-agent uninstall`. Ohne Bereinigung bleiben die verteilten Konten samt
+Schlüsseln, Passwörtern und sudo-Rechten auf dem Server.
+
+Die Bereinigung entfernt nur Konten, die LCM dort verteilt hat. Auf Servern, auf
+denen es keine Konten verteilt (Proxmox, MikroTik RouterOS, Synology DSM),
+bleiben die zugeordneten stehen. Ist der Benutzer-Sync eines Servers
+abgeschaltet, entfernt LCM nur Konten mit einer Spur von sich: Schlüsselblock in
+`authorized_keys`, `/etc/sudoers.d/lcm-<name>` oder eine Profilgruppe. Die
+übrigen bleiben und LCM nennt sie nach dem Entfernen. Das trifft auch gesperrte
+Konten, ihnen hat die Sperre die Spuren schon genommen.
 
 ## Typischer Ablauf
 

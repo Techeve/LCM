@@ -108,6 +108,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	settingsSvc.WithIPAllowlistUsage(func(id uint) []string {
 		return services.IPAllowlistUsage(serverRepo, groupRepo, id)
 	})
+	settingsSvc.WithIPAllowlistSSHUsage(func(id uint) []string {
+		return services.IPAllowlistSSHUsage(serverRepo, id)
+	})
+	settingsSvc.WithAptCacheUsage(func(id uint, only bool) ([]string, error) {
+		return services.AptCacheUsage(groupRepo, id, only)
+	})
 	servers := services.NewServerService(serverRepo, jobs, audit, cipher, dialer).WithRecorder(recorder).WithLinux(linuxRepo).WithGroups(groupRepo).WithScanner(scanner).WithSettings(settingsRepo).
 		WithOnboardingKey(settingsSvc.OnboardingPrivateKey).WithKnownRepos(knownRepoRepo).WithIPAllowlists(settingsSvc.ExpandIPAllowlists).
 		WithAptCacheURL(settingsSvc.AptCacheURL)

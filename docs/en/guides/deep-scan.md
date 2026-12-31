@@ -47,6 +47,9 @@ needrestart on Alpine - that is reported).
 
 The Deep Scan is read-only and therefore also works in restricted-sudo mode.
 
+If a check step fails, there is no new report: the job fails and names the step,
+and the previous findings stay.
+
 ## Result
 
 The **Deep scan** tab shows the hardening index, the kernel-related CVEs and the

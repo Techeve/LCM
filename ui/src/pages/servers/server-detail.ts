@@ -620,8 +620,11 @@ export class ServerDetail extends LitElement {
     this._busy = true;
     this._dialogError = '';
     try {
-      await serversApi.decommission(server.id, this._purge);
+      const result = await serversApi.decommission(server.id, this._purge);
       toast({ tone: 'ok', title: t('servers.remove.done', { name: server.name }) });
+      if (result.kept_accounts?.length) {
+        toast({ tone: 'warn', title: t('servers.remove.purge.kept'), message: result.kept_accounts.join(', '), duration: 0 });
+      }
       this._remove = false;
       refreshServer(server.id);
       void router.navigate('/servers');
@@ -630,6 +633,22 @@ export class ServerDetail extends LitElement {
     } finally {
       this._busy = false;
     }
+  }
+
+  /**
+   * Beim Agent bleibt der Zugang: Die Bereinigung trifft Konten und Profile. Was auf dem Server zurückbleibt, steht offen
+   * im Dialog und nicht in der Blase des Schalters, denn das Entfernen lässt sich nicht zurücknehmen.
+   */
+  #renderPurgeSwitch(server: ServerItem): TemplateResult {
+    const agent = server.transport === 'agent';
+    const on = t(agent ? 'servers.remove.purge.agentOn' : 'servers.remove.purge.on');
+    const off = t(agent ? 'servers.remove.purge.agentOff' : 'servers.remove.purge.off');
+    return html`<lcm-switch
+      label=${t(agent ? 'servers.remove.purge.agentLabel' : 'servers.remove.purge.label')}
+      description=${this._purge ? on : off}
+      .checked=${this._purge}
+      @lcm-change=${(e: CustomEvent<{ checked: boolean }>) => (this._purge = e.detail.checked)}
+    ></lcm-switch>`;
   }
 
   #renderRemoveDialog(server: ServerItem): TemplateResult {
@@ -648,7 +667,7 @@ export class ServerDetail extends LitElement {
       @lcm-cancel=${() => (this._remove = false)}
       @lcm-confirm=${() => void this.#confirmRemove(server)}
     >
-      <lcm-switch label=${t('servers.remove.purge.label')} on-text=${t('servers.remove.purge.on')} off-text=${t('servers.remove.purge.off')} .checked=${this._purge} @lcm-change=${(e: CustomEvent<{ checked: boolean }>) => (this._purge = e.detail.checked)}></lcm-switch>
+      ${this.#renderPurgeSwitch(server)}
     </lcm-dialog>`;
   }
 

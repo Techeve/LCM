@@ -70,6 +70,11 @@ func (s *SettingsService) SaveIPAllowlist(in domain.IPAllowlist, actor string) (
 		return nil, err
 	}
 	in.Entries = strings.Join(entries, "\n")
+	if len(entries) == 0 && s.ipAllowlistSSHUsage != nil {
+		if servers := s.ipAllowlistSSHUsage(in.ID); len(servers) > 0 {
+			return nil, &AllowlistRestrictsSSHError{Servers: servers}
+		}
+	}
 
 	// Namens-Eindeutigkeit vorab prüfen (klare Meldung statt DB-Constraint).
 	if existing, err := s.ipAllowlists.FindByName(in.Name); err == nil && existing.ID != in.ID {
@@ -95,6 +100,14 @@ func (s *SettingsService) SaveIPAllowlist(in domain.IPAllowlist, actor string) (
 	}
 	s.audit.Log(actor, "settings.ip-allowlist.update", "ip_allowlist", existing.ID, allowlistAuditDetail(existing.Name, existing.Entries))
 	return existing, nil
+}
+
+// AllowlistRestrictsSSHError: Die Liste soll geleert werden, beschränkt aber
+// noch die SSH-Freigabe dieser Server.
+type AllowlistRestrictsSSHError struct{ Servers []string }
+
+func (e *AllowlistRestrictsSSHError) Error() string {
+	return "die IP-Allowlist beschränkt eine SSH-Freigabe und darf nicht leer sein: " + strings.Join(e.Servers, ", ")
 }
 
 // ErrAllowlistInUse: die Allowlist wird von Firewall-Regeln referenziert -
@@ -142,11 +155,30 @@ func serverAllowlistRefs(servers *repositories.ServerRepository, id uint) []stri
 		if port, ok := portUsingAllowlist(firewallRulesFromServer(&all[i]), id); ok {
 			refs = append(refs, fmt.Sprintf("Server %q (Firewall-Regel Port %d)", all[i].Name, port))
 		}
-		if containsUint(parseSSHSources(all[i].FirewallSSHSources).AllowlistIDs, id) {
+		if restrictsSSH(&all[i], id) {
 			refs = append(refs, fmt.Sprintf("Server %q (SSH-Freigabe)", all[i].Name))
 		}
 	}
 	return refs
+}
+
+// IPAllowlistSSHUsage nennt die Server, deren SSH-Freigabe die Liste beschränkt.
+func IPAllowlistSSHUsage(servers *repositories.ServerRepository, id uint) []string {
+	all, err := servers.FindAll(repositories.ScopeAll())
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for i := range all {
+		if restrictsSSH(&all[i], id) {
+			names = append(names, all[i].Name)
+		}
+	}
+	return names
+}
+
+func restrictsSSH(server *domain.Server, id uint) bool {
+	return containsUint(parseSSHSources(server.FirewallSSHSources).AllowlistIDs, id)
 }
 
 func ruleAllowlistRefs(groups *repositories.GroupRepository, id uint) []string {

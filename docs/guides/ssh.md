@@ -544,9 +544,10 @@ Schlüssel (Variante 1). LCM installiert `sudo` dann selbst.
 ### Alpine (3.22 bis 3.24) - teilweise getestet
 
 **Stand:** Alpine 3.23 getestet am 26.11.2026 mit Root-Passwort-Login, in beiden Modi:
-Aufnahme, Scan, Update und Firewall liefen. Die **Paket-Fixierung wirkt nicht**: `apk`
-kennt kein „hold“. LCM meldet das im Job-Protokoll, der Job endet trotzdem
-erfolgreich. Alpine 3.22 und 3.24 sind nicht getestet.
+Aufnahme, Scan, Update und Firewall liefen. Zur Paket-Fixierung: `apk` kennt kein
+„hold“. Updates aller Pakete über LCM lassen eingefrorene aus, ein gezieltes Update
+eines anderen Pakets kann ein eingefrorenes aber als Abhängigkeit mitziehen.
+Alpine 3.22 und 3.24 sind nicht getestet.
 
 **Ausgangslage:** BusyBox und OpenRC. Der SSH-Dienst gehört nicht zwingend zur
 Installation (`apk add openssh`, `rc-update add sshd`, `rc-service sshd start`).

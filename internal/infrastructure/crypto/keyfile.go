@@ -3,6 +3,7 @@ package crypto
 import (
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,10 @@ import (
 
 // KeyFileName ist der Dateiname des Master-Keys im Datenverzeichnis.
 const KeyFileName = "lcm.key"
+
+// PendingKeyFileName hält beim Schlüsselwechsel den neuen Schlüssel, bis er
+// lcm.key ersetzt.
+const PendingKeyFileName = KeyFileName + ".new"
 
 // EnvKeyName ist die Umgebungsvariable, die den Master-Key (base64)
 // alternativ zur Key-Datei bereitstellen kann.
@@ -103,6 +108,9 @@ func CredentialStale(source KeySource) bool {
 	return source == SourceFile && creds.Path(creds.MasterKey) != ""
 }
 
+// DecodeKeyFile liest den Inhalt einer lcm.key-Datei.
+func DecodeKeyFile(raw string) ([]byte, error) { return decodeKey(raw) }
+
 // decodeKey nimmt den Schlüssel so, wie er abgelegt wurde: base64 (Datei,
 // Umgebung) oder die rohen 32 Bytes (ein per `systemd-creds encrypt`
 // abgelegter Rohschlüssel).
@@ -127,10 +135,47 @@ func KeyFileContent(key []byte) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(key) + "\n")
 }
 
-// WriteKeyFile schreibt einen Master-Key base64-kodiert mit strikten
-// Rechten (0600) - die Datei gehört ausschließlich dem Service-User.
+// WriteKeyFile schreibt einen Master-Key atomar base64-kodiert mit strikten
+// Rechten (0600) - die Datei gehört ausschließlich dem Service-User. Schreibt
+// root, behält sie den Eigentümer der bisherigen Datei.
 func WriteKeyFile(path string, key []byte) error {
-	if err := os.WriteFile(path, KeyFileContent(key), 0o600); err != nil {
+	return writeKeyFile(path, path, key)
+}
+
+// WritePendingKey legt den neuen Schlüssel eines Wechsels neben lcm.key ab, mit
+// deren Eigentümer. Danach ist er auch nach einem Absturz noch da.
+func WritePendingKey(dataDir string, key []byte) error {
+	return writeKeyFile(filepath.Join(dataDir, PendingKeyFileName), filepath.Join(dataDir, KeyFileName), key)
+}
+
+// CommitPendingKey ersetzt lcm.key atomar durch den abgelegten neuen Schlüssel.
+func CommitPendingKey(dataDir string) error {
+	if err := os.Rename(filepath.Join(dataDir, PendingKeyFileName), filepath.Join(dataDir, KeyFileName)); err != nil {
+		return err
+	}
+	return syncDir(dataDir)
+}
+
+// writeKeyFile schreibt erst eine Zwischendatei und benennt sie nach path um.
+func writeKeyFile(path, owner string, key []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".lcm.key-*.tmp") // mit 0600
+	if err != nil {
+		return fmt.Errorf("master-key speichern: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // nach dem Umbenennen ohne Wirkung
+
+	_, err = tmp.Write(KeyFileContent(key))
+	err = errors.Join(err, tmp.Sync(), tmp.Close())
+	if err == nil {
+		err = keepOwner(owner, tmp.Name())
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err == nil {
+		err = syncDir(filepath.Dir(path))
+	}
+	if err != nil {
 		return fmt.Errorf("master-key speichern: %w", err)
 	}
 	return nil

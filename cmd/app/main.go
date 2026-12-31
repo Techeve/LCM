@@ -27,6 +27,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/gofiber/fiber/v3"
+	"gorm.io/gorm"
 
 	"LCM/internal/api/middlewares"
 	"LCM/internal/api/router"
@@ -42,6 +43,7 @@ import (
 	"LCM/internal/infrastructure/crypto"
 	"LCM/internal/infrastructure/notify"
 	"LCM/internal/infrastructure/registry"
+	"LCM/internal/infrastructure/runtimeenv"
 	"LCM/internal/infrastructure/sandbox"
 	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/infrastructure/tlsx"
@@ -144,7 +146,7 @@ func resolveDataDir(dataDir string) (string, error) {
 
 // rotateDBKey entschlüsselt die Datenbank mit dem aktuellen Master-Key
 // und verschlüsselt sie mit einem neu generierten - danach wird die
-// lcm.key-Datei atomar ersetzt.
+// lcm.key-Datei atomar ersetzt (rewriteWithNewKey).
 func rotateDBKey(configPath, dataDir string) error {
 	dataDir, err := resolveDataDir(dataDir)
 	if err != nil {
@@ -188,18 +190,40 @@ func rotateDBKey(configPath, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	if err := storage.RotateEncryptedFields(db, oldCipher, newCipher); err != nil {
+	if err := rewriteWithNewKey(db, dataDir, newKey, oldCipher, newCipher); err != nil {
 		return err
 	}
 	keyPath := filepath.Join(dataDir, crypto.KeyFileName)
-	if err := crypto.WriteKeyFile(keyPath, newKey); err != nil {
-		return fmt.Errorf("ACHTUNG: DB bereits mit neuem Key verschlüsselt, aber %s konnte nicht geschrieben werden: %w", keyPath, err)
-	}
 	fmt.Println(i18n.Tf(
 		"Master key rotated - all encrypted fields were re-encrypted with the new key from %s.",
 		"Master-Key rotiert - alle verschlüsselten Felder wurden mit dem neuen Key aus %s verschlüsselt.",
 		keyPath))
 	credentialHint(defaultCredstore)
+	return nil
+}
+
+// rewriteWithNewKey legt den neuen Schlüssel als lcm.key.new ab, schreibt die
+// Datenbank um und ersetzt erst dann lcm.key: So gibt es den Schlüssel zur
+// Datenbank zu jedem Zeitpunkt auf der Platte. Eine liegengebliebene
+// lcm.key.new wird hier überschrieben - openDatabase hat vorher belegt, dass
+// lcm.key passt.
+func rewriteWithNewKey(db *gorm.DB, dataDir string, newKey []byte, oldCipher, newCipher *crypto.Cipher) error {
+	keyPath := filepath.Join(dataDir, crypto.KeyFileName)
+	pendingPath := filepath.Join(dataDir, crypto.PendingKeyFileName)
+	if err := crypto.WritePendingKey(dataDir, newKey); err != nil {
+		return fmt.Errorf("%w - nichts geändert", err)
+	}
+	if err := storage.RotateEncryptedFields(db, oldCipher, newCipher); err != nil {
+		// Überflüssig ist der neue Schlüssel nur, wenn der alte noch liest.
+		if storage.CheckMasterKey(db, oldCipher) != nil {
+			return fmt.Errorf("%w - %s nicht löschen, womöglich gehört die Datenbank schon dazu", err, pendingPath)
+		}
+		return errors.Join(err, os.Remove(pendingPath))
+	}
+	if err := crypto.CommitPendingKey(dataDir); err != nil {
+		return fmt.Errorf("ACHTUNG: DB bereits mit neuem Key verschlüsselt, aber %s ließ sich nicht sicher in %s umbenennen: %w - liegt %s noch da, von Hand umbenennen",
+			pendingPath, keyPath, err, pendingPath)
+	}
 	return nil
 }
 
@@ -299,6 +323,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	if err != nil {
 		return err
 	}
+	warnLeftoverKey(dataDir)
 	if keySource == crypto.SourceGenerated {
 		fmt.Println(i18n.Tf(
 			"crypto: new master key created (%s) - keep it safe!",
@@ -441,6 +466,8 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	capabilityRepo := repositories.NewCapabilityRepository(db)
 	capabilityService := services.NewCapabilityService(capabilityRepo).WithNothingPending(serverRepo.NothingPending)
 	jobService.OnOutcome(capabilityService.RecordJob)
+	// Vor allem, was den LCM-Host sucht: Selbstupdate und Selbstaufnahme.
+	services.RecognizeOwnHost(serverRepo, runtimeenv.InContainer())
 	// Verwaiste Jobs des letzten Laufs aufräumen: nach einem Neustart kann
 	// kein Job mehr legitim "running" sein - hängengebliebene Einträge würden
 	// die Server-Sperre sonst für immer halten. VOR Scheduler-/API-Start.
@@ -607,6 +634,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	notificationService := services.NewNotificationService(notificationRepo, alertRepo, cipher, auditService)
 	alertService := services.NewAlertService(alertRepo, serverRepo, groupRepo, notificationService, auditService).
 		WithCVEWeightList(cveWeightList).WithCapabilities(capabilityRepo).WithEvents(eventBus)
+	alertService.ReleaseInterruptedNotifications()
 	// action_failed: Wechsel der Betriebsfähigkeit lösen den Alarm sofort aus,
 	// nicht erst im 30-Minuten-Lauf.
 	capabilityService.OnTransition(alertService.OnCapabilityTransition)
@@ -811,6 +839,12 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	// Löschsperre: eine referenzierte Allowlist ist nicht löschbar (R2-072).
 	settingsService.WithIPAllowlistUsage(func(id uint) []string {
 		return services.IPAllowlistUsage(serverRepo, groupRepo, id)
+	})
+	settingsService.WithIPAllowlistSSHUsage(func(id uint) []string {
+		return services.IPAllowlistSSHUsage(serverRepo, id)
+	})
+	settingsService.WithAptCacheUsage(func(id uint, only bool) ([]string, error) {
+		return services.AptCacheUsage(groupRepo, id, only)
 	})
 	// LCM-Host-Selbst-Einrichtung: nach der Installation von Trivy/apt-cacher-ng
 	// den CVE-Scan aktivieren bzw. die lokale APT-Cache-URL eintragen.

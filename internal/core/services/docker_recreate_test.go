@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,83 @@ func TestRecreateBodyKeepsConfigOnNewImage(t *testing.T) {
 	}
 }
 
+// Was in HostConfig.Mounts steht (--mount), geht unverändert in die neue
+// Anfrage. Nur ein Volume ohne Namen bekommt den vorhandenen, und ergänzt wird
+// nur, was weder in Binds noch in Mounts steht.
+func TestRecreateBodyKeepsMounts(t *testing.T) {
+	cases := map[string]struct {
+		binds, mounts, inspected, want string
+	}{
+		"bind und tmpfs neben einem volume": {
+			mounts: `[{"Type":"bind","Source":"/srv/app","Target":"/app","ReadOnly":true,"BindOptions":{"Propagation":"rprivate"}},
+				{"Type":"tmpfs","Target":"/run/cache","TmpfsOptions":{"SizeBytes":1048576}}]`,
+			inspected: `[{"Type":"bind","Destination":"/app"},{"Type":"tmpfs","Destination":"/run/cache"},
+				{"Type":"volume","Name":"anon-image-vol","Destination":"/data","RW":true}]`,
+			want: `[{"Type":"bind","Source":"/srv/app","Target":"/app","ReadOnly":true,"BindOptions":{"Propagation":"rprivate"}},
+				{"Type":"tmpfs","Target":"/run/cache","TmpfsOptions":{"SizeBytes":1048576}},
+				{"Type":"volume","Source":"anon-image-vol","Target":"/data","ReadOnly":false}]`,
+		},
+		"volume ohne namen behält das vorhandene": {
+			mounts:    `[{"Type":"volume","Target":"/data/","VolumeOptions":{"NoCopy":true,"Labels":{"x":"y"}}}]`,
+			inspected: `[{"Type":"volume","Name":"anon-mount-vol","Destination":"/data","RW":true}]`,
+			want:      `[{"Type":"volume","Source":"anon-mount-vol","Target":"/data/","VolumeOptions":{"NoCopy":true,"Labels":{"x":"y"}}}]`,
+		},
+		"benanntes volume mit optionen": {
+			mounts:    `[{"Type":"volume","Source":"named","Target":"/data","VolumeOptions":{"Subpath":"sub"}}]`,
+			inspected: `[{"Type":"volume","Name":"named","Destination":"/data","RW":true}]`,
+			want:      `[{"Type":"volume","Source":"named","Target":"/data","VolumeOptions":{"Subpath":"sub"}}]`,
+		},
+		"ziel in binds mit schrägstrich und optionen": {
+			binds:     `["named:/data/:ro,z"]`,
+			inspected: `[{"Type":"volume","Name":"named","Destination":"/data"}]`,
+		},
+		"volume aus volumes-from": {
+			inspected: `[{"Type":"volume","Name":"shared-vol","Destination":"/shared","RW":true}]`,
+			want:      `[{"Type":"volume","Source":"shared-vol","Target":"/shared","ReadOnly":false}]`,
+		},
+		"ziel als tmpfs belegt": {
+			inspected: `[{"Type":"volume","Name":"hidden","Destination":"/tmp/x","RW":true}]`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			hostConfig := []string{`"VolumesFrom":["data"]`, `"Tmpfs":{"/tmp/x/":""}`}
+			if tc.binds != "" {
+				hostConfig = append(hostConfig, `"Binds":`+tc.binds)
+			}
+			if tc.mounts != "" {
+				hostConfig = append(hostConfig, `"Mounts":`+tc.mounts)
+			}
+			raw, err := recreateBody(`[{"Config":{},"HostConfig":{`+strings.Join(hostConfig, ",")+`},"Mounts":`+tc.inspected+`}]`, "redis:7")
+			if err != nil {
+				t.Fatalf("recreateBody: %v", err)
+			}
+			var body struct {
+				HostConfig struct {
+					Mounts      []map[string]any  `json:"Mounts"`
+					VolumesFrom []string          `json:"VolumesFrom"`
+					Tmpfs       map[string]string `json:"Tmpfs"`
+				} `json:"HostConfig"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			var want []map[string]any
+			if tc.want != "" {
+				if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(body.HostConfig.Mounts, want) {
+				t.Errorf("mounts = %v\nerwartet %v", body.HostConfig.Mounts, want)
+			}
+			if len(body.HostConfig.VolumesFrom) != 1 || len(body.HostConfig.Tmpfs) != 1 {
+				t.Errorf("VolumesFrom oder Tmpfs verloren: %+v", body.HostConfig)
+			}
+		})
+	}
+}
+
 func TestRecreateBodyRejectsOtherThanOneContainer(t *testing.T) {
 	if _, err := recreateBody(`[]`, "redis:7"); err == nil {
 		t.Error("leere inspect-ausgabe muss abgewiesen werden")
@@ -143,15 +221,15 @@ func TestValidDockerScope(t *testing.T) {
 }
 
 func TestInspectImageRef(t *testing.T) {
-	ref, err := inspectImageRef(inspectStandalone)
-	if err != nil || ref != "redis:7" {
-		t.Errorf("ref = %q, err = %v", ref, err)
+	ref, autoRemove, err := inspectImageRef(inspectStandalone)
+	if err != nil || ref != "redis:7" || autoRemove {
+		t.Errorf("ref = %q, --rm = %v, err = %v", ref, autoRemove, err)
 	}
-	ref, _ = inspectImageRef(`[{"Config":{"Image":"sha256:abc"}}]`)
-	if ref != "sha256:abc" {
-		t.Errorf("auch eine ID wird unverändert geliefert, damit der Aufrufer sie erkennt: %q", ref)
+	ref, autoRemove, _ = inspectImageRef(`[{"Config":{"Image":"sha256:abc"},"HostConfig":{"AutoRemove":true}}]`)
+	if ref != "sha256:abc" || !autoRemove {
+		t.Errorf("auch eine ID wird unverändert geliefert, damit der Aufrufer sie erkennt: %q, --rm %v", ref, autoRemove)
 	}
-	if _, err := inspectImageRef(`nix`); err == nil {
+	if _, _, err := inspectImageRef(`nix`); err == nil {
 		t.Error("kaputte Ausgabe muss abgewiesen werden")
 	}
 }

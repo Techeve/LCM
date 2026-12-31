@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"LCM/internal/infrastructure/sshx"
 )
 
 // Die Warteschleife nach einem Neustart, direkt geprüft - ohne Job, Datenbank
@@ -91,5 +93,65 @@ func TestPollRebootReturnVersuchtMindestensEinmal(t *testing.T) {
 	}
 	if attempts == 0 {
 		t.Error("es wurde kein einziger verbindungsversuch unternommen")
+	}
+}
+
+// bootConn beantwortet das Lesen der Start-Kennung mit fester Ausgabe.
+type bootConn struct {
+	sshx.Conn
+	out string
+	err error
+}
+
+func (c bootConn) Run(string) (string, int, error) { return c.out, 0, c.err }
+func (c bootConn) Close() error                    { return nil }
+
+// TestRebootCheckComparesBootMarker: Nur eine geänderte Kennung belegt den
+// Neustart. Im Container bleibt die boot_id die des Wirts, dort zählt die
+// Startzeit von PID 1, auch wenn dessen Name Leerzeichen und Klammern trägt.
+func TestRebootCheckComparesBootMarker(t *testing.T) {
+	const bootA = "0f9d3c1a-5b1e-4f43-9c2e-2a7f1d9e8b10"
+	const bootB = "7c1e0b52-93aa-4d0f-8b3e-5d6f2a1c4e99"
+	marker := func(bootID, name, start string) string {
+		return bootID + "\n1 (" + name + ") S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 " + start + " 168000000 3000\n"
+	}
+	before := parseBootMarker("sh: warning\n" + marker(bootA, "init (x) y", "42"))
+	cases := map[string]struct {
+		now    string
+		runErr error
+		back   bool
+		proven bool
+	}{
+		"unverändert":                   {now: marker(bootA, "init (x) y", "42")},
+		"neue boot_id":                  {now: marker(bootB, "systemd", "42"), back: true, proven: true},
+		"container: nur neue startzeit": {now: marker(bootA, "systemd", "9001"), back: true, proven: true},
+		"nicht mehr lesbar":             {now: bootA + "\n", back: true},
+		"verbindung reißt ab":           {runErr: errors.New("eof")},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			check := &rebootCheck{before: before, connect: func() (sshx.Conn, error) {
+				return bootConn{out: tc.now, err: tc.runErr}, nil
+			}}
+			if err := check.attempt(); (err == nil) != tc.back {
+				t.Errorf("zurück = %v, fehler %v", tc.back, err)
+			}
+			if check.proven != tc.proven {
+				t.Errorf("belegt = %v, erwartet %v", check.proven, tc.proven)
+			}
+		})
+	}
+}
+
+// Ein Server, der nie neu startet, soll nicht im schnellen Takt angemeldet
+// werden.
+func TestPollRebootReturnSlowsDownWhenUnchanged(t *testing.T) {
+	tries := 0
+	_, err := pollRebootReturn(func() error { tries++; return errNotRebooted }, 0, 20*time.Millisecond, 200*time.Millisecond)
+	if !errors.Is(err, errNotRebooted) {
+		t.Fatalf("fehler %v", err)
+	}
+	if tries > 200/(20*rebootUnchangedPauses)+1 {
+		t.Errorf("%d versuche", tries)
 	}
 }

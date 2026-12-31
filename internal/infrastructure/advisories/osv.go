@@ -38,6 +38,10 @@ const osvBaseURL = "https://api.osv.dev"
 // osvBatchSize ist die Zahl der Abfragen je querybatch-Aufruf (API-Grenze 1000).
 const osvBatchSize = 1000
 
+// osvMaxPages begrenzt die Seiten eines Blocks. OSV blättert ab 1000 Treffern
+// je Abfrage bzw. 3000 je Aufruf, so viele Seiten braucht kein echter Bestand.
+const osvMaxPages = 100
+
 // osvDetailWorkers begrenzt, wie viele Beschreibungen zugleich geholt werden.
 const osvDetailWorkers = 8
 
@@ -74,6 +78,8 @@ type osvBatchRequest struct {
 type osvQuery struct {
 	Package osvPackage `json:"package"`
 	Version string     `json:"version,omitempty"`
+	// PageToken holt die nächste Seite derselben Abfrage.
+	PageToken string `json:"page_token,omitempty"`
 }
 
 // osvPackage nennt das Paket entweder als purl oder als Name samt
@@ -92,6 +98,8 @@ type osvBatchResponse struct {
 			ID       string    `json:"id"`
 			Modified time.Time `json:"modified"`
 		} `json:"vulns"`
+		// NextPageToken: Die Treffer dieser Abfrage sind noch nicht vollständig.
+		NextPageToken string `json:"next_page_token"`
 	} `json:"results"`
 }
 
@@ -153,26 +161,46 @@ func (o *OSV) Query(ctx context.Context, purls []string) (map[string][]Advisory,
 	out := make(map[string][]Advisory, len(purls))
 	for start := 0; start < len(queries); start += osvBatchSize {
 		end := min(start+osvBatchSize, len(queries))
-		chunk := queries[start:end]
-
-		var res osvBatchResponse
-		if err := o.post(ctx, "/v1/querybatch", osvBatchRequest{Queries: chunk}, &res); err != nil {
+		if err := o.queryChunk(ctx, queries[start:end], owners[start:end], out); err != nil {
 			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// queryChunk holt einen Block samt Folgeseiten und trägt die Treffer in out ein.
+// Bleibt er unvollständig, ist das ein Fehler: Ein gekürzter Stand würde
+// zwischengespeichert und schlösse offene Befunde.
+func (o *OSV) queryChunk(ctx context.Context, queries []osvQuery, owners []string, out map[string][]Advisory) error {
+	for page := 0; len(queries) > 0; page++ {
+		if page == osvMaxPages {
+			return fmt.Errorf("osv querybatch: nach %d seiten noch unvollständig", osvMaxPages)
+		}
+		var res osvBatchResponse
+		if err := o.post(ctx, "/v1/querybatch", osvBatchRequest{Queries: queries}, &res); err != nil {
+			return err
 		}
 		// Positionsgleichheit prüfen statt annehmen: Käme eine kürzere Liste
 		// zurück, würden Befunde stillschweigend dem falschen Paket
 		// zugeordnet - ein Fehler, der niemandem auffiele.
-		if len(res.Results) != len(chunk) {
-			return nil, fmt.Errorf("osv querybatch: %d antworten auf %d anfragen", len(res.Results), len(chunk))
+		if len(res.Results) != len(queries) {
+			return fmt.Errorf("osv querybatch: %d antworten auf %d anfragen", len(res.Results), len(queries))
 		}
+		var nextQueries []osvQuery
+		var nextOwners []string
 		for i, r := range res.Results {
-			purl := owners[start+i]
 			for _, v := range r.Vulns {
-				out[purl] = appendAdvisory(out[purl], Advisory{ID: v.ID, Modified: v.Modified})
+				out[owners[i]] = appendAdvisory(out[owners[i]], Advisory{ID: v.ID, Modified: v.Modified})
+			}
+			if r.NextPageToken != "" {
+				q := queries[i]
+				q.PageToken = r.NextPageToken
+				nextQueries, nextOwners = append(nextQueries, q), append(nextOwners, owners[i])
 			}
 		}
+		queries, owners = nextQueries, nextOwners
 	}
-	return out, nil
+	return nil
 }
 
 // queriesFor baut die Abfragen zu einem purl. Alpine und die RPM-Distributionen

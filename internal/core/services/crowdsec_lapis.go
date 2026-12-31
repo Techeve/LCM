@@ -65,7 +65,7 @@ func (s *SettingsService) SelectableCrowdSecLapis(settingsAccess bool) ([]domain
 	}
 	// Ältere Einträge können Zugangsdaten in der Adresse tragen.
 	for i := range all {
-		all[i].URL = withoutUserinfo(all[i].URL)
+		all[i].URL = domain.WithoutUserinfo(all[i].URL)
 	}
 	return all, nil
 }

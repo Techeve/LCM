@@ -140,7 +140,7 @@ chmod 0700 "$DATA_DIR"
 chmod 0750 "$CONF_DIR"
 # Files the service created earlier (key, database, backups) - tighten on
 # upgrade too; nothing outside the service user may read them.
-as_service chmod 0600 "$DATA_DIR"/lcm.key "$DATA_DIR"/lcm-key.pem "$DATA_DIR"/lcm-ca-key.pem "$DATA_DIR"/*.db "$DATA_DIR"/*.db-wal "$DATA_DIR"/*.db-shm 2>/dev/null || true
+as_service chmod 0600 "$DATA_DIR"/lcm.key "$DATA_DIR"/lcm.key.new "$DATA_DIR"/lcm-key.pem "$DATA_DIR"/lcm-ca-key.pem "$DATA_DIR"/*.db "$DATA_DIR"/*.db-wal "$DATA_DIR"/*.db-shm 2>/dev/null || true
 as_service chmod 0700 "$DATA_DIR"/backups "$DATA_DIR"/logs 2>/dev/null || true
 as_service chmod 0600 "$DATA_DIR"/backups/*.lcmbak 2>/dev/null || true
 

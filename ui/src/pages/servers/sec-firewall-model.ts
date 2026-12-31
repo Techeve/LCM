@@ -2,7 +2,7 @@
 // Schutz vor dem Aussperren und die Nutzlast für `POST /servers/:id/firewall`. Die Zeilen selbst teilt sich der Editor
 // mit den Firewall-Regeln der Gruppen (`groups/rule-model`).
 
-import type { FirewallOpening, FirewallRulePayload, ListeningPort, ServerSecurity, SshSources } from '../../api/servers-security';
+import type { FirewallOpening, FirewallRulePayload, ListeningPort, PortRange, ServerSecurity, SshSources } from '../../api/servers-security';
 import { splitList } from '../../api/servers-security';
 import { t } from '../../lib/i18n';
 import { emptyFirewallRow, firewallErrors, firewallRules, hasRowErrors, parseFirewall, protoSuffix, type FirewallRow, type FirewallRowErrors } from '../groups/rule-model';
@@ -37,11 +37,11 @@ const isWildcard = (bind: string) => bind === '0.0.0.0' || bind === '::';
  * Lauschende Dienste, die noch keine Regel haben. SSH und die Ports von LCM sind immer frei, Docker-Ports umgehen die Firewall ohnehin;
  * die Sockets eines Dienstes auf 0.0.0.0 und :: ergeben einen Vorschlag.
  */
-export function listeningSuggestions(listening: readonly ListeningPort[], rows: readonly FirewallRow[], sshPort: number, dockerPorts: readonly number[]): ListeningPort[] {
+export function listeningSuggestions(listening: readonly ListeningPort[], rows: readonly FirewallRow[], sshPort: number, dockerPorts: readonly PortRange[]): ListeningPort[] {
   const seen = new Set<string>();
-  const docker = new Set(dockerPorts);
   return listening.filter((l) => {
-    if (l.port === sshPort || docker.has(l.port) || l.lcm_roles.length > 0) return false;
+    const docker = dockerPorts.some((r) => l.port >= r.from && l.port <= r.to);
+    if (l.port === sshPort || docker || l.lcm_roles.length > 0) return false;
     if (rows.some((row) => Number(row.port) === l.port && (row.proto === 'both' || row.proto === l.proto))) return false;
     const key = `${l.port}/${l.proto}/${isWildcard(l.bind) ? '*' : l.bind}`;
     if (seen.has(key)) return false;

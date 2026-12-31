@@ -25,13 +25,14 @@ func kernelListCommand(mgr string, proxmox bool) string {
 	switch pkgFamily(mgr) {
 	case pkgApt:
 		// db:Status-Abbrev ist die zweistellige Statusspalte von dpkg; "ii"
-		// heisst installiert und konfiguriert (das `grep ^ii` von Hand).
+		// heisst installiert und konfiguriert, "hi" dasselbe mit Hold - so
+		// haelt LCM eingefrorene Kernel.
 		filter := `$2 ~ /^linux-image-/`
 		if proxmox {
 			filter = `$2 ~ /^(proxmox-kernel|pve-kernel|linux-image)-/`
 		}
 		return `dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\n' 2>/dev/null | ` +
-			`awk '$1 ~ /^ii/ && ` + filter + ` {print $2" "$3}'`
+			`awk '$1 ~ /^[hi]i/ && ` + filter + ` {print $2" "$3}'`
 	case pkgDnf:
 		return `rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH} %{VERSION}-%{RELEASE}.%{ARCH}\n' ` +
 			`kernel kernel-core 2>/dev/null | sort -u`

@@ -197,14 +197,14 @@ func TestPreviewCommandsPerPackageManager(t *testing.T) {
 		{"apt", services.PreviewUpgradeSecurity, services.PreviewArgs{}, "apt list --upgradable"},
 		{"dnf", services.PreviewUpgradeAll, services.PreviewArgs{}, "dnf -y --refresh upgrade"},
 		{"dnf", services.PreviewRefresh, services.PreviewArgs{}, "dnf -y makecache"},
-		{"dnf", services.PreviewUpgradeSecurity, services.PreviewArgs{}, "dnf -y --refresh --security upgrade"},
+		{"dnf", services.PreviewUpgradeSecurity, services.PreviewArgs{}, "dnf -y --refresh upgrade --security"},
 		{"dnf", services.PreviewUpdate, services.PreviewArgs{Packages: []string{"openssl"}}, "dnf -y --refresh upgrade openssl"},
 		{"dnf", services.PreviewRemove, services.PreviewArgs{Packages: []string{"nginx"}}, "dnf -y remove nginx"},
 		{"dnf", services.PreviewAutoremove, services.PreviewArgs{}, "dnf -y autoremove"},
 		{"zypper", services.PreviewUpgradeAll, services.PreviewArgs{}, "zypper --non-interactive update"},
 		{"zypper", services.PreviewRefresh, services.PreviewArgs{}, "zypper --non-interactive refresh"},
 		{"zypper", services.PreviewUpgradeSecurity, services.PreviewArgs{}, "patch --category security"},
-		{"zypper", services.PreviewUpdate, services.PreviewArgs{Packages: []string{"openssl"}}, "zypper --non-interactive update openssl"},
+		{"zypper", services.PreviewUpdate, services.PreviewArgs{Packages: []string{"openssl"}}, "pkgs='openssl'"},
 		{"zypper", services.PreviewRemove, services.PreviewArgs{Packages: []string{"nginx"}}, "zypper --non-interactive remove nginx"},
 		{"zypper", services.PreviewRepair, services.PreviewArgs{Kind: services.RepairFixDeps}, "zypper --non-interactive verify"},
 		{"pacman", services.PreviewUpgradeAll, services.PreviewArgs{}, "pacman -Syu --noconfirm"},
@@ -226,18 +226,21 @@ func TestPreviewCommandsPerPackageManager(t *testing.T) {
 	}
 }
 
-// TestPreviewHidesAptMechanics: Die Funktionsdefinitionen der Sperrenlogik
-// stehen nicht in der Anzeige, der Hinweis darauf schon.
+// TestPreviewHidesAptMechanics: Die Funktionsdefinitionen stehen bei keiner
+// Update-Art in der Anzeige, auch nicht die des Holds davor, der Hinweis schon.
 func TestPreviewHidesAptMechanics(t *testing.T) {
 	env := newTestEnv(t)
 	id := joinTestServer(t, env, "web01")
-	p := previewOf(t, env, id, services.PreviewUpgradeAll, services.PreviewArgs{})
-	run := firstRun(t, p)
-	if strings.Contains(run, "lcm_apt_holder()") || strings.Contains(run, "LCM_APT_LOCKS=") {
-		t.Errorf("Vorspann der Sperrenlogik in der Anzeige:\n%s", run)
-	}
-	if !hasNote(p, "preview.apt_wrapper") {
-		t.Errorf("Hinweis preview.apt_wrapper fehlt: %+v", p.Notes)
+	addPin(t, env, id, services.PackagePinInput{Name: "nginx", Hold: true})
+	for _, action := range []string{services.PreviewUpgradeAll, services.PreviewUpgradeSecurity} {
+		p := previewOf(t, env, id, action, services.PreviewArgs{})
+		run := firstRun(t, p)
+		if strings.Contains(run, "() {\n  ") || strings.Contains(run, "LCM_APT_LOCKS=") {
+			t.Errorf("%s: interne Funktionen in der Anzeige:\n%s", action, run)
+		}
+		if !hasNote(p, "preview.apt_wrapper") {
+			t.Errorf("%s: Hinweis preview.apt_wrapper fehlt: %+v", action, p.Notes)
+		}
 	}
 }
 

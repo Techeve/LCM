@@ -79,6 +79,8 @@ test.describe('Servergruppen: Übersicht', () => {
     await page.goto('/groups/3');
     const feld = page.getByRole('combobox', { name: 'Verwalter hinzufügen' });
     await expect(page.getByRole('button', { name: 'ops.manager entfernen' })).toHaveCount(0);
+    // Diese Karte lädt zuletzt und verschiebt die Seite; erst danach bleibt das Feld, wo der Fokus es hinrollt.
+    await expect(page.getByRole('heading', { name: 'Agent-Updates' })).toBeVisible();
     await feld.focus();
     const liste = page.getByRole('listbox', { name: 'Verwalter hinzufügen' });
     await expect(liste).toBeVisible();

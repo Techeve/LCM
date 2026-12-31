@@ -91,6 +91,10 @@ const sshSocketDropinName = "10-lcm-port.conf"
 // zählt gegen das Startlimit von ssh.service (5 in 10 s). Wird es erreicht,
 // fällt auch die Socket-Unit aus und niemand kommt mehr auf den Server.
 // `reset-failed` setzt den Zähler zurück.
+//
+// Kommt die Socket-Unit nicht hoch, etwa weil der neue Port belegt ist, lauscht
+// niemand mehr, auch nicht auf dem alten. Dann geht es nur mit dem ersten Port
+// weiter, und der Schritt gilt als gescheitert.
 func applySSHSocketPortsScript(ports []int) string {
 	var lines []string
 	for _, p := range ports {
@@ -104,7 +108,7 @@ func applySSHSocketPortsScript(ports []int) string {
 		desired = "# LCM - SSH-Port der Socket-Unit (von LCM verwaltet).\n[Socket]\nListenStream=\n" +
 			strings.Join(lines, "\n") + "\n"
 	}
-	return fmt.Sprintf(`u=""; for c in ssh.socket sshd.socket; do systemctl is-active --quiet "$c" 2>/dev/null && { u="$c"; break; }; done
+	return fmt.Sprintf(`u=""; for c in ssh.socket sshd.socket; do { systemctl is-active --quiet "$c" || systemctl is-failed --quiet "$c"; } 2>/dev/null && { u="$c"; break; }; done
 if [ -n "$u" ]; then
   d=/etc/systemd/system/$u.d; f=$d/%s; want=%s; s="${u%%.socket}.service"; before=$(systemctl show -p Listen --value "$u")
   if [ -z "$want" ]; then rm -f "$f"; else install -d -m 755 "$d" && printf '%%s' "$want" > "$f"; fi
@@ -113,10 +117,16 @@ if [ -n "$u" ]; then
   systemctl daemon-reload || exit 1
   if [ "$(systemctl show -p Listen --value "$u")" != "$before" ]; then
     systemctl stop "$s" 2>/dev/null; systemctl reset-failed "$s" 2>/dev/null
-    systemctl restart "$u" || exit 1
+    systemctl restart "$u" || { %s; exit 1; }
   fi
-fi`, sshSocketDropinName, shellQuote(desired))
+fi`, sshSocketDropinName, shellQuote(desired), sshSocketFirstPortScript)
 }
+
+// sshSocketFirstPortScript lässt die Socket-Unit $u nur noch auf dem ersten Port
+// ihres Drop-ins $f lauschen. Beim Wechsel ist das der bisherige.
+const sshSocketFirstPortScript = `p=$(sed -n 's/^ListenStream=//p' "$f" 2>/dev/null | grep -m 1 .); ` +
+	`[ -z "$p" ] || { sed -i "/^ListenStream=./{/=$p\$/!d;}" "$f"; sed -i "/^Port /{/ $p\$/!d;}" ` + sshOptionsDropinPath + `; }; ` +
+	`systemctl daemon-reload; systemctl reset-failed "$u" 2>/dev/null; systemctl restart "$u"`
 
 // applySSHOptionsScript schreibt (oder entfernt) das Drop-in sicher: der
 // bisherige Stand wird gesichert, der neue geschrieben und `sshd -t` geprüft;
@@ -454,10 +464,12 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 //
 //  1. Firewall (falls aktiv) für den NEUEN Port öffnen, alten Port noch offen.
 //  2. sshd auf BEIDE Ports legen (alt + neu), Konfig prüfen, neu laden.
-//  3. Testverbindung auf dem NEUEN Port aufbauen - schlägt sie fehl, wird der
-//     alte Zustand zurückgerollt und der alte Port bleibt aktiv.
+//  3. Testverbindung auf dem NEUEN Port aufbauen.
 //  4. Erst nach erfolgreicher Verifikation: sshd endgültig auf den neuen Port,
 //     Port in der DB speichern und die Firewall auf den neuen Port verengen.
+//
+// Scheitert ein Schritt bis zum Speichern, stellt LCM sshd und Firewall zurück,
+// und der alte Port bleibt aktiv (abort).
 func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, newPort int, actor string) (string, error) {
 	server, err := s.servers.FindByID(scope, id)
 	if err != nil {
@@ -506,59 +518,150 @@ func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, n
 		}
 	}
 
-	var log strings.Builder
-	run := func(label, cmd string) (int, error) {
-		out, code, runErr := conn.Run(privRun(server, cmd))
-		fmt.Fprintf(&log, "### %s\n%s\n", label, out)
-		return code, runErr
+	// Die Firewall-Skripte vor der ersten Änderung bauen: Scheiterte das erst am
+	// Ende, bliebe der neue Port für alle offen.
+	narrow, fwWarnings, err := plan.firewallNarrow(server, s.ipAllowlistExpand, s.lcmListeners)
+	if err != nil {
+		return "", fmt.Errorf("portwechsel abgebrochen, am server wurde nichts geändert: %w", err)
 	}
-
-	// 1. Neuen Port in der Firewall öffnen (alter bleibt vorerst offen).
-	if plan.firewallActive {
-		if _, err := run("Firewall: neuen Port öffnen", plan.firewallOpen); err != nil {
-			return log.String(), fmt.Errorf("firewall (neuer port): %w", err)
+	closePort, err := plan.firewallClose(server, s.ipAllowlistExpand, s.lcmListeners)
+	if err != nil {
+		return "", fmt.Errorf("portwechsel abgebrochen, am server wurde nichts geändert: %w", err)
+	}
+	if !server.IsAgent() {
+		if err := s.ensurePortSwitchable(conn, server, plan); err != nil {
+			return "", err
 		}
 	}
+	change := &sshPortChange{s: s, server: server, actor: actor, plan: plan, closePort: closePort, conn: conn}
+	defer func() { _ = change.conn.Close() }() // nach einem Abriss eine andere als conn
 
-	// 2. sshd auf beide Ports legen (Übergang), Root-Login-Zustand erhalten.
-	if code, err := run("sshd: Übergang (alt+neu)", plan.transition); err != nil || code != 0 {
-		return log.String(), fmt.Errorf("sshd-übergangskonfiguration fehlgeschlagen (exit %d): %w", code, err)
+	// 1. Neuen Port in der Firewall öffnen (alter bleibt vorerst offen).
+	if err := change.step("Firewall: neuen Port öffnen", plan.firewallOpen); err != nil {
+		return change.abort(fmt.Errorf("firewall (neuer port): %w", err))
 	}
-
+	// 2. sshd auf beide Ports legen (Übergang), Root-Login-Zustand erhalten.
+	if err := change.step("sshd: Übergang (alt+neu)", plan.transition); err != nil {
+		return change.abort(fmt.Errorf("sshd-übergangskonfiguration: %w", err))
+	}
 	// 3. Verifizieren: erreicht LCM den Server auf dem neuen Port? Beim Agent
 	// gibt es keine SSH-Verbindung von LCM - dort zählt, dass sshd auf dem
 	// Server selbst auf dem neuen Port lauscht.
 	if err := s.verifySSHPortFor(conn, server, newPort); err != nil {
-		// Rollback: sshd zurück auf den alten Stand, Firewall-Öffnung zurück.
-		_, _ = run("sshd: Rollback auf alten Port", plan.rollback)
-		if plan.firewallActive {
-			_, _ = run("Firewall: neuen Port wieder schließen", plan.firewallClose)
-		}
-		return log.String(), fmt.Errorf("portwechsel abgebrochen - der neue Port %d ist nicht erreichbar, der alte Port %d bleibt aktiv: %w", newPort, oldPort, err)
+		return change.abort(fmt.Errorf("der neue Port %d ist nicht erreichbar: %w", newPort, err))
 	}
-
 	// 4. Übernehmen: sshd endgültig auf den neuen Port, DB aktualisieren.
-	if code, err := run("sshd: endgültig auf neuen Port", plan.final); err != nil || code != 0 {
-		return log.String(), fmt.Errorf("sshd-endkonfiguration fehlgeschlagen (exit %d): %w", code, err)
+	if err := change.step("sshd: endgültig auf neuen Port", plan.final); err != nil {
+		return change.abort(fmt.Errorf("sshd-endkonfiguration: %w", err))
 	}
-	_ = s.servers.UpdateFields(id, map[string]any{"ssh_port": newPort})
-	// Firewall auf den neuen Port verengen (alten Port schließen) - volle
-	// Neu-Anwendung des Regelsatzes mit dem neuen SSH-Port; benannte
-	// Allowlists werden dabei aufgelöst.
-	if plan.firewallActive {
-		script, fwWarnings, err := plan.firewallNarrow(server, s.ipAllowlistExpand)
-		for _, w := range fwWarnings {
-			fmt.Fprintf(&log, "%s\n", w)
-		}
-		if err != nil {
-			fmt.Fprintf(&log, "LCM-WARNUNG: Die Firewall bleibt unverändert, der alte Port %d ist noch freigegeben (%v). Wende die Firewall-Regeln des Servers erneut an.\n", oldPort, err)
-		} else {
-			_, _ = run("Firewall: auf neuen Port verengen", script)
-		}
+	moved := onSSHPort(server, newPort)
+	if err := s.servers.UpdateFields(id, map[string]any{"ssh_port": newPort, "own_host": moved.OwnHost && !s.inContainer()}); err != nil {
+		return change.abort(fmt.Errorf("neuen Port speichern: %w", err))
 	}
 	s.audit.Log(actor, "server.ssh-port", "server", id, fmt.Sprintf("%s: SSH-Port %d → %d", server.Name, oldPort, newPort))
-	fmt.Fprintf(&log, "\nSSH-Port erfolgreich auf %d umgestellt.\n", newPort)
-	return log.String(), nil
+	// Firewall auf den neuen Port verengen (alten Port schließen) - volle
+	// Neu-Anwendung des Regelsatzes mit dem neuen SSH-Port.
+	for _, w := range fwWarnings {
+		fmt.Fprintf(&change.log, "%s\n", w)
+	}
+	if err := change.insist("Firewall: auf neuen Port verengen", narrow); err != nil {
+		return change.log.String(), fmt.Errorf("SSH läuft jetzt auf Port %d, aber die Firewall ließ sich nicht anpassen. "+
+			"Womöglich ist sie aus, oder die Ports %d und %d sind für alle offen. Wende die Firewall-Regeln des Servers erneut an: %w", newPort, oldPort, newPort, err)
+	}
+	fmt.Fprintf(&change.log, "\nSSH-Port erfolgreich auf %d umgestellt.\n", newPort)
+	return change.log.String(), nil
+}
+
+// sshPortChange führt die Schritte eines Portwechsels aus und sammelt ihre
+// Ausgabe.
+type sshPortChange struct {
+	s         *ServerService
+	server    *domain.Server
+	actor     string
+	plan      sshPortPlan
+	closePort string // siehe firewallClose
+	conn      sshx.Conn
+	log       strings.Builder
+}
+
+// step führt einen Schritt aus. Ein leerer entfällt.
+func (c *sshPortChange) step(label, cmd string) error {
+	if cmd == "" {
+		return nil
+	}
+	out, code, err := c.conn.Run(privRun(c.server, cmd))
+	fmt.Fprintf(&c.log, "### %s\n%s\n", label, out)
+	if err != nil || code != 0 {
+		return errOrCode(err, code)
+	}
+	return nil
+}
+
+// insist ist step für Schritte, die nicht ausfallen dürfen: Scheitert einer,
+// folgt ein zweiter Versuch. Ist die Verbindung beim Wechsel abgerissen, läuft
+// er über eine neue. Die Schritte setzen einen Zielzustand, doppelt schaden sie
+// nicht.
+func (c *sshPortChange) insist(label, cmd string) error {
+	err := c.step(label, cmd)
+	if err == nil {
+		return nil
+	}
+	if _, _, lost := c.conn.Run("true"); lost != nil {
+		if dialErr := c.redial(); dialErr != nil {
+			return fmt.Errorf("%w (neue Verbindung: %w)", err, dialErr)
+		}
+	}
+	return c.step(label+" (zweiter Versuch)", cmd)
+}
+
+// redial verbindet neu. Welcher Port gerade gilt, ist mitten im Wechsel offen.
+// Der Platz der ersten Verbindung bleibt belegt, damit kein Job dazwischenkommt.
+func (c *sshPortChange) redial() error {
+	var errs []error
+	for _, port := range []int{c.plan.oldPort, c.plan.newPort} {
+		at := *c.server
+		at.SSHPort = port
+		conn, err := c.s.dial(&at)
+		if err == nil {
+			c.conn = c.s.recorder.Record(conn, SessionContext{
+				ServerID: at.ID, Actor: c.actor, Purpose: "ssh-port-change", Host: at.Host, User: at.ServiceUser,
+			})
+			return nil
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// abort nimmt einen gescheiterten Wechsel zurück und sagt, was dabei offen
+// blieb.
+func (c *sshPortChange) abort(cause error) (string, error) {
+	state := fmt.Sprintf("der alte Port %d bleibt aktiv", c.plan.oldPort)
+	err := c.insist("sshd: Rollback auf alten Port", c.plan.rollback)
+	if err != nil && !c.onlyOldPort() {
+		// Die Freigabe des neuen Ports bleibt: sshd lauscht womöglich nur noch dort.
+		state = fmt.Sprintf("sshd ließ sich nicht auf Port %d zurückstellen, prüfe die SSH-Einstellungen am Server", c.plan.oldPort)
+	} else {
+		err = c.insist("Firewall: neuen Port wieder schließen", c.closePort)
+	}
+	if err != nil {
+		if c.closePort != "" {
+			state += fmt.Sprintf(". Port %d ist womöglich noch für alle offen, wende die Firewall-Regeln des Servers erneut an", c.plan.newPort)
+		}
+		state += fmt.Sprintf(" (%v)", err)
+	}
+	return c.log.String(), fmt.Errorf("portwechsel abgebrochen, %s: %w", state, cause)
+}
+
+// onlyOldPort: Der Rückbau meldet einen Fehler, sshd lauscht aber wie vor dem
+// Wechsel, etwa weil schon der erste Schritt nichts geändert hat.
+func (c *sshPortChange) onlyOldPort() bool {
+	oldUp, err := listensOn(c.conn, c.server, c.plan.oldPort)
+	if err != nil || !oldUp {
+		return false
+	}
+	newUp, err := listensOn(c.conn, c.server, c.plan.newPort)
+	return err == nil && !newUp
 }
 
 // sshPortPlan sind die Schritte von ChangeSSHPort. Lauf und Befehlsvorschau
@@ -567,22 +670,57 @@ func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, n
 type sshPortPlan struct {
 	oldPort, newPort int
 	firewallActive   bool
-	firewallOpen     string // 1. neuen Port öffnen
+	firewallOpen     string // 1. neuen Port öffnen; leer, wenn er schon für alle offen ist
 	transition       string // 2. sshd auf alt+neu
-	rollback         string // nur wenn die Testverbindung scheitert: sshd zurück auf alt
-	firewallClose    string // nur wenn die Testverbindung scheitert: neuen Port wieder schließen
+	rollback         string // nur wenn ein Schritt scheitert: sshd zurück auf alt
 	final            string // 4. sshd nur noch auf neu
 }
 
 func (p sshPortPlan) unchanged() bool { return p.newPort == p.oldPort }
 
+// onSSHPort ist der Eintrag nach dem Wechsel auf port. Es bleibt dieselbe
+// Maschine, der LCM-Host also der LCM-Host.
+func onSSHPort(server *domain.Server, port int) domain.Server {
+	moved := *server
+	moved.OwnHost = server.IsLcmHost()
+	moved.SSHPort = port
+	return moved
+}
+
 // firewallNarrow baut die Neu-Anwendung des Regelsatzes mit dem neuen
-// SSH-Port. Die Allowlists werden erst hier aufgelöst - im Lauf nach der
-// erfolgreichen Umstellung, so wie bisher. Scheitert das, gibt es kein Skript:
-// Ohne die Quellen stünde SSH für alle offen.
-func (p sshPortPlan) firewallNarrow(server *domain.Server, expand func([]uint) ([]string, error)) (string, []string, error) {
-	sshRule := sshFirewallRule(p.newPort, parseSSHSources(server.FirewallSSHSources))
-	sshRule, applied, warnings, err := expandSSHAndRules(sshRule, firewallRulesFromServer(server), expand)
+// SSH-Port und den aufgelösten Allowlists. Auf dem LCM-Host bleiben dabei
+// dessen eigene Ports offen.
+func (p sshPortPlan) firewallNarrow(server *domain.Server, expand func([]uint) ([]string, error), own func() ([]domain.ListeningPort, error)) (string, []string, error) {
+	return p.firewallAt(server, p.newPort, expand, own)
+}
+
+// firewallClose nimmt die Freigabe aus Schritt 1 zurück, wenn der Wechsel
+// scheitert. Bei ufw und firewalld fällt nur der eine Eintrag weg. Hat der Port
+// dort schon eine eigene Regel, ginge sie mit verloren; dann kommt der ganze
+// Satz mit dem alten Port neu, ebenso bei nftables, wo die Tabelle LCM gehört.
+func (p sshPortPlan) firewallClose(server *domain.Server, expand func([]uint) ([]string, error), own func() ([]domain.ListeningPort, error)) (string, error) {
+	if p.firewallOpen == "" {
+		return "", nil
+	}
+	rules, err := withOwnPorts(server, firewallRulesFromServer(server), firewallRulesFromServer(server), own)
+	if err != nil {
+		return "", err
+	}
+	ruled := slices.ContainsFunc(rules, func(r domain.FirewallRule) bool { return r.Port == p.newPort && r.Proto == "tcp" })
+	if fw := firewallBackendOf(server, firewallBackendFor(server)); fw.removePortCmd != nil && !ruled {
+		return fw.removePortCmd(p.newPort), nil
+	}
+	script, _, err := p.firewallAt(server, p.oldPort, expand, own)
+	return script, err
+}
+
+// firewallAt baut den ganzen Regelsatz mit SSH auf port.
+func (p sshPortPlan) firewallAt(server *domain.Server, port int, expand func([]uint) ([]string, error), own func() ([]domain.ListeningPort, error)) (string, []string, error) {
+	if !p.firewallActive {
+		return "", nil, nil
+	}
+	moved := onSSHPort(server, port)
+	sshRule, applied, warnings, err := expandServerRules(&moved, firewallRulesFromServer(server), expand, own)
 	if err != nil {
 		return "", nil, fmt.Errorf("allowlists auflösen: %w", err)
 	}
@@ -611,14 +749,20 @@ func planSSHPort(server *domain.Server, newPort int) (sshPortPlan, error) {
 	plan.rollback = sshOptionsApplyCmd(server, root, []int{oldPort})
 	plan.final = sshOptionsApplyCmd(server, root, []int{newPort})
 	plan.firewallActive = server.FirewallActive && !server.IsProxmox()
-	if plan.firewallActive {
+	if plan.firewallActive && !openForAll(firewallRulesFromServer(server), newPort) {
 		// Firewall-Backend des Servers (ufw/firewalld/nftables) - die Kommandos
-		// je Backend sind gegen ein fehlendes Werkzeug abgesichert (|| true).
-		fw := firewallBackendOf(server, firewallBackendFor(server))
-		plan.firewallOpen = fw.allowPortCmd(newPort)
-		plan.firewallClose = fw.removePortCmd(newPort)
+		// je Backend sind gegen ein fehlendes Werkzeug abgesichert.
+		plan.firewallOpen = firewallBackendOf(server, firewallBackendFor(server)).allowPortCmd(newPort)
 	}
 	return plan, nil
+}
+
+// openForAll: Eine Regel gibt den TCP-Port schon ohne Einschränkung frei. Ihn
+// noch einmal zu öffnen und nach einem Abbruch zu schließen, nähme sie weg.
+func openForAll(rules []domain.FirewallRule, port int) bool {
+	return slices.ContainsFunc(rules, func(r domain.FirewallRule) bool {
+		return r.Port == port && r.Proto == "tcp" && r.IPVersion == "any" && len(r.AllowlistIDs) == 0 && len(r.SourceIPs) == 0
+	})
 }
 
 func (s *ServerService) verifySSHPortFor(conn sshx.Conn, server *domain.Server, port int) error {
@@ -698,18 +842,45 @@ func verifySSHPortListening(conn sshx.Conn, server *domain.Server, port int) err
 	return nil
 }
 
+// ensurePortSwitchable prüft vor der ersten Änderung, was einen Wechsel per SSH
+// zur Aussperrung machte: Hinter einer Weiterleitung kennt LCM den Port von sshd
+// nicht und schriebe den falschen zurück. Ist der neue Port belegt, startet die
+// Socket-Unit nicht mehr, auch nicht auf dem alten.
+func (s *ServerService) ensurePortSwitchable(conn sshx.Conn, server *domain.Server, plan sshPortPlan) error {
+	up, err := listensOn(conn, server, plan.oldPort)
+	if err != nil {
+		return err
+	}
+	if !up {
+		return fmt.Errorf("auf dem Server lauscht nichts auf Port %d, LCM erreicht ihn wohl über eine Portweiterleitung - "+
+			"stelle den SSH-Port am Server selbst um und trage ihn danach in LCM ein", plan.oldPort)
+	}
+	taken := ensurePortFree(conn, server, plan.newPort)
+	if taken != nil && s.verifySSHPort(server, plan.newPort) == nil {
+		return nil // dort lauscht schon sshd, von einem abgebrochenen Wechsel
+	}
+	return taken
+}
+
 // ensurePortFree weist einen Port ab, auf dem schon ein Dienst lauscht.
 func ensurePortFree(conn sshx.Conn, server *domain.Server, port int) error {
-	out, code, err := conn.Run(privRun(server, listensOnScript(port)))
-	switch {
-	case err != nil:
-		return fmt.Errorf("port %d prüfen: %w", port, err)
-	case code == 0:
+	taken, err := listensOn(conn, server, port)
+	if err == nil && taken {
 		return fmt.Errorf("auf Port %d lauscht auf dem Server bereits ein anderer Dienst - wähle einen freien Port", port)
-	case code != 1:
-		return fmt.Errorf("lauschende Ports auf dem Server nicht prüfbar: %s", strings.TrimSpace(out))
 	}
-	return nil
+	return err
+}
+
+// listensOn meldet, ob auf dem Server etwas auf dem TCP-Port lauscht.
+func listensOn(conn sshx.Conn, server *domain.Server, port int) (bool, error) {
+	out, code, err := conn.Run(privRun(server, listensOnScript(port)))
+	if err != nil {
+		return false, fmt.Errorf("port %d prüfen: %w", port, err)
+	}
+	if code != 0 && code != 1 {
+		return false, fmt.Errorf("lauschende Ports auf dem Server nicht prüfbar: %s", strings.TrimSpace(out))
+	}
+	return code == 0, nil
 }
 
 // listensOnScript endet mit 0, wenn auf dem Server ein TCP-Socket auf dem Port

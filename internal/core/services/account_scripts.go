@@ -1,5 +1,7 @@
 package services
 
+import "strings"
+
 // Sperren und Entfernen eines Kontos - eine Quelle für Voll-Modus und Helper.
 //
 // Die Reihenfolge ist fest: Zuerst alles, was der Benutzer nicht beeinflussen
@@ -188,11 +190,42 @@ lcm_remove_account() {
     lcm_delete_account "$1" || return 1
   fi
   rm -f "/etc/sudoers.d/lcm-$1"
+}
+# lcm_has_trace <name>: sudo-Datei, Profilgruppe oder Schluesselblock von LCM.
+# Die Schluesseldatei liest der Benutzer selbst (authorized_keys.go).
+lcm_has_trace() {
+  [ ! -e "/etc/sudoers.d/lcm-$1" ] || return 0
+  [ -z "$(lcm_other_profile_groups "$1")" ] || return 0
+  lcm_as_user "$1" 'grep -qxF "` + managedBegin + `" "$HOME/.ssh/authorized_keys"' 2>/dev/null
+}
+# lcm_remove_traced_account <name> <service-konto>: wie lcm_remove_account,
+# aber nur mit Spur. Die Meldung liest KeptAccounts.
+lcm_remove_traced_account() {
+  if id -u "$1" >/dev/null 2>&1 && ! lcm_has_trace "$1"; then
+    echo "` + keptAccountMark + `$1 - keine Spur von LCM auf diesem Server"
+    return 0
+  fi
+  lcm_remove_account "$1" "$2"
 }`
 
-// accountFunctions sind lcm_leave_profile_groups, lcm_lock_account und
-// lcm_remove_account samt ihren Helfern. Sie brauchen lcm_authorized_keys
-// (authorizedKeysFunctions).
+const keptAccountMark = "LCM-KONTO-BLEIBT: "
+
+// KeptAccounts sind die Konten, die die Bereinigung laut Ausgabe auf dem Server
+// gelassen hat.
+func KeptAccounts(output string) []string {
+	var names []string
+	for line := range strings.Lines(output) {
+		if rest, found := strings.CutPrefix(line, keptAccountMark); found {
+			name, _, _ := strings.Cut(rest, " ")
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// accountFunctions sind lcm_leave_profile_groups, lcm_lock_account,
+// lcm_remove_account und lcm_remove_traced_account samt ihren Helfern. Sie
+// brauchen lcm_authorized_keys (authorizedKeysFunctions).
 func accountFunctions() string {
 	return accountFunctionsScript
 }

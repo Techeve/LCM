@@ -160,18 +160,22 @@ func (s *ServerService) previewSSHPort(server *domain.Server, port int) (*Action
 		p.note("preview.ssh_port_unchanged", "port", port)
 		return p, nil
 	}
-	if plan.firewallActive {
+	closePort, err := plan.firewallClose(server, s.ipAllowlistExpand, s.lcmListeners)
+	if err != nil {
+		return nil, err
+	}
+	if plan.firewallOpen != "" {
 		p.addRoot(plan.firewallOpen)
 	}
 	p.addRoot(plan.transition)
 	p.note("preview.ssh_port_verify", "port", plan.newPort)
 	p.addRootWhen(plan.rollback, whenOnFailure)
-	if plan.firewallActive {
-		p.addRootWhen(plan.firewallClose, whenOnFailure)
+	if closePort != "" {
+		p.addRootWhen(closePort, whenOnFailure)
 	}
 	p.addRoot(plan.final)
 	if plan.firewallActive {
-		script, _, err := plan.firewallNarrow(server, s.ipAllowlistExpand)
+		script, _, err := plan.firewallNarrow(server, s.ipAllowlistExpand, s.lcmListeners)
 		if err != nil {
 			return nil, err
 		}
@@ -384,7 +388,7 @@ func (s *ServerService) previewAptProxy(server *domain.Server, enable bool, cach
 	p.addRoot(script)
 	p.Reversible = true
 	if enable {
-		p.note("preview.apt_cache_probe", "url", maskPreviewSecrets(cacheURL))
+		p.note("preview.apt_cache_probe", "url", domain.WithoutUserinfo(cacheURL))
 		p.Duration = roughDuration(10, 0, 180, 0, 0)
 		return p, nil
 	}

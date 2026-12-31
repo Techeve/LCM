@@ -626,7 +626,10 @@ func (ctrl *OpsController) SaveIPAllowlist(c fiber.Ctx) error {
 	}
 	list, err := ctrl.settings.SaveIPAllowlist(req, actor(c))
 	if err != nil {
+		var restricts *services.AllowlistRestrictsSSHError
 		switch {
+		case errors.As(err, &restricts):
+			return errAllowlistRestrictsSSH.With("servers", strings.Join(restricts.Servers, ", "))
 		case errors.Is(err, services.ErrIPAllowlistInvalid):
 			return errAllowlistInvalid.With("detail", err.Error())
 		case errors.Is(err, repositories.ErrNotFound):
@@ -1256,7 +1259,10 @@ func (ctrl *OpsController) AptCacheStatus(c fiber.Ctx) error {
 }
 
 func mapAptCacheError(err error) error {
+	var inUse *services.AptCacheInUseError
 	switch {
+	case errors.As(err, &inUse):
+		return errAptCacheInUse.With("rules", strings.Join(inUse.Rules, ", "))
 	case errors.Is(err, services.ErrAptCacheInvalid), errors.Is(err, services.ErrAptCacheURLInvalid):
 		return errAptCacheInvalid.With("detail", err.Error())
 	case errors.Is(err, repositories.ErrNotFound):

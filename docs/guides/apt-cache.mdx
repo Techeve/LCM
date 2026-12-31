@@ -104,11 +104,16 @@ import { Steps } from '@astrojs/starlight/components';
 3. **Ganze Gruppe anbinden.** Gruppen-Regel „**APT-Cache anbinden**“ (am
    Schedule oder als Grundsatz-Regel); in der Regel
    wird der Cache gewählt (ohne Wahl gilt der einzige, wenn es genau einen
-   gibt). Die Grundsatz-Regel prüft bei jeder Verbindung, ob das Drop-in auf
+   gibt; kommt ein zweiter dazu, trägt LCM in diese Regeln den bisherigen
+   ein). Die Grundsatz-Regel prüft bei jeder Verbindung, ob das Drop-in auf
    die URL dieses Caches zeigt, und schreibt es bei Abweichung neu - so wirkt
    auch eine später geänderte URL automatisch auf alle Server.
 
 </Steps>
+
+Gibt es den gewählten Cache nicht oder ist bei mehreren Caches keiner gewählt,
+meldet die Regel einen Fehler. Einen Cache, den eine Gruppen-Regel nutzt, kannst
+du nicht löschen: Stelle dort zuerst einen anderen ein oder entferne die Regel.
 
 Der Anbindungs-Status ist im Reiter *Repositories* sichtbar („Über den
 APT-Cache *Name*“) und wird bei **„Alles aktualisieren“** live aus dem Drop-in

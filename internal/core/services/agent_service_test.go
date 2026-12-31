@@ -5,6 +5,7 @@ package services_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,11 +289,7 @@ func TestAgentTransportGating(t *testing.T) {
 	if _, err := env.Servers.ConfigureNTP(scope, server.ID, []string{"0.pool.ntp.org"}, "tester"); errors.Is(err, services.ErrAgentTransport) {
 		t.Fatal("ConfigureNTP: darf für Agent-Server nicht transport-gesperrt sein")
 	}
-	// Decommission mit Ziel-Bereinigung ist gesperrt …
-	if _, err := env.Servers.Decommission(scope, server.ID, "tester", services.DecommissionOptions{PurgeTarget: true}); !errors.Is(err, services.ErrAgentTransport) {
-		t.Fatalf("Decommission(purge): erwartete ErrAgentTransport, got %v", err)
-	}
-	// … ohne Bereinigung erlaubt und trennt eine aktive Session.
+	// Entfernen trennt eine aktive Session.
 	hub := &fakeHub{online: map[string]bool{server.AgentID: true}}
 	env.Servers.WithAgentHub(hub)
 	if _, err := env.Servers.Decommission(scope, server.ID, "tester", services.DecommissionOptions{}); err != nil {
@@ -300,5 +297,83 @@ func TestAgentTransportGating(t *testing.T) {
 	}
 	if len(hub.disconnected) != 1 {
 		t.Fatal("agent-session beim löschen nicht getrennt")
+	}
+}
+
+// onlineHub liefert die Verbindung eines angemeldeten Agents.
+type onlineHub struct {
+	fakeHub
+	dialer *sshx.FakeDialer
+}
+
+func (h *onlineHub) Conn(server *domain.Server) (sshx.Conn, error) {
+	if !h.online[server.AgentID] {
+		return nil, services.ErrAgentOffline
+	}
+	return h.dialer.DialKey("agent", 0, "root", "", "")
+}
+
+// TestAgentServerMitBereinigungEntfernen: Die verteilten Konten und
+// Profilgruppen verschwinden über den Agent. Der Agent und das Konto root, unter
+// dem er läuft, bleiben.
+func TestAgentServerMitBereinigungEntfernen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		online  bool
+		stuck   bool
+		removed bool
+	}{
+		{name: "verbunden", online: true, removed: true},
+		{name: "nicht verbunden"},
+		{name: "konto bleibt", online: true, stuck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "notebook01", "tester", "lcm.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hub := &onlineHub{fakeHub: fakeHub{online: map[string]bool{server.AgentID: tc.online}}, dialer: env.Dialer}
+			env.Servers.WithAgentHub(hub)
+			user, err := env.LinuxUsers.Create(services.LinuxUserCreateInput{Username: "purgeme", Shell: "/bin/bash"}, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repositories.NewLinuxUserRepository(env.DB()).AssignToServer(user.ID, server.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stuck {
+				env.Dialer.Responses["lcm_remove_account"] = sshx.FakeResponse{ExitCode: 1}
+			}
+			env.Dialer.Reset()
+
+			out, err := env.Servers.Decommission(repositories.ScopeAll(), server.ID, "admin", services.DecommissionOptions{PurgeTarget: true})
+
+			if (err == nil) != tc.removed {
+				t.Fatalf("entfernt=%v erwartet, Fehler: %v", tc.removed, err)
+			}
+			_, getErr := env.Servers.Get(repositories.ScopeAll(), server.ID)
+			if errors.Is(getErr, repositories.ErrNotFound) != tc.removed {
+				t.Errorf("Eintrag nach dem Aufruf: %v", getErr)
+			}
+			if !tc.removed {
+				return
+			}
+			commands, _ := env.Dialer.Recorded()
+			all := strings.Join(commands, "\n")
+			for _, want := range []string{"lcm_remove_account purgeme ", "groupdel"} {
+				if !strings.Contains(all, want) {
+					t.Errorf("Bereinigung ohne %q", want)
+				}
+			}
+			for _, never := range []string{"userdel -rf root", "/etc/sudoers.d/root", "/home/root/", "self-remove"} {
+				if strings.Contains(all, never) {
+					t.Errorf("Bereinigung mit %q", never)
+				}
+			}
+			if !strings.Contains(out, "lcm-agent uninstall") {
+				t.Errorf("Ausgabe nennt den Agent nicht: %q", out)
+			}
+		})
 	}
 }

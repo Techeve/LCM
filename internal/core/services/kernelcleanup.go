@@ -162,10 +162,10 @@ func (s *ServerService) planKernelCleanup(server *domain.Server) (packagePlan, k
 		return packagePlan{}, kernelCleanup{}, err
 	}
 
-	keep := pinNames(pins, false)
+	keep, frozen := pinNames(pins, false), pinNames(pins, true)
 	plan, err := s.newPackagePlan(server, domain.RuleTypePackages,
 		fmt.Sprintf("Alte Kernel entfernen (%d)", len(cleanup.releases)),
-		func(string) string { return removeKernelsScript(releases, keep) })
+		func(string) string { return removeKernelsScript(releases, keep, frozen) })
 	return plan, cleanup, err
 }
 
@@ -201,21 +201,24 @@ func cleanupReleases(info domain.KernelInfo) ([]string, error) {
 // anderer Kernel.
 //
 // keep sind die Muster der Pins „nicht entfernen": Trifft eines ein Paket
-// einer Fassung, bleibt die ganze Fassung.
+// einer Fassung, bleibt die ganze Fassung. frozen sind die eingefrorenen - sie
+// dürfen weg, apt braucht dafür eine Freigabe. Was sonst per apt-mark hold
+// gesperrt ist, hält ein Admin: Solche Fassungen bleiben.
 //
 // Zwei Sicherungen sitzen im Skript selbst, nicht nur in der Auswahl davor:
 // Der laufende Kernel wird ueber `uname -r` erneut ausgeschlossen, und ein
 // Lauf ohne Treffer bricht nicht ab, sondern sagt es. Die Auswahl stammt aus
 // dem zuletzt erfassten Inventar - zwischen Erfassung und Ausfuehrung kann
 // ein Neustart den laufenden Kernel gewechselt haben.
-func removeKernelsScript(releases, keep []string) string {
+func removeKernelsScript(releases, keep, frozen []string) string {
 	var b strings.Builder
 	b.WriteString(aptPrelude)
 	b.WriteString("set -ef\n")
 	b.WriteString("RUNNING=$(uname -r)\n")
 	b.WriteString("echo \"Laufender Kernel: $RUNNING (bleibt)\"\n")
 	b.WriteString("INSTALLED=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' 2>/dev/null | " +
-		"awk '$1 ~ /^ii/ && $2 ~ /^(linux|proxmox|pve)-/ {print $2}')\n")
+		"awk '$1 ~ /^[hi]i/ && $2 ~ /^(linux|proxmox|pve)-/ {print $2}')\n")
+	b.WriteString(adminHeldStep(frozen))
 	b.WriteString("REL_LIST='" + strings.Join(releases, " ") + "'\n")
 	// dpkg-Namen sind immer klein; Pins greifen ohne Gross- und Kleinschreibung.
 	b.WriteString("PIN_LIST='" + strings.ToLower(strings.Join(keep, " ")) + "'\n")
@@ -232,6 +235,7 @@ func removeKernelsScript(releases, keep []string) string {
 		"(b != \"\" && ($0 == \"linux-headers-\" b || $0 == \"linux-tools-\" b || $0 == \"linux-buildinfo-\" b))')\n")
 	b.WriteString("  if [ -z \"$FOUND\" ]; then echo \"nichts installiert für $REL\"; continue; fi\n")
 	b.WriteString(skipPinnedRelease)
+	b.WriteString(skipHeldRelease)
 	b.WriteString("  TARGETS=\"$TARGETS $FOUND\"\n")
 	b.WriteString("  BASES=\"$BASES $BASE\"\n")
 	b.WriteString("done\n")
@@ -243,10 +247,31 @@ func removeKernelsScript(releases, keep []string) string {
 	b.WriteString("echo 'Wird entfernt:'; printf '  %s\\n' $TARGETS\n")
 	b.WriteString("lcm_apt_wait || exit $?\nlcm_dpkg_repair\n")
 	b.WriteString(purgeGuardScript(keep))
-	b.WriteString("lcm_apt -y purge $TARGETS\n")
+	purge := "lcm_apt -y purge $TARGETS\n"
+	if len(frozen) > 0 {
+		purge = "allow=\n[ -z \"$(printf '%s\\n' $TARGETS | pin_match " + shellQuote(strings.Join(frozen, " ")) +
+			")\" ] || allow=--allow-change-held-packages\nlcm_apt $allow -y purge $TARGETS\n"
+	}
+	b.WriteString(purge)
 	b.WriteString("df -h /boot 2>/dev/null || true\n")
 	return b.String()
 }
+
+// adminHeldStep sammelt in $ADMIN_HELD die Holds, die nicht von LCM stammen.
+func adminHeldStep(frozen []string) string {
+	script := "ADMIN_HELD=$(apt-mark showhold 2>/dev/null || true)\n"
+	if len(frozen) == 0 {
+		return script
+	}
+	return script + pinMatchFunc +
+		"ADMIN_HELD=$(printf '%s\\n' $ADMIN_HELD | grep -vxF -e \"$(printf '%s\\n' $ADMIN_HELD | pin_match " +
+		shellQuote(strings.Join(frozen, " ")) + ")\" || true)\n"
+}
+
+// skipHeldRelease ueberspringt eine Fassung mit einem Paket aus $ADMIN_HELD.
+const skipHeldRelease = `  HIT=$(printf '%s\n' $FOUND | grep -xF -e "$ADMIN_HELD" | head -n 1)
+  if [ -n "$HIT" ]; then echo "übersprungen: $REL - $HIT ist per apt-mark hold gesperrt"; continue; fi
+`
 
 // skipPinnedRelease ueberspringt in der Schleife eine Fassung, von deren
 // Paketen ($FOUND) eines auf ein Muster in $PIN_LIST passt.

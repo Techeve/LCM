@@ -13,6 +13,7 @@ var (
 	errServerNameTaken        = apierr.Define(409, "server.name_taken", "a server with this name already exists")
 	errAgentServerPending     = apierr.Define(409, "server.agent_pending", "an agent server with this name exists but has never connected")
 	errServerHostTaken        = apierr.Define(409, "server.host_taken", "this server is already registered")
+	errAddressUnverified      = apierr.Define(409, "server.address_unverified", "address not changed: this server does not answer there with its known key or the address must not be used here")
 	errServerBusy             = apierr.Define(409, "server.busy", "a job is already running on this server")
 	errFingerprintMismatch    = apierr.Define(400, "server.fingerprint_mismatch", "host key fingerprint differs from the confirmed value")
 	errFingerprintRequired    = apierr.Define(400, "server.fingerprint_required", "confirmed_fingerprint is missing, check the fingerprint in params and send it")
@@ -44,6 +45,7 @@ var (
 	errAgentTransport         = apierr.Define(409, "server.agent_unsupported", "not available for agent servers")
 	errNotAgentServer         = apierr.Define(409, "server.not_agent", "not an agent server")
 	errAgentOffline           = apierr.Define(409, "server.agent_offline", "agent is not connected")
+	errAgentTokenAdminOnly    = apierr.Define(403, "server.agent_token_admin_only", "this server holds users of the system group, so an administrator issues a new agent token")
 	errNoOldKernels           = apierr.Define(409, "server.no_old_kernels", "no old kernels to remove")
 	errKernelCleanupMissing   = apierr.Define(409, "server.kernel_cleanup_unsupported", "removing old kernels is only possible on apt systems")
 	errNoSnapd                = apierr.Define(409, "server.no_snapd", "snapd is not present on this server")
@@ -69,7 +71,9 @@ var (
 	errInvalidDNSServer       = apierr.Define(400, "dns.invalid_server", "invalid DNS server IP")
 	errTooManyDNSServers      = apierr.Define(400, "dns.too_many_servers", "too many DNS servers")
 	errNoAptCache             = apierr.Define(400, "apt_cache.not_selected", "no APT cache selected or configured")
+	errSeveralAptCaches       = apierr.Define(400, "apt_cache.ambiguous", "several APT caches are configured, choose one")
 	errInvalidFirewallRules   = apierr.Define(400, "firewall.invalid_rules", "invalid firewall rules")
+	errSSHSourcesEmpty        = apierr.Define(400, "firewall.ssh_sources_empty", "the SSH source restriction resolves to no address and would lock you out")
 	errInvalidFirewallOpening = apierr.Define(400, "firewall.invalid_opening", "not a removable firewalld opening of this server")
 	errFirewallOpeningSSH     = apierr.Define(409, "firewall.ssh_forward", "the forward covers the SSH port and LCM does not remove it")
 	errUnknownSecurityTool    = apierr.Define(400, "security_tool.unknown", "unknown security tool")
@@ -124,6 +128,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrServerNameTaken, errServerNameTaken},
 	{services.ErrAgentServerPending, errAgentServerPending},
 	{services.ErrServerHostTaken, errServerHostTaken},
+	{services.ErrAddressUnverified, errAddressUnverified},
 	{services.ErrFingerprintMismatch, errFingerprintMismatch},
 	{services.ErrJoinRejected, errJoinRejected},
 	{sshx.ErrHostKeyMismatch, errHostKeyMismatch},
@@ -147,6 +152,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrAgentTransport, errAgentTransport},
 	{services.ErrNotAgentServer, errNotAgentServer},
 	{services.ErrAgentOffline, errAgentOffline},
+	{services.ErrAgentTokenAdminOnly, errAgentTokenAdminOnly},
 	{services.ErrNoOldKernels, errNoOldKernels},
 	{services.ErrNoSnapd, errNoSnapd},
 	{services.ErrNoRevertCandidates, errNoRevertCandidates},
@@ -173,10 +179,12 @@ var serverErrors = []sentinelCode{
 	{services.ErrSecurityToolNotInstalled, errSecurityToolMissing},
 	{services.ErrUnbanIPMissing, errUnbanIPInvalid},
 	{services.ErrCrowdSecUnsupported, errCrowdSecUnsupported},
+	{services.ErrSSHSourcesEmpty, errSSHSourcesEmpty}, // vor ErrInvalidFirewallRules, das ihn umhüllt
 	{services.ErrInvalidFirewallRules, errInvalidFirewallRules},
 	{services.ErrInvalidFirewallOpening, errInvalidFirewallOpening},
 	{services.ErrFirewallOpeningSSH, errFirewallOpeningSSH},
 	{services.ErrNoAptCacheURL, errNoAptCache},
+	{services.ErrAptCacheNotChosen, errSeveralAptCaches},
 	{services.ErrTooManyDNSServers, errTooManyDNSServers.With("limit", domain.MaxDNSServers)},
 	{services.ErrInvalidDNSServer, errInvalidDNSServer},
 	{services.ErrInvalidTimezone, errInvalidTimezone},

@@ -110,3 +110,12 @@ func TestHelperPasswortNurEineZeile(t *testing.T) {
 		}
 	}
 }
+
+// Ohne sshd und ohne Drop-in gibt es nichts zu entfernen, etwa auf einem
+// Arbeitsplatzrechner mit Agent.
+func TestSFTPAufraeumenOhneSSHD(t *testing.T) {
+	box := newScriptBox(t, "runuser")
+	if code, out := box.run(profileSSHDScript(nil), ""); code != 0 {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}

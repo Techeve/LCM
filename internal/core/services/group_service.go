@@ -686,7 +686,7 @@ var ErrInvalidAptCacheChoice = errors.New("ungültige apt-cache-auswahl - erwart
 
 // validAptCacheChoice prüft die Cache-Auswahl einer apt-proxy-Regel: leer
 // (der einzige Cache) oder eine Cache-ID. Ob es den Cache gibt, zeigt erst
-// der Lauf - er kann bis dahin gelöscht sein.
+// der Lauf.
 func validAptCacheChoice(command string) bool {
 	c := strings.TrimSpace(command)
 	if c == "" {
@@ -712,7 +712,7 @@ func validRuleType(t string) bool {
 	case domain.RuleTypeUpdate, domain.RuleTypePackages, domain.RuleTypeSecurity,
 		domain.RuleTypePackageScan, domain.RuleTypeAutoremove, domain.RuleTypeScript, domain.RuleTypeCustom,
 		domain.RuleTypeSync, domain.RuleTypeHealth, domain.RuleTypeFirewall,
-		domain.RuleTypeBackup, domain.RuleTypeCleanup, domain.RuleTypeDockerPrune,
+		domain.RuleTypeDockerPrune,
 		domain.RuleTypeDockerUpdateUnused, domain.RuleTypeAptProxy,
 		domain.RuleTypeDockerComposeUpdate, domain.RuleTypeDockerContainerUpdate,
 		domain.RuleTypeReboot, domain.RuleTypeRebootIfNeeded,

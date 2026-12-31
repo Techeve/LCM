@@ -18,7 +18,8 @@ any number of entries (one IP or CIDR per line, or comma-/space-separated). On
 save the entries are validated, **canonicalized**, deduplicated and sorted.
 
 A list can only be deleted once nothing refers to it any more: no firewall rule
-of a server or group and no server's SSH access.
+of a server or group and no server's SSH access. A list that restricts SSH
+access cannot be emptied either.
 
 Example - a mixed v4/v6 list `Admins` as typed:
 
@@ -81,6 +82,10 @@ touched.
 If a firewall rule only references allowlists that are empty or deleted, LCM
 does **not** open the port (it stays closed) - never accidentally "from
 anywhere". For fail2ban/CrowdSec, empty lists simply contribute no extra IPs.
+
+SSH access is different: if its restriction resolves to no address, LCM does not
+apply the ruleset at all and does not change the SSH port either. The previous
+firewall stays in place and the job reports the error.
 :::
 
 ## Best practice

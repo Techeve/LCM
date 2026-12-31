@@ -29,10 +29,15 @@ type SettingsService struct {
 	crowdsecLapis *repositories.CrowdSecLapiRepository
 	// aptCaches sind die zentralen APT-Caches (apt_caches.go).
 	aptCaches *repositories.AptCacheRepository
+	// aptCacheUsage nennt die Regeln, die einen APT-Cache nutzen. Optional.
+	aptCacheUsage func(id uint, only bool) ([]string, error)
 	// ipAllowlistUsage liefert alle Verweise auf eine Allowlist (Server-
 	// Firewall-Regeln, Gruppen-Regeln) - Löschsperre R2-072. Optional.
 	ipAllowlistUsage func(id uint) []string
-	updateCache      updateStatusCache // Update-Prüfung: nur im Speicher, siehe update_check.go
+	// ipAllowlistSSHUsage nennt die Server, deren SSH-Freigabe die Liste
+	// beschränkt. Optional.
+	ipAllowlistSSHUsage func(id uint) []string
+	updateCache         updateStatusCache // Update-Prüfung: nur im Speicher, siehe update_check.go
 	// afterAddressSave läuft nach einem Speichern, das Adressen oder die Schalter
 	// von Agent und MCP ändert (ACME prüft dann, ob das Zertifikat alle Namen
 	// deckt). Optional.
@@ -144,6 +149,13 @@ func (s *SettingsService) WithKnownRepos(repo *repositories.KnownRepoRepository)
 // Allowlist-Löschsperre (R2-072).
 func (s *SettingsService) WithIPAllowlistUsage(fn func(id uint) []string) *SettingsService {
 	s.ipAllowlistUsage = fn
+	return s
+}
+
+// WithIPAllowlistSSHUsage verdrahtet die Prüfung, ob eine Liste eine
+// SSH-Freigabe beschränkt - dann darf sie nicht geleert werden.
+func (s *SettingsService) WithIPAllowlistSSHUsage(fn func(id uint) []string) *SettingsService {
+	s.ipAllowlistSSHUsage = fn
 	return s
 }
 

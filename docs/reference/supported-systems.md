@@ -192,9 +192,9 @@ Raspberry Pi). Die arm64-Pakete werden gebaut und veröffentlicht.
   `zypper rm lcm-agent` die Sperre lösen: `zypper rl lcm-agent`.
 - **Alpine:** Die Version hält `lcm-agent=<version>` in `/etc/apk/world`. Wer den
   Agenten von Hand installiert, nimmt `apk add lcm-agent=<version>`.
-  Bei der Verwaltung per SSH wirkt die Paket-Fixierung nicht, weil `apk` kein
-  „hold“ kennt. LCM schreibt das ins Job-Protokoll, der Job endet trotzdem
-  erfolgreich, und das Update hebt auch `apk-tools` an.
+  Bei der Verwaltung per SSH kennt `apk` kein „hold“: Updates aller Pakete
+  lassen eingefrorene Pakete aus, ein gezieltes Update eines anderen Pakets kann
+  sie weiterhin als Abhängigkeit mitziehen.
 - **Arch Linux in Containern:** Fehlt dem Kernel Landlock, verwendet pacman 7
   seine Download-Sandbox nicht. Ab LCM 2.4 wiederholt das Agent-Update den
   Download dann einmal ohne Sandbox; `setup.sh` macht dasselbe.

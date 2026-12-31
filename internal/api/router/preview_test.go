@@ -120,7 +120,7 @@ func TestPreviewEndpointArgumentsAndErrors(t *testing.T) {
 		code   string
 		want   string
 	}{
-		{"einzelnes Paket", previewURL(apt, "update", "package=openssl"), 200, "", "install --only-upgrade -y openssl"},
+		{"einzelnes Paket", previewURL(apt, "update", "package=openssl"), 200, "", "pkgs='openssl'"},
 		{"mehrere Pakete", previewURL(dnf, "update", "package=openssl,curl"), 200, "", "dnf -y --refresh upgrade openssl curl"},
 		{"dnf entfernen", previewURL(dnf, "remove", "package=nginx"), 200, "", "dnf -y remove nginx"},
 		{"Version", previewURL(dnf, "update", "package=openssl&version=3.0.15"), 200, "", "downgrade openssl-3.0.15"},

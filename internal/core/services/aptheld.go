@@ -40,15 +40,56 @@ const aptHeldBackFunc = `lcm_apt_heldback() {
 }
 `
 
+// aptBlockedFunc definiert lcm_apt_blocked: von den genannten Paketen die, die
+// ein Hold verhindert - selbst gehalten oder an einem gehaltenen hängend. Nur sie
+// dürfen aus einem Aufruf fallen: Eines davon, ausdrücklich genannt, ließe apt
+// den ganzen Lauf abbrechen.
+//
+// „kept back" allein sagt das nicht (es kann auch „nur durch Entfernen" heißen).
+// Deshalb je zurückgehaltenem Paket ein Probelauf, und gesperrt ist, was nur
+// gegen den Paketstatus ohne Holds gelingt. apt-get --ignore-hold taugt dafür
+// nicht: Der Solver von apt 3 übergeht es.
+const aptBlockedFunc = `lcm_apt_probe() {
+  __name=$1; shift
+  apt-get -s ${LCM_APT_PHASED:+-o APT::Get::Always-Include-Phased-Updates=true} "$@" install --only-upgrade -y "$__name" >/dev/null 2>&1
+}
+lcm_apt_blocked() {
+  __held=$(apt-mark showhold 2>/dev/null)
+  [ -n "$__held" ] && [ $# -gt 0 ] || return 0
+  __back=" $(lcm_apt_heldback | awk '{print $1}' | tr '\n' ' ') "
+  __free=$(mktemp) || return 0
+  sed 's/^Status: hold /Status: install /' /var/lib/dpkg/status >"$__free"
+  for __p in "$@"; do
+    if printf '%s\n' "$__held" | grep -qxF -e "$__p"; then echo "$__p"; continue; fi
+    case $__back in *" $__p "*) ;; *) continue ;; esac
+    lcm_apt_probe "$__p" || { lcm_apt_probe "$__p" -o Dir::State::status="$__free" && echo "$__p"; }
+  done
+  rm -f "$__free"
+}
+`
+
+// aptSkipHeldStep nimmt aus $pkgs, was ein Hold verhindert, und nennt es.
+const aptSkipHeldStep = "blocked=$(lcm_apt_blocked $pkgs)\n" + skipBlockedStep
+
+// skipBlockedStep nimmt die Pakete aus $blocked aus $pkgs und nennt sie.
+const skipBlockedStep = `if [ -n "$blocked" ]; then
+  echo "LCM: wegen eines Hold nicht aktualisiert:" $blocked
+  pkgs=$(printf '%s\n' $pkgs | grep -vxF -e "$blocked")
+fi`
+
 // aptHeldBackReport definiert lcm_apt_report: die menschenlesbare Fassung von
 // lcm_apt_heldback für das Job-Protokoll nach einem Upgrade.
 const aptHeldBackReport = `lcm_apt_report() {
   __left=$(lcm_apt_heldback)
   [ -n "$__left" ] || return 0
+  __open=$(printf '%s\n' "$__left" | awk '$2 != "hold" {print $1}')
+  __blocked=" $(lcm_apt_blocked $__open | tr '\n' ' ') "
   echo "LCM: $(printf '%s\n' "$__left" | wc -l | tr -d ' ') Paket(e) nicht aktualisiert:"
   printf '%s\n' "$__left" | while read -r __p __why; do
+    case "$__blocked" in *" $__p "*) __why=blocked ;; esac
     case "$__why" in
       hold) __why="per apt-mark hold gesperrt" ;;
+      blocked) __why="braucht ein Paket, das per Hold gesperrt ist" ;;
       phased) __why="gestaffelte Ubuntu-Auslieferung - kommt automatisch, sobald dieser Server an der Reihe ist" ;;
       *) __why="liesse sich nur durch Entfernen anderer Pakete einspielen - bitte von Hand pruefen (apt full-upgrade)" ;;
     esac
@@ -60,9 +101,11 @@ const aptHeldBackReport = `lcm_apt_report() {
 // aptForceStep spielt gestaffelte Updates mit bekannter CVE gezielt ein
 // (LCM_APT_FORCE, von aptUpgradeEnv gesetzt). Ein ausdrücklich genanntes
 // Paket installiert apt ohne Rücksicht auf die Staffelung.
-const aptForceStep = `if [ -n "${LCM_APT_FORCE:-}" ]; then
-  echo "LCM: gestaffelte Updates mit bekannter CVE werden vorgezogen: $LCM_APT_FORCE"
-  lcm_apt install --only-upgrade -y $LCM_APT_FORCE || rc=$?
+const aptForceStep = `pkgs=${LCM_APT_FORCE:-}
+` + aptSkipHeldStep + `
+if [ -n "$pkgs" ]; then
+  echo "LCM: gestaffelte Updates mit bekannter CVE werden vorgezogen:" $pkgs
+  lcm_apt install --only-upgrade -y $pkgs || rc=$?
 fi`
 
 // applyHeldBack trägt die Gründe aus lcm_apt_heldback am Paketbestand ein.

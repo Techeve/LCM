@@ -1,6 +1,7 @@
 package services
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,9 +21,9 @@ import (
 // Ausgabe je Verbund als TSV:
 // kind, name, rawstate, usage%, meta%, frag%, errors, scrub-epoch, message
 //
-// proc ist produktiv "/proc"; der Parameter macht die Auswertung von mounts
-// und mdstat gegen Testdaten prüfbar (gleiches Muster wie aptRepoScanCmdIn).
-func storageHealthCmdIn(proc string) string {
+// proc ist produktiv "/proc", root leer; beide stellen den Tests eigene Daten
+// hin (gleiches Muster wie aptRepoScanCmdIn).
+func storageHealthCmdIn(proc, root string) string {
 	return `T=$(printf '\t')
 
 # --- ZFS ---------------------------------------------------------------
@@ -64,9 +65,19 @@ fi
 # --- MD-RAID -----------------------------------------------------------
 # Die Zeile unter dem Verbund trägt die Belegungsmaske [UU] bzw. [U_].
 # Ein Unterstrich heißt: läuft weiter, aber ohne die vorgesehene Redundanz.
-if [ -r ` + proc + `/mdstat ]; then
+# Die Behälter eines Firmware-RAIDs (external:imsm/ddf) stehen immer auf
+# "inactive"; die Verbünde darin haben eigene Einträge.
+# In Containern zeigt mdstat die Verbünde des Wirts, der sie selbst meldet.
+# Außer environ sind die Merkmale ohne root lesbar; ohne Merkmal wird gemeldet.
+in_container() {
+  [ -e ` + root + `/run/systemd/container ] || [ -e ` + root + `/.dockerenv ] || [ -e ` + root + `/run/.containerenv ] ||
+    grep -qs ' /proc/[^ ]* fuse\.lxcfs ' ` + proc + `/mounts ||
+    grep -qsa 'container=' ` + proc + `/1/environ
+}
+if [ -r ` + proc + `/mdstat ] && ! in_container; then
   awk '/^md[0-9]+ :/ {
          name=$1; raw=$3; getline line;
+         if (line ~ /super external:(imsm|ddf)/) next;
          state=raw;
          if (match(line, /\[[U_]+\]/)) {
            m=substr(line, RSTART, RLENGTH);
@@ -93,7 +104,7 @@ if command -v lvs >/dev/null 2>&1; then
 fi`
 }
 
-var storageHealthCmd = storageHealthCmdIn("/proc")
+var storageHealthCmd = storageHealthCmdIn("/proc", "")
 
 // parseStorageHealth wertet die TSV-Ausgabe von storageHealthCmd aus.
 func parseStorageHealth(out string) []domain.StorageHealth {
@@ -155,14 +166,7 @@ func storageState(h *domain.StorageHealth) string {
 			return domain.StorageStateHealthy
 		}
 	case domain.StorageKindMDRaid:
-		switch {
-		case strings.Contains(roh, "DEGRADED"):
-			return domain.StorageStateDegraded
-		case strings.Contains(roh, "ACTIVE"), strings.Contains(roh, "CLEAN"):
-			return domain.StorageStateHealthy
-		case roh == "INACTIVE":
-			return domain.StorageStateFaulted
-		}
+		return mdRaidState(roh)
 	case domain.StorageKindLVMThin:
 		// lv_health_status ist im Normalfall leer; "ok" setzt der Scan als
 		// Platzhalter. Alles andere ist eine Beanstandung von LVM selbst.
@@ -176,6 +180,22 @@ func storageState(h *domain.StorageHealth) string {
 		default:
 			return domain.StorageStateHealthy
 		}
+	}
+	return domain.StorageStateUnknown
+}
+
+// mdRaidState ordnet auch zusammengesetzte Angaben wie "CLEAN, DEGRADED" ein.
+// Verglichen werden ganze Wörter, denn "INACTIVE" enthält "ACTIVE".
+func mdRaidState(roh string) string {
+	words := strings.FieldsFunc(roh, func(r rune) bool { return r == ' ' || r == ',' })
+	has := func(word string) bool { return slices.Contains(words, word) }
+	switch {
+	case has("INACTIVE") || has("FAILED") || has("BROKEN"):
+		return domain.StorageStateFaulted
+	case has("DEGRADED"):
+		return domain.StorageStateDegraded
+	case has("ACTIVE") || has("CLEAN"):
+		return domain.StorageStateHealthy
 	}
 	return domain.StorageStateUnknown
 }
@@ -210,7 +230,11 @@ func storageMessage(h *domain.StorageHealth) string {
 			teile = append(teile, strconv.FormatInt(h.Errors, 10)+" gezählte Gerätefehler (device stats)")
 		}
 	case domain.StorageKindMDRaid:
-		teile = append(teile, "RAID-Verbund läuft ohne die vorgesehene Redundanz")
+		if h.State == domain.StorageStateFaulted {
+			teile = append(teile, "RAID-Verbund ist nicht aktiv (Zustand "+h.RawState+"), seine Daten sind nicht erreichbar")
+		} else {
+			teile = append(teile, "RAID-Verbund läuft ohne die vorgesehene Redundanz")
+		}
 	case domain.StorageKindLVMThin:
 		if h.MetaPercent >= lvmThinWarnPercent {
 			teile = append(teile, "Metadaten zu "+strconv.Itoa(h.MetaPercent)+"% belegt")

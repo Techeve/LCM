@@ -14,12 +14,12 @@ func TestScriptForRuleMultiDistro(t *testing.T) {
 		{pkgDnf, "update", "", "dnf -y --refresh upgrade"},
 		{pkgYum, "update", "", "yum -y --refresh upgrade"},
 		{pkgZypper, "update", "", "zypper --non-interactive update"},
-		{pkgDnf, "security", "", "--security upgrade"},
+		{pkgDnf, "security", "", "upgrade --security"},
 		{pkgZypper, "security", "", "patch --category security"},
 		{pkgDnf, "package-scan", "", "dnf -y makecache"},
 		{pkgZypper, "package-scan", "", "zypper --non-interactive refresh"},
 		{pkgDnf, "packages", "htop curl", "dnf -y --refresh upgrade htop curl"},
-		{pkgZypper, "packages", "htop curl", "zypper --non-interactive update htop curl"},
+		{pkgZypper, "packages", "htop curl", "pkgs='htop curl'"},
 	}
 	for _, c := range cases {
 		got, ok := scriptForRule(c.mgr, c.typ, c.cmd)

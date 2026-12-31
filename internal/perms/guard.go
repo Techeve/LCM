@@ -53,7 +53,7 @@ func New(dataDir, configPath string) *Guard {
 
 // secretFiles sind die Dateien, die niemand außer dem Dienst lesen darf.
 var secretFiles = map[string]bool{
-	"lcm.key": true, "lcm-key.pem": true, "self-onboard.json": true,
+	"lcm.key": true, "lcm.key.new": true, "lcm-key.pem": true, "self-onboard.json": true,
 	"app.db": true, "app.db-wal": true, "app.db-shm": true,
 }
 

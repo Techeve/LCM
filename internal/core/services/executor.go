@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -597,6 +596,17 @@ func (e *Executor) runOnServer(server *domain.Server, rule *domain.Rule, trigger
 	e.runStarted(job, server, rule, triggeredBy, sem)
 }
 
+// errRuleWithoutAction erklärt den Lauf einer Alt-Regel, die nichts ausführen
+// kann: Als Erfolg sähe er nach einer Sicherung aus, die es nicht gibt.
+var errRuleWithoutAction = errors.New("dieser regeltyp führt auf servern nichts aus - die sicherung richtest du unter Einstellungen → Backups ein, " +
+	"die aufbewahrung unter Einstellungen → Allgemein; diese regel kannst du abschalten oder löschen")
+
+// ruleWithoutAction nennt die Typen, die nur als System-Lauf etwas tun. Als
+// Gruppen-Regel gibt es sie noch aus früheren Versionen.
+func ruleWithoutAction(ruleType string) bool {
+	return ruleType == domain.RuleTypeBackup || ruleType == domain.RuleTypeCleanup
+}
+
 // runStarted führt einen bereits angelegten Job aus. Von runOnServer getrennt,
 // damit auch ein einzelner Wiederholungslauf (RunRuleOnServer) denselben Weg
 // nimmt, ohne ihn zu kopieren. sem darf nil sein: Ein Einzellauf von Hand
@@ -615,6 +625,11 @@ func (e *Executor) runStarted(job *domain.Job, server *domain.Server, rule *doma
 		}
 	}
 	slog.Debug("job running", "job", job.ID, "server", server.Name, "rule", rule.Name)
+
+	if ruleWithoutAction(rule.Type) {
+		e.jobs.Complete(job, "", nil, errRuleWithoutAction)
+		return
+	}
 
 	// Demo-Server werden nie kontaktiert - die Simulation liefert plausiblen
 	// Output und zieht den Datenbestand nach (siehe demo_sim.go).
@@ -773,6 +788,9 @@ func (e *Executor) runStarted(job *domain.Job, server *domain.Server, rule *doma
 	// des Servers geprüft und bei Abweichung durchgesetzt - auf derselben
 	// Verbindung, protokolliert im selben Job.
 	if rule.Type == domain.RuleTypeHealth && runErr == nil {
+		// Der Server hat geantwortet. Was danach scheitert, lässt nur den Job
+		// scheitern, sonst bliebe er trotz Kontakt als offline stehen.
+		_ = e.servers.UpdateFields(server.ID, reachableFields(time.Now()))
 		report, enfErr := e.enforceOnConn(conn, server)
 		if report != "" {
 			output = strings.TrimSpace(output) + "\n\n" + report
@@ -956,7 +974,7 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 		// Hash erfasst sie → Änderungen an Listen lösen ein Neu-Anwenden aus).
 		ssh, applied, fwWarnings, err := expandServerRules(server, rules, e.ipAllowlistExpand, e.lcmListeners)
 		if err != nil {
-			return fmt.Sprintf("  [%s] allowlists auflösen fehlgeschlagen: %v", rule.Name, err), nil
+			return fmt.Sprintf("  [%s] allowlists auflösen fehlgeschlagen: %v", rule.Name, err), err
 		}
 		// Portliste und Meldung geben den TATSÄCHLICH angewandten Stand
 		// wieder - übersprungene Regeln zählen nicht als offen (R2-071).
@@ -1015,24 +1033,27 @@ func (e *Executor) enforceRule(conn sshx.Conn, server *domain.Server, rule *doma
 	case domain.RuleTypeAptProxy:
 		cacheURL, err := e.ruleAptCacheURL(rule)
 		if err != nil {
-			return fmt.Sprintf("  [%s] übersprungen: %v", rule.Name, err), nil
+			// Als Fehler: Sonst meldet der Health-Check Erfolg, während die
+			// Regel nichts mehr durchsetzt.
+			return fmt.Sprintf("  [%s] NICHT umgesetzt: %v", rule.Name, err),
+				fmt.Errorf("grundsatz-regel %q: %w", rule.Name, err)
 		}
 		// Drift-Check: Drop-in vorhanden UND zeigt auf die aktuelle Cache-URL?
 		current, _, err := conn.Run(privRun(server, "cat "+aptProxyDropin+" 2>/dev/null || true"))
 		if err == nil && strings.Contains(current, `"`+cacheURL+`"`) {
 			_ = e.servers.UpdateFields(server.ID, map[string]any{"apt_proxy_active": true, "apt_proxy_url": cacheURL})
-			return fmt.Sprintf("  [%s] apt-cache ok - regel umgesetzt (%s)", rule.Name, cacheURL), nil
+			return fmt.Sprintf("  [%s] apt-cache ok - regel umgesetzt (%s)", rule.Name, domain.WithoutUserinfo(cacheURL)), nil
 		}
 		out, code, err := conn.Run(privRun(server, aptProxyEnableCmd(server, cacheURL)))
 		if err == nil && code != 0 {
-			err = fmt.Errorf("exit-code %d: %s", code, summarize(out))
+			err = fmt.Errorf("exit-code %d: %s", code, summarize(hideCacheLogin(out, cacheURL)))
 		}
 		if err != nil {
 			return fmt.Sprintf("  [%s] ABWEICHUNG - durchsetzung fehlgeschlagen: %v", rule.Name, err), err
 		}
 		_ = e.servers.UpdateFields(server.ID, map[string]any{"apt_proxy_active": true, "apt_proxy_url": cacheURL})
-		e.recordEnforcement(server, rule, "APT-Cache neu angebunden: "+cacheURL)
-		return fmt.Sprintf("  [%s] abweichung erkannt - apt-cache neu angebunden (%s)", rule.Name, cacheURL), nil
+		e.recordEnforcement(server, rule, "APT-Cache neu angebunden: "+domain.WithoutUserinfo(cacheURL))
+		return fmt.Sprintf("  [%s] abweichung erkannt - apt-cache neu angebunden (%s)", rule.Name, domain.WithoutUserinfo(cacheURL)), nil
 	}
 	return fmt.Sprintf("  [%s] typ %q wird als grundsatz-regel nicht unterstützt", rule.Name, rule.Type), nil
 }
@@ -1044,8 +1065,7 @@ func (e *Executor) ruleAptCacheURL(rule *domain.Rule) (string, error) {
 	if e.aptCaches == nil {
 		return "", ErrNoAptCacheURL
 	}
-	id, _ := strconv.ParseUint(strings.TrimSpace(rule.Command), 10, 64)
-	return e.aptCaches(uint(id))
+	return e.aptCaches(ruleAptCacheID(rule))
 }
 
 // WithAptCaches verdrahtet die Auflösung der APT-Caches für die Regel
@@ -1085,7 +1105,7 @@ func (e *Executor) runAptProxyRule(job *domain.Job, server *domain.Server, rule 
 		fields["apt_proxy_url"] = cacheURL
 	}
 	_ = e.servers.UpdateFields(server.ID, fields)
-	e.finishWithHealth(job, server, output, runErr)
+	e.finishWithHealth(job, server, hideCacheLogin(output, cacheURL), runErr)
 }
 
 // runDNSTestRule prüft per Gruppen-Regel auf jedem Server, ob die gepflegten
@@ -1273,7 +1293,7 @@ func (e *Executor) runDockerPruneRule(job *domain.Job, server *domain.Server, ru
 		runErr = fmt.Errorf("docker-prune endete mit exit-code %d", code)
 	}
 	if runErr == nil {
-		rescanDockerInto(e.servers, conn, server)
+		output += dockerWarning(rescanDockerInto(e.servers, conn, server))
 	}
 	e.finishWithHealth(job, server, output, runErr)
 }
@@ -1338,7 +1358,7 @@ func (e *Executor) runDockerUpdateUnusedRule(job *domain.Job, server *domain.Ser
 		}
 		log.WriteString("aktualisiert: " + ref + "\n")
 	}
-	rescanDockerInto(e.servers, conn, server)
+	log.WriteString(dockerWarning(rescanDockerInto(e.servers, conn, server)))
 	e.finishWithHealth(job, server, log.String(), nil)
 }
 

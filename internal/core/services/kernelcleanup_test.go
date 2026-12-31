@@ -13,7 +13,7 @@ import (
 // den laufenden Kernel gewechselt haben - deshalb sitzt die Sicherung auch
 // im Skript, nicht nur davor.
 func TestRemoveKernelsScriptGuardsRunning(t *testing.T) {
-	script := removeKernelsScript([]string{"6.1.0-10-amd64", "6.1.0-11-amd64"}, nil)
+	script := removeKernelsScript([]string{"6.1.0-10-amd64", "6.1.0-11-amd64"}, nil, nil)
 
 	if !strings.Contains(script, "RUNNING=$(uname -r)") {
 		t.Errorf("das Skript fragt den laufenden Kernel nicht ab:\n%s", script)

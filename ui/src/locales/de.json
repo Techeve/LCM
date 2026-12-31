@@ -2218,7 +2218,8 @@
     "allowlist": {
       "in_use": "Die IP-Allowlist wird noch verwendet",
       "invalid_input": "Ungültige Allowlist: {detail}",
-      "not_found": "Allowlist nicht gefunden"
+      "not_found": "Allowlist nicht gefunden",
+      "restricts_ssh": "Die Liste darf nicht leer sein, sie beschränkt noch den SSH-Zugang von: {servers}. Ändere dort zuerst die SSH-Freigabe"
     },
     "apikey": {
       "invalid_expiry": "„expires_in_days“ muss positiv sein – für einen Schlüssel ohne Ablauf lass das Feld weg",
@@ -2243,6 +2244,8 @@
       "slug_taken": "Eine Anwendung mit diesem technischen Namen gibt es schon"
     },
     "apt_cache": {
+      "ambiguous": "Es gibt mehrere APT-Caches – wähle in der Regel oder Aktion einen aus",
+      "in_use": "Der APT-Cache wird noch verwendet: {rules} (Gruppe / Regel). Stelle dort zuerst einen anderen Cache ein oder entferne die Regel",
       "invalid_input": "Ungültiger APT-Cache: {detail}",
       "not_found": "APT-Cache nicht gefunden",
       "not_selected": "Es ist kein APT-Cache gewählt oder hinterlegt – lege unter Einstellungen einen an"
@@ -2371,6 +2374,7 @@
     },
     "firewall": {
       "invalid_rules": "Ungültige Firewall-Regeln",
+      "ssh_sources_empty": "Die Einschränkung der SSH-Freigabe enthält keine Adresse, du würdest dich vom Server aussperren. Trage wieder eine Adresse ein oder hebe die Einschränkung auf. Am Server wurde nichts geändert",
       "invalid_opening": "Diese Freigabe gibt es auf dem Server nicht oder LCM kann sie nicht entfernen",
       "ssh_forward": "Diese Weiterleitung erfasst den SSH-Port. Darüber erreicht LCM den Server womöglich, deshalb entfernt LCM sie nicht"
     },
@@ -2510,8 +2514,10 @@
     },
     "server": {
       "action_failed": "Die Aktion ist auf dem Zielsystem fehlgeschlagen: {detail}",
+      "address_unverified": "Adresse nicht übernommen: LCM erreicht dort diesen Server nicht mit seinem bisherigen Schlüssel oder die Adresse darf hier nicht eingetragen werden. Ein Administrator kann das prüfen.",
       "agent_offline": "Der Agent ist nicht verbunden",
       "agent_pending": "Es gibt schon einen Agent-Server mit diesem Namen, der sich noch nie verbunden hat",
+      "agent_token_admin_only": "Auf diesem Server liegen Benutzer der System-Gruppe, ein neues Agent-Token stellt deshalb ein Admin aus",
       "agent_unsupported": "Für Agent-Server nicht verfügbar – sie werden über den lcm-agent verwaltet",
       "busy": "Auf diesem Server läuft schon ein Job – die Aktion ist blockiert",
       "capability_not_failed": "Diese Kategorie ist nicht fehlgeschlagen – es gibt nichts zu wiederholen",
@@ -3978,6 +3984,7 @@
         "demo_server": "Das ist ein Demo-Server: Es wird nichts ausgeführt.",
         "restricted_sudo": "Sudo ist auf diesem Server eingeschränkt, nur freigegebene Befehle laufen.",
         "no_security_channel": "Dieser Server hat keinen eigenen Sicherheitskanal, deshalb gibt es keine reinen Sicherheitsupdates.",
+        "frozen_skipped": "Eingefroren und deshalb nicht dabei: {packages}.",
         "nothing_pending": "Es gibt nichts zu tun: keine ausstehenden Updates.",
         "exact_version": "Es wird genau die Version {version} installiert, auch wenn sie älter ist.",
         "removal_checked": "Vor dem Entfernen wird geprüft, was mit wegfiele. Ist ein geschütztes oder mit „nicht entfernen“ angepinntes Paket dabei, wird nichts entfernt.",
@@ -4043,8 +4050,12 @@
       "done": "{name} wurde entfernt",
       "purge": {
         "label": "LCM-Zugang auf dem Server auch löschen",
-        "on": "An: Benutzer, Schlüssel und Agent von LCM werden auch auf dem Server entfernt.",
-        "off": "Aus: Der Server wird nur aus LCM gelöscht, der Zugang bleibt auf ihm bestehen."
+        "on": "An: Der LCM-Zugang und die verteilten Linux-Konten werden auch auf dem Server entfernt.",
+        "off": "Aus: Der Server wird nur aus LCM gelöscht. Der LCM-Zugang und die verteilten Konten samt Schlüsseln, Passwörtern und sudo-Rechten bleiben auf ihm.",
+        "agentLabel": "Verteilte Konten auf dem Server auch löschen",
+        "agentOn": "An: Verteilte Konten und Profile werden über den Agent entfernt, er muss dafür verbunden sein. Der Agent bleibt, entferne ihn dort mit „lcm-agent uninstall“.",
+        "agentOff": "Aus: Der Server wird nur aus LCM gelöscht. Die verteilten Konten samt Schlüsseln, Passwörtern und sudo-Rechten bleiben auf ihm, ebenso der Agent.",
+        "kept": "Diese Konten sind auf dem Server geblieben, LCM findet dort keine Spur von sich"
       }
     },
     "tabs": {
@@ -6334,7 +6345,7 @@
       "apply": {
         "label": "Auf dem Server anwenden",
         "heading": "Pins auf {name} anwenden?",
-        "help": "Schreibt die Pins auf den Server: Schutzdateien gegen das Aufräumen und eingefrorene Versionen. Bis dahin wirken neue Pins erst beim nächsten Aufräumen. Läuft als Job.",
+        "help": "Schreibt die Pins auf den Server: Schutzdateien gegen das Aufräumen und eingefrorene Versionen. Eingefrorene Versionen setzt LCM auch vor jedem Update, die Schutzdateien erst beim nächsten Aufräumen. Läuft als Job.",
         "pins": "Pins",
         "pinsValue": {
           "one": "1 Pin",

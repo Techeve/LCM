@@ -328,11 +328,11 @@ func ufwKeyIsV6(key string) bool {
 // ufwAllowPortCmd/ufwRemovePortCmd: inkrementelle Einzelfreigabe für den
 // SSH-Portwechsel (alter und neuer Port kurzzeitig parallel offen). Gegen
 // ein fehlendes Werkzeug abgesichert - der Portwechsel selbst darf daran
-// nicht scheitern.
+// nicht scheitern. Ob das Schließen gelang, sagt der Exit-Code.
 func ufwAllowPortCmd(port int) string {
 	return fmt.Sprintf("%s && ufw allow %d/tcp || true", realBinaryExists("ufw"), port)
 }
 
 func ufwRemovePortCmd(port int) string {
-	return fmt.Sprintf("%s && ufw delete allow %d/tcp || true", realBinaryExists("ufw"), port)
+	return fmt.Sprintf("! %s || ufw delete allow %d/tcp", realBinaryExists("ufw"), port)
 }

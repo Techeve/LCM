@@ -103,7 +103,7 @@ func buildTestAppDB(t *testing.T, ratePerMinute int, frontendFS fs.FS, opt func(
 		services.NewBackupService(repositories.NewDatabaseRepository(db), settingsRepo, t.TempDir(), ":memory:", ""), settingsRepo, servers.Connect)
 	scheduler := services.NewScheduler(groupRepo, settingsRepo, executor)
 	// Betriebsfähigkeit samt „Erneut versuchen" wie in cmd/app/main.go.
-	servers.WithGroups(groupRepo).WithCapabilities(repositories.NewCapabilityRepository(db)).WithRetryRunner(executor).
+	servers.WithLinux(linuxRepo).WithGroups(groupRepo).WithCapabilities(repositories.NewCapabilityRepository(db)).WithRetryRunner(executor).
 		WithCustomActions(repositories.NewCustomActionRepository(db)).WithPackagePins(repositories.NewPackagePinRepository(db))
 	bus := events.NewBus()
 	alertRepo := repositories.NewAlertRepository(db)

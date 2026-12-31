@@ -235,7 +235,7 @@ unchanged, and the message in the journal (`journalctl -u lcm` or
 | Where the key came from | What to do |
 |-------------------------|------------|
 | `LCM_ENCRYPTION_KEY` | correct or remove the variable |
-| `lcm.key` | put the right file back; if there is a systemd credential as well, move the wrong file away |
+| `lcm.key` | put the right file back; if there is a systemd credential as well, move the wrong file away. If the message says that `lcm.key.new` matches (interrupted `rotate-db-key`), rename that file to `lcm.key` |
 | newly created because there was none | put the previous `lcm.key` back and check that the data directory is persistent |
 
 If the key is lost, set up a fresh instance with an empty data directory and

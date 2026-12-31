@@ -239,4 +239,11 @@ func TestStartskriptPasstZumAgenten(t *testing.T) {
 			t.Errorf("lcm-agent-start.sh kennt %q nicht", name)
 		}
 	}
+	preinst, err := os.ReadFile("../../packaging/scripts/agent-preinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(preinst), `"$DIR/`+keepsPrevName+`"`) {
+		t.Errorf("agent-preinstall.sh kennt %q nicht", keepsPrevName)
+	}
 }

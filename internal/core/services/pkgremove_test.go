@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -334,5 +335,84 @@ func TestAufraeumenPinHaeltAuchInDerKette(t *testing.T) {
 			code, out := box.run(pkgAutoremoveScriptWithPins(tc.mgr, tc.pins), "")
 			assertRemoval(t, tc, box, code, out)
 		})
+	}
+}
+
+// TestEntfernenEingefrorener: Einfrieren hält die Version, es verbietet nicht
+// das Entfernen. apt braucht dafür eine Freigabe, zypper muss die Sperre lösen -
+// und setzt sie wieder, wenn das Entfernen scheitert.
+func TestEntfernenEingefrorener(t *testing.T) {
+	hold := []domain.PackagePin{{Name: "nginx", Hold: true}}
+	const flag = "--allow-change-held-packages"
+	if s := pkgGuardedRemoveScript(pkgApt, []string{"nginx"}, hold); !strings.Contains(s, flag+" -y remove nginx") {
+		t.Errorf("apt ohne freigabe:\n%s", s)
+	}
+	if s := pkgGuardedRemoveScript(pkgApt, []string{"curl"}, hold); strings.Contains(s, flag) {
+		t.Errorf("freigabe ohne eingefrorenes paket:\n%s", s)
+	}
+	sim, err := filepath.Abs("testdata/pkgremove/zypper-only-nginx.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fail string
+		pins       []domain.PackagePin
+		exit       int
+		locks      string
+	}{
+		{"eingefroren", "0", hold, 0, ""},
+		{"entfernen scheitert", "1", hold, 1, "solvable_name: nginx\n"},
+		{"sperre des admins", "0", nil, 1, "solvable_name: nginx\n"},
+	} {
+		t.Run("zypper "+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			locks := filepath.Join(dir, "etc/zypp/locks")
+			if err := os.MkdirAll(filepath.Dir(locks), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(locks, []byte("solvable_name: nginx\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LOCKS", locks)
+			script := pkgGuardedRemoveScript(pkgZypper, []string{"nginx"}, tc.pins)
+			code := exitCodeWithStubs(t, dir, script, map[string]string{"zypper": `case "$*" in
+  *removelock*) : >"$LOCKS" ;;
+  *addlock*) echo 'solvable_name: nginx' >>"$LOCKS" ;;
+  *) ! grep -q nginx "$LOCKS" || exit 4
+     case "$*" in *--xmlout*) cat ` + sim + ` ;; *) exit ` + tc.fail + ` ;; esac ;;
+esac`})
+			if code != 0 {
+				code = 1
+			}
+			if got := readFile(t, locks); code != tc.exit || got != tc.locks {
+				t.Errorf("exit %d, sperren %q", code, got)
+			}
+		})
+	}
+}
+
+// Auch das Aufräumen mit zypper lässt Eingefrorene aus - sonst verwirft zypper
+// den ganzen Lauf.
+func TestAufraeumenSpartEingefroreneAus(t *testing.T) {
+	box := removalBox(t, pkgZypper, "zypper-only-nginx.xml", 0)
+	writeCandidates(t, box, "zypper-unneeded.txt")
+
+	code, out := box.run(pkgAutoremoveScriptWithPins(pkgZypper, []domain.PackagePin{{Name: "vim-plugin-nginx", Hold: true}}), "")
+
+	if removed := box.read("removed"); code != 0 || !strings.Contains(removed, "remove --clean-deps nginx") || strings.Contains(removed, "vim-plugin") {
+		t.Errorf("exit %d, entfernt %q: %s", code, removed, out)
+	}
+}
+
+func TestKernelAufraeumenTrotzHold(t *testing.T) {
+	for _, tc := range []struct {
+		frozen []string
+		want   bool
+	}{{[]string{"Linux-Image-*"}, true}, {[]string{"nginx"}, false}, {nil, false}} {
+		script := removeKernelsScript([]string{"6.8.0-40-generic"}, nil, tc.frozen)
+		_, out := runKernelScript(t, script, "6.8.0-41-generic", ubuntuKernels)
+		if strings.Contains(out, "--allow-change-held-packages") != tc.want {
+			t.Errorf("hold %v:\n%s", tc.frozen, out)
+		}
 	}
 }

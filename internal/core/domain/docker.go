@@ -2,6 +2,7 @@ package domain
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,14 +153,17 @@ func (p PublishedPort) ExternallyReachable() bool {
 }
 
 // rePublishedPort liest die Einträge der Ports-Spalte von `docker ps`.
-// Format je Eintrag: "<hostip>:<hostport>-><containerport>/<proto>";
+// Format je Eintrag: "<hostip>:<hostport>-><containerport>/<proto>"; sind innen
+// und außen gleich, fasst Docker Folgeports zum Bereich zusammen ("80-81").
 // Einträge ohne "->" sind nur exponiert (EXPOSE), aber nicht veröffentlicht
 // und damit von außen nicht erreichbar. IPv6-Adressen stehen bei neueren
 // Docker-Versionen in eckigen Klammern ("[::1]:8080->80/tcp",
 // "[2001:db8::5]:443->443/tcp") - ohne die Klammer-Form fielen sie heraus.
-var rePublishedPort = regexp.MustCompile(`(?:^|,\s*)(\[[0-9a-fA-F:.%\w]+\]|[0-9.]+|[0-9a-fA-F:]+):(\d+)->\d+/(\w+)`)
+var rePublishedPort = regexp.MustCompile(`(?:^|,\s*)(\[[0-9a-fA-F:.%\w]+\]|[0-9.]+|[0-9a-fA-F:]+):(\d+(?:-\d+)?)->\d+(?:-\d+)?/(\w+)`)
 
 // PublishedPorts zerlegt die Ports-Spalte in die veröffentlichten Bindungen.
+// Ein Bereich bleibt ein Eintrag: Bei tausenden Ports (RTP) wäre ein Eintrag je
+// Port weder lesbar noch nötig.
 //
 // Wichtig für die Firewall-Bewertung: Docker legt sein DNAT in nat/PREROUTING
 // ab, also VOR der INPUT-Kette, in der ufw filtert. Eine an 0.0.0.0 gebundene
@@ -179,6 +183,18 @@ func (c *DockerContainer) PublishedPorts() []PublishedPort {
 		out = append(out, p)
 	}
 	return out
+}
+
+// PortCount ist die Zahl der Ports hinter einem HostPort, der auch ein Bereich
+// sein kann ("8080-8081").
+func PortCount(hostPort string) int {
+	first, last, isRange := strings.Cut(hostPort, "-")
+	if !isRange {
+		return 1
+	}
+	from, _ := strconv.Atoi(first)
+	to, _ := strconv.Atoi(last)
+	return max(to-from+1, 1)
 }
 
 // BypassesHostFirewall meldet, ob der Container mindestens einen von außen

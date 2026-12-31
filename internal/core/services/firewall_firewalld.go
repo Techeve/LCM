@@ -256,7 +256,7 @@ func firewalldRemovePortCmd(port int) string {
 // Rümpfe der Einzelfreigabe; sie erwarten $PORT (Helper: firewall-port).
 const (
 	firewalldAllowPortBody  = `command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --add-port="$PORT"/tcp >/dev/null 2>&1 || true`
-	firewalldRemovePortBody = `command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --remove-port="$PORT"/tcp >/dev/null 2>&1 || true`
+	firewalldRemovePortBody = `! command -v firewall-cmd >/dev/null 2>&1 || firewall-cmd --remove-port="$PORT"/tcp`
 )
 
 // firewalldCloseBody entfernt die Freigabe $KIND $ENTRY aus Laufzeit und

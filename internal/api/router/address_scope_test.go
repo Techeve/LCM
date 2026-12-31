@@ -53,3 +53,16 @@ func TestEigenerRechnerNurFuerAdminsUeberDieAPI(t *testing.T) {
 		})
 	}
 }
+
+// Status und Fehlercode sind für eine fremde und eine freie Adresse gleich.
+func TestAdresswechselAntwortetBeiFremderAdresseNeutral(t *testing.T) {
+	tn := newTenants(t)
+	path := fmt.Sprintf("/api/v1/servers/%d/settings", tn.serverA)
+	for _, host := range []string{"web-b.test", "frei.test"} {
+		resp := doRequest(t, tn.app, "PATCH", path, tn.a, `{"host":"`+host+`","port":22}`)
+		if resp.StatusCode != 409 {
+			t.Errorf("%s: Status %d, erwartet 409", host, resp.StatusCode)
+		}
+		assertErrorCode(t, resp, "server.address_unverified")
+	}
+}

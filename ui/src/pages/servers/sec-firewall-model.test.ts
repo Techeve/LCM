@@ -33,13 +33,14 @@ describe('listeningSuggestions', () => {
     const listening = [
       port({ port: 22, process: 'sshd' }),
       port({ port: 8080, process: 'docker-proxy' }),
+      port({ port: 10005, proto: 'udp', process: 'docker-proxy' }),
       port({ port: 80, process: 'nginx' }),
       port({ port: 443, process: 'nginx' }),
       port({ port: 443, bind: '::', ip_version: 'v6', process: 'nginx' }),
       port({ port: 53, proto: 'udp', bind: '127.0.0.53', process: 'systemd-resolve' }),
     ];
     const rows = [{ ...emptyFirewallRow(), port: '80' }];
-    expect(listeningSuggestions(listening, rows, 22, [8080]).map((l) => `${l.port}/${l.proto}`)).toEqual(['443/tcp', '53/udp']);
+    expect(listeningSuggestions(listening, rows, 22, [{ from: 8080, to: 8080 }, { from: 10000, to: 10100 }]).map((l) => `${l.port}/${l.proto}`)).toEqual(['443/tcp', '53/udp']);
   });
 
   it('does not suggest the ports LCM keeps open itself', () => {

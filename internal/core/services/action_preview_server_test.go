@@ -165,6 +165,7 @@ func TestPreviewConditionalStepsRun(t *testing.T) {
 		p := previewOf(t, env, id, services.PreviewSSHPort, services.PreviewArgs{Port: 2222})
 		want := p.ExpectedCommandsForTest(server)
 		env.Dialer.Commands = nil
+		freePort(env, "2222")
 		if _, err := env.Servers.ChangeSSHPort(scope, id, 2222, "admin"); err == nil {
 			t.Fatal("Portwechsel trotz unerreichbarem Port erfolgreich")
 		}

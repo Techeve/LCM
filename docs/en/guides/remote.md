@@ -654,8 +654,9 @@ Binary:            proven
 - **Reconnects** and **Last disconnect**: how often it has reconnected since the start
   and why the last connection ended.
 - **Jobs**: running commands and finished ones whose result LCM has not confirmed yet.
-- **Binary**: *proven*, or *unproven* if the program is new from an update and not yet
-  confirmed healthy. After a rollback there is an extra line *Rolled back* with the
+- **Binary**: *proven*, or *unproven* if the program is new from an update and no
+  connection has held for one minute yet. Only then does it replace the previous program
+  as the way back. After a rollback there is an extra line *Rolled back* with the
   failed and the running version.
 
 The output is English, or German on a system set to German. `lcm-agent status --json`
@@ -679,14 +680,21 @@ compromise): the old secret is invalidated **immediately**, the active session i
 dropped, and the agent must re-enroll with the new token. The new plaintext is
 again shown only once.
 
+If the server holds Linux users of the System group, only an admin issues the
+new token, see
+[Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group).
+
 ## What differs on an agent server
 
 LCM does not sign in to an agent server via SSH. What depends on that
-connection - key rotation, reconnect, cleanup on delete, the external port scan -
+connection - key rotation, reconnect, the external port scan -
 is hidden there or rejected with a clear message. LCM still manages the server's
 sshd: SSH hardening, root login, SSH port and SSH 2FA run as scripts over the
 agent. The differences:
 
+- **Removal with clean-up:** LCM removes the distributed accounts and profiles
+  through the agent, which has to be connected. The agent stays installed,
+  `lcm-agent uninstall` removes it.
 - **Port change:** LCM reads the current port from the server, requires a free
   new port and afterwards checks on the server itself that sshd listens there.
   Whether the port is reachable from outside (firewall or NAT in front), LCM

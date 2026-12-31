@@ -388,7 +388,7 @@ func TestHubAdminSiehtServerloses(t *testing.T) {
 
 	f.bus.Publish(events.JobFinished(someJob, nil, "success"))
 	f.bus.Publish(events.AlertFired(events.AlertFiredData{ID: "a", Type: "backup_stale"}))
-	f.bus.Publish(events.BulkProgress(events.BulkProgressData{Running: true, Total: 3}))
+	f.bus.Publish(events.BulkProgress(events.BulkProgressData{Running: true}))
 	f.bus.Publish(events.SystemBuild(events.SystemBuildData{Phase: "running"}))
 	for _, want := range []string{"job.finished", "alert.fired", "bulk.progress", "system.build"} {
 		if ev := c.nextType(t, "event"); ev["event"] != want {

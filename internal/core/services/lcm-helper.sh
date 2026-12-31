@@ -504,7 +504,7 @@ ssh_socket_ports() {
     ports="$1"
     u=""
     for c in ssh.socket sshd.socket; do
-        systemctl is-active --quiet "$c" 2>/dev/null && { u="$c"; break; }
+        { systemctl is-active --quiet "$c" || systemctl is-failed --quiet "$c"; } 2>/dev/null && { u="$c"; break; }
     done
     [ -n "$u" ] || return 0
     want=""
@@ -535,7 +535,8 @@ ListenStream=
     systemctl daemon-reload || die "daemon-reload fehlgeschlagen"
     systemctl stop "${u%.socket}.service" 2>/dev/null
     systemctl reset-failed "${u%.socket}.service" 2>/dev/null
-    systemctl restart "$u" || die "socket-unit $u konnte nicht neu gestartet werden"
+    # Kommt sie nicht hoch, lauscht niemand mehr: dann nur noch der erste Port.
+    systemctl restart "$u" || { @@SSH_SOCKET_FIRST_PORT@@; die "socket-unit $u konnte nicht neu gestartet werden"; }
 }
 
 # nologin_shell: der nologin-Pfad dieser Distribution, auf BusyBox /bin/false
@@ -925,6 +926,15 @@ user_remove() {
     echo "lcm-helper: benutzer $name entfernt"
 }
 
+# user-remove-traced <name>: wie user-remove, aber nur bei einem Konto mit Spur
+# von LCM (Bereinigung ohne laufenden Benutzer-Sync).
+user_remove_traced() {
+    name="$1"
+    valid_user "$name" || die "ungueltiger benutzername"
+    deny_self_and_root "$name"
+    lcm_remove_traced_account "$name" "${SUDO_USER:-}" || die "entfernen von $name unvollstaendig"
+}
+
 # self-remove: den aufrufenden Service-User bei der Ziel-Bereinigung entfernen,
 # samt Schluessel, sudo-Grant, Shims und diesem Helper. Der Name kommt aus sudo,
 # nicht vom Aufrufer: Der eingeschraenkte Benutzer kann so nur sich selbst
@@ -1083,12 +1093,13 @@ host_apt_channel() {
     esac
 }
 
-# package-pins <apt|dnf|zypper|apk|pacman> <noremove-csv|-> <hold-csv|->: die
+# package-pins <apt|dnf|zypper|apk|pacman> <noremove-csv|-> <hold-csv|-> <apply|update>: die
 # Paket-Pins in die von LCM verwalteten Dateien schreiben (apt: Schutzdatei,
 # dnf: protected.d, pacman: eigene Include-Datei) und die Holds abgleichen
 # (apt-mark, versionlock, zypper-Schloesser, apk hold). Freigegeben wird nur,
 # was in der Zustandsdatei unter /var/lib/lcm-managed steht - Holds eines
-# Admins bleiben. Die Rumpfe kommen aus pkgpin.go; jeder Pin-Name wird gegen
+# Admins bleiben. "update" ist der Vorlauf eines Updates (siehe pinHoldSync).
+# Die Rumpfe kommen aus pkgpin.go; jeder Pin-Name wird gegen
 # [A-Za-z0-9._+-] (und ein abschliessendes *) geprueft.
 pin_words() {
     [ "$1" = "-" ] && return 0
@@ -1105,13 +1116,18 @@ package_pins() {
     NOREMOVE=$(pin_words "$2") || exit 1
     HOLD=$(pin_words "$3") || exit 1
     NOREMOVE="${NOREMOVE% }"; HOLD="${HOLD% }"
+    case "$4" in
+        apply) APPLY=1 ;;
+        update) APPLY= ;;
+        *) die "package-pins: unbekannte betriebsart" ;;
+    esac
     case "$kind" in
         apt)    @@PINS_APT@@ ;;
         dnf)    @@PINS_DNF@@ ;;
         zypper) @@PINS_ZYPPER@@ ;;
         apk)    @@PINS_APK@@ ;;
         pacman) @@PINS_PACMAN@@ ;;
-        *) die "package-pins apt|dnf|zypper|apk|pacman <noremove-csv|-> <hold-csv|->" ;;
+        *) die "package-pins apt|dnf|zypper|apk|pacman <noremove-csv|-> <hold-csv|-> apply|update" ;;
     esac
 }
 
@@ -1192,10 +1208,9 @@ firewall_port() {
     valid_port "$PORT" || die "ungueltiger port"
     case "$1/$2" in
         allow/nftables)   @@FW_NFT_PORT_ALLOW@@ ;;
-        remove/nftables)  @@FW_NFT_PORT_REMOVE@@ ;;
         allow/firewalld)  @@FW_FIREWALLD_PORT_ALLOW@@ ;;
         remove/firewalld) @@FW_FIREWALLD_PORT_REMOVE@@ ;;
-        *) die "firewall-port allow|remove nftables|firewalld <port>" ;;
+        *) die "firewall-port allow nftables|firewalld <port> oder remove firewalld <port>" ;;
     esac
 }
 
@@ -1346,7 +1361,7 @@ case "$cmd" in
     host-crowdsec-lapi) [ $# -eq 1 ] || die "host-crowdsec-lapi bouncer|plain"; host_crowdsec_lapi "$@" ;;
     host-self-update)  [ $# -eq 0 ] || die "host-self-update"; host_self_update ;;
     host-apt-channel)  [ $# -ge 1 ] || die "host-apt-channel community|beta|enterprise [...]"; host_apt_channel "$@" ;;
-    package-pins)      [ $# -eq 3 ] || die "package-pins <apt|dnf|zypper|apk|pacman> <noremove-csv|-> <hold-csv|->"; package_pins "$@" ;;
+    package-pins)      [ $# -eq 4 ] || die "package-pins <apt|dnf|zypper|apk|pacman> <noremove-csv|-> <hold-csv|-> apply|update"; package_pins "$@" ;;
     firewall-apply)    [ $# -ge 2 ] || die "firewall-apply nftables|firewalld <argument>..."; firewall_apply "$@" ;;
     firewall-disable)  [ $# -eq 1 ] || die "firewall-disable nftables|firewalld"; firewall_disable "$@" ;;
     firewall-status)   [ $# -eq 1 ] || die "firewall-status nftables|firewalld"; firewall_status "$@" ;;
@@ -1382,6 +1397,7 @@ case "$cmd" in
     profile-acl)    [ $# -eq 4 ] || die "profile-acl set|remove <slug> <modus|-> <pfad>"; profile_acl "$@" ;;
     profile-sftp)   [ $# -eq 1 ] || die "profile-sftp <slugs-csv|->"; profile_sftp "$@" ;;
     user-remove) [ $# -eq 1 ] || die "user-remove <name>"; user_remove "$@" ;;
+    user-remove-traced) [ $# -eq 1 ] || die "user-remove-traced <name>"; user_remove_traced "$@" ;;
     user-lock)   [ $# -eq 1 ] || die "user-lock <name>"; user_lock "$@" ;;
     self-remove) [ $# -eq 0 ] || die "self-remove"; self_remove ;;
     timezone)    [ $# -eq 1 ] || die "timezone <zone>"; set_timezone "$@" ;;

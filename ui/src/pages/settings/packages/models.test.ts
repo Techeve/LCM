@@ -72,6 +72,12 @@ describe('APT-Cache', () => {
     expect(cacheNameFor(caches, 'http://other')).toBe('http://other');
   });
 
+  it('findet den Cache auch, wenn nur er Zugangsdaten nennt', () => {
+    const secured = { id: 3, name: 'Köln', url: 'http://apt:geheim@10.0.0.3:3142' };
+    expect(connectedCount([server('http://10.0.0.3:3142/')], secured)).toBe(1);
+    expect(cacheNameFor([...caches, secured], 'http://10.0.0.3:3142')).toBe('Köln');
+  });
+
   it('wählt den Cache aus der Adresse, sonst den ersten', () => {
     expect(selectedCache(caches, '2')?.name).toBe('Hamburg');
     expect(selectedCache(caches, '9')?.name).toBe('Berlin');

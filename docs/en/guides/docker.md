@@ -20,6 +20,12 @@ The system sync captures per server:
 The server flags `has_docker` / `has_compose` indicate whether Docker or Compose
 is present. Podman and Compose v1 are out of scope.
 
+If Docker cannot be read, for example because the service is stopped, LCM keeps
+the previous inventory including its CVE findings. The job log reports this as a
+warning.
+If the service has been removed or disabled, containers, images and their CVE
+findings disappear with the next scan.
+
 ## Central update check
 
 The **Docker check** is part of the daily system sync (see
@@ -104,6 +110,9 @@ For a container update the old container is first only renamed
 again under its old name. It is removed only once the new one runs. If a
 container `NAME.lcm-old` already exists, LCM stops with an error before stopping
 anything.
+LCM leaves containers started with `--rm` untouched and says so in the job,
+because Docker removes them as soon as they stop. Recreate them without `--rm` if
+LCM is to update them.
 
 - The selection (command) is optional: empty means all affected projects resp.
   containers of the group; a name restricts the rule to that one.

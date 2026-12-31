@@ -475,7 +475,8 @@ func (h *Hub) ConnectedPeers() []domain.AgentPeer {
 // Server-Löschung). No-op, wenn der Agent nicht verbunden ist.
 //
 // Das Trennen ist gewollt, der Agent kommt nicht wieder: Wartende Aufrufe
-// scheitern, statt auf eine Rückkehr zu warten.
+// scheitern, statt auf eine Rückkehr zu warten. Auch offene Verbindungen enden,
+// sie sprächen sonst mit dem, der sich als Nächstes unter dieser ID meldet.
 func (h *Hub) Disconnect(agentID string) {
 	if h.broker == nil {
 		return
@@ -486,8 +487,10 @@ func (h *Hub) Disconnect(agentID string) {
 	}
 	h.mu.Lock()
 	waiters := h.takePending(agentID)
+	conns := h.takeConns(agentID)
 	h.mu.Unlock()
 	failWaiters(waiters, ErrAgentOffline)
+	markAllDead(conns)
 }
 
 // Conn liefert die sshx.Conn zum Agent des Servers - Fehler, wenn der
@@ -508,6 +511,23 @@ func (h *Hub) Conn(server *domain.Server) (sshx.Conn, error) {
 	h.conns[server.AgentID][c] = struct{}{}
 	h.mu.Unlock()
 	return c, nil
+}
+
+// takeConns nimmt die offenen Conns eines Agents aus der Registry (h.mu
+// gehalten).
+func (h *Hub) takeConns(agentID string) []*agentConn {
+	var conns []*agentConn
+	for c := range h.conns[agentID] {
+		conns = append(conns, c)
+	}
+	delete(h.conns, agentID)
+	return conns
+}
+
+func markAllDead(conns []*agentConn) {
+	for _, c := range conns {
+		c.markDead()
+	}
 }
 
 // forgetConn entfernt eine geschlossene Conn aus der Registry.
@@ -847,10 +867,7 @@ func (h *Hub) agentDisconnected(cl *mqtt.Client, err error) {
 		// Alle offenen Conns dieses Agenten einsammeln - sie werden unten
 		// geschlossen, damit auch FOLGE-Kommandos (z.B. der nächste Scan-
 		// Schritt) sofort scheitern statt aufs Timeout zu warten.
-		for c := range h.conns[agentID] {
-			deadConns = append(deadConns, c)
-		}
-		delete(h.conns, agentID)
+		deadConns = h.takeConns(agentID)
 	}
 	deadTTYs := h.terminalsOf(agentID)
 	h.mu.Unlock()
@@ -858,9 +875,7 @@ func (h *Hub) agentDisconnected(cl *mqtt.Client, err error) {
 		t.end(ErrAgentOffline)
 	}
 	failWaiters(waiters, errors.New("agent während der ausführung getrennt"))
-	for _, c := range deadConns {
-		c.markDead()
-	}
+	markAllDead(deadConns)
 
 	server, err := h.servers.FindByAgentID(agentID)
 	if err != nil {

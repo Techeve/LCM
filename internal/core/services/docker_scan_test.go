@@ -99,9 +99,9 @@ func TestScanDockerAbsent(t *testing.T) {
 	// Docker-Kommandos.
 	res := &scanResult{}
 	var commands []string
-	run := func(_, cmd string) string {
+	run := func(_, cmd string) (string, bool) {
 		commands = append(commands, cmd)
-		return "" // command -v docker liefert nichts
+		return "", true // command -v docker liefert nichts
 	}
 	scanDocker(res, "root", false, run)
 	if res.HasDocker || res.HasCompose || len(res.DockerContainers) != 0 || len(res.DockerImages) != 0 {
@@ -115,7 +115,7 @@ func TestScanDockerAbsent(t *testing.T) {
 func TestScanDockerWithSudo(t *testing.T) {
 	// Als Nicht-root laufen die Docker-Kommandos via sudo.
 	res := &scanResult{}
-	run := func(_, cmd string) string {
+	answer := func(cmd string) string {
 		switch {
 		case strings.Contains(cmd, "command -v docker"):
 			return "/usr/bin/docker\n"
@@ -135,11 +135,45 @@ func TestScanDockerWithSudo(t *testing.T) {
 		}
 		return ""
 	}
+	run := func(_, cmd string) (string, bool) { return answer(cmd), true }
 	scanDocker(res, "lcm-svc", false, run)
 	if !res.HasDocker || !res.HasCompose {
 		t.Fatalf("docker+compose sollten erkannt sein: %+v", res)
 	}
 	if len(res.DockerContainers) != 2 || len(res.DockerImages) != 3 {
 		t.Fatalf("inventar unvollständig: %d container, %d images", len(res.DockerContainers), len(res.DockerImages))
+	}
+}
+
+// Kurzlebige Container (etwa CI-Jobs) verschwinden während des Auslesens; das
+// ist kein unerreichbares Docker. Kennt inspect gar keinen mehr, schon.
+func TestScanDockerVanishedContainer(t *testing.T) {
+	line := func(id string) string { return `{"ID":"` + id + `","Names":"` + id + `","State":"running"}` + "\n" }
+	cases := map[string]struct {
+		inspect    string
+		containers int
+		unreadable bool
+	}{
+		"einer verschwunden": {"c1\t\t\t\t\tsha256:a\tnginx:1.27\n", 1, false},
+		"keine antwort":      {"", 0, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			res := &scanResult{}
+			scanDocker(res, "root", false, func(label, _ string) (string, bool) {
+				switch label {
+				case "has-docker":
+					return "/usr/bin/docker\n", true
+				case "docker-ps":
+					return line("c1") + line("c2"), true
+				case "docker-inspect":
+					return tc.inspect, true
+				}
+				return "", true
+			})
+			if len(res.DockerContainers) != tc.containers || res.DockerUnreadable != tc.unreadable {
+				t.Errorf("%d container, unlesbar=%v", len(res.DockerContainers), res.DockerUnreadable)
+			}
+		})
 	}
 }

@@ -54,7 +54,7 @@ func TestScriptForRuleApt(t *testing.T) {
 	for _, tc := range []struct{ typ, cmd, want string }{
 		{"update", "", "--with-new-pkgs upgrade"},
 		{"security", "", "security"},
-		{"packages", "htop unzip", "--only-upgrade -y htop unzip"},
+		{"packages", "htop unzip", "pkgs='htop unzip'"},
 	} {
 		script, ok := scriptForRule(pkgApt, tc.typ, tc.cmd)
 		if !ok || !strings.Contains(script, tc.want) {

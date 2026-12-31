@@ -42,6 +42,7 @@ func TestChangeSSHPortRollback(t *testing.T) {
 	id := joinTestServer(t, env, "web01")
 	repo := repositories.NewServerRepository(env.DB())
 
+	freePort(env, "2222")
 	env.Dialer.FailKeyPort = 2222 // Verifikation auf dem neuen Port scheitert
 	_, err := env.Servers.ChangeSSHPort(repositories.ScopeAll(), id, 2222, "admin")
 	if err == nil {

@@ -155,8 +155,9 @@ type ServerService struct {
 	// gewählte LAPI und den Console-Key - für die Aktion „Sicherheit-Tools".
 	// Optional.
 	crowdsecConfig func(lapiID uint, settingsAccess bool) (CrowdSecConfig, error)
-	// userPlans baut die Skripte der Konten-Aktionen (ProvisioningService);
-	// nur die Befehlsvorschau braucht sie hier.
+	// userPlans baut die Skripte der Konten-Aktionen (ProvisioningService) für
+	// die Befehlsvorschau und räumt beim Entfernen eines Agent-Servers die
+	// Profile ab.
 	userPlans *ProvisioningService
 	// pins ist der Speicher der Paket-Pins (Schutz vor Autoremove, optionale
 	// Versions-Fixierung). Optional - ohne ihn sind die Pin-Aktionen nicht
@@ -432,7 +433,8 @@ func (s *ServerService) dnsTestDomainList() []string {
 }
 
 // WithServerUserPlans verdrahtet die Konten-Aktionen der Provisionierung für
-// die Befehlsvorschau (Sperren, Freigeben, Entfernen gescannter Konten).
+// die Befehlsvorschau (Sperren, Freigeben, Entfernen gescannter Konten) und
+// das Abräumen der Profile.
 func (s *ServerService) WithServerUserPlans(p *ProvisioningService) *ServerService {
 	s.userPlans = p
 	return s
@@ -665,6 +667,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 		SystemUsersPending: !req.Scope.All,
 	}
 	applyScan(server, acc.Scan)
+	server.OwnHost = isOwnHost(server, s.inContainer())
 	if err := s.servers.Create(server); err != nil {
 		return nil, err
 	}
@@ -680,8 +683,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	_ = s.servers.ReplaceDiskVolumes(server.ID, acc.Scan.DiskVolumes)
 	_ = s.servers.ReplaceServerUsers(server.ID, acc.Scan.Users)
 	_ = s.servers.ReplaceServerUserLogins(server.ID, acc.Scan.UserLogins)
-	_ = s.servers.ReplaceDockerContainers(server.ID, acc.Scan.DockerContainers)
-	_ = s.servers.ReplaceDockerImages(server.ID, acc.Scan.DockerImages)
+	storeDockerInventory(s.servers, server.ID, acc.Scan)
 
 	// Neuen Server automatisch der geschützten System-Gruppe zuordnen, damit
 	// deren Basis-Schedules (Health-Check, System-Sync) sofort greifen.
@@ -692,7 +694,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 		ServerID: &server.ID, Type: domain.JobTypeJoin, Name: "Server-Onboarding: " + req.Name,
 		Status: domain.JobStatusSuccess, TriggeredBy: req.Actor,
 		StartedAt: &now, FinishedAt: &now,
-		Output: note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
+		Output: redactSecrets(note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output),
 	}
 	_ = s.jobs.jobs.Create(job)
 	// Die Onboarding-Sessions nachträglich Server und Job zuordnen, damit
@@ -748,6 +750,19 @@ func (s *ServerService) confirmReconnect(scope repositories.AccessScope, server 
 		return "", err
 	}
 	return s.admitMachine(scope, found, server.ID)
+}
+
+// saveReconnected speichert den neuen Zugang. Verbindet jemand ohne Admin-Rolle
+// den Eintrag mit einer anderen Maschine (hold), hat er dort root wie beim
+// Anbinden: Die System-Benutzer brauchen dann erneut die Freigabe. held meldet,
+// ob sie bis eben erteilt war.
+func (s *ServerService) saveReconnected(server *domain.Server, hold bool) (held bool, err error) {
+	if !hold {
+		return false, s.servers.Update(server)
+	}
+	held, err = s.servers.UpdateHoldingSystemUsers(server)
+	server.SystemUsersPending = true
+	return held, err
 }
 
 // ReconnectRequest bündelt die Eingaben des Reconnect-Prozesses. Host, Port
@@ -862,12 +877,19 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	}
 	defer acc.KeyConn.Close()
 
+	// Die Einrichtung dauert so lange, wie die Gegenstelle will. Damit Speichern
+	// nichts zurückdreht, kommt der Datensatz frisch, und sehen muss der
+	// Aufrufer ihn noch.
+	server, err = s.servers.FindByID(scope, req.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	// Credentials des bestehenden Datensatzes überschreiben.
 	now := time.Now()
-	server.Host = host
-	server.SSHPort = port
+	otherMachine := fp != server.HostKeyFingerprint
+	s.setAddress(server, host, port, fp)
 	server.ServiceUser = acc.ServiceUser
-	server.HostKeyFingerprint = fp
 	server.PrivateKeyEnc = acc.PrivateKeyEnc
 	server.PublicKey = acc.PublicKey
 	server.RestrictedSudo = acc.RestrictedSudo
@@ -876,8 +898,12 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	server.LastSeenAt = &now
 	server.LastError = ""
 	applyScan(server, acc.Scan)
-	if err := s.servers.Update(server); err != nil {
+	held, err := s.saveReconnected(server, otherMachine && !scope.All)
+	if err != nil {
 		return nil, err
+	}
+	if held {
+		note += "LCM: Der Host-Key ist neu, also gilt der Server als andere Maschine. Die Linux-Benutzer der System-Gruppe kommen erst nach der Freigabe durch einen Admin darauf.\n"
 	}
 	_ = s.servers.ReplacePackages(server.ID, acc.Scan.Packages)
 	_ = s.servers.ReplaceSnapPackages(server.ID, acc.Scan.Snaps)
@@ -885,14 +911,13 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	_ = s.servers.ReplaceDiskVolumes(server.ID, acc.Scan.DiskVolumes)
 	_ = s.servers.ReplaceServerUsers(server.ID, acc.Scan.Users)
 	_ = s.servers.ReplaceServerUserLogins(server.ID, acc.Scan.UserLogins)
-	_ = s.servers.ReplaceDockerContainers(server.ID, acc.Scan.DockerContainers)
-	_ = s.servers.ReplaceDockerImages(server.ID, acc.Scan.DockerImages)
+	note += storeReconnectDocker(s.servers, server.ID, acc.Scan, otherMachine)
 
 	job := &domain.Job{
 		ServerID: &server.ID, Type: domain.JobTypeReconnect, Name: "Reconnect: " + server.Name,
 		Status: domain.JobStatusSuccess, TriggeredBy: req.Actor,
 		StartedAt: &now, FinishedAt: &now,
-		Output: note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output,
+		Output: redactSecrets(note + acc.Log + "\n### System-Scan\n" + acc.Scan.Output),
 	}
 	_ = s.jobs.jobs.Create(job)
 	s.recorder.Link(conn, server.ID, &job.ID)
@@ -1675,12 +1700,6 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 	}
 
 	var output string
-	if opts.PurgeTarget && server.IsAgent() {
-		// Auf Agent-Servern gibt es keine LCM-Spuren zum Bereinigen (kein
-		// Service-User, keine authorized_keys) - der Agent selbst wird auf
-		// dem Host per `lcm-agent uninstall` entfernt.
-		return "", fmt.Errorf("%w - Ziel-Bereinigung entfällt; den Agent auf dem Server mit `lcm-agent uninstall` entfernen und den Server ohne Bereinigung löschen", ErrAgentTransport)
-	}
 	// Wartende Zeitplan-Läufe dürfen während des Abbaus nicht mehr beginnen.
 	s.dropQueuedRuns(id)
 	if opts.PurgeTarget && !server.IsDemo {
@@ -1726,6 +1745,9 @@ func (s *ServerService) Decommission(scope repositories.AccessScope, id uint, ac
 	if opts.PurgeTarget {
 		detail += " (mit Ziel-Bereinigung)"
 	}
+	if kept := KeptAccounts(output); len(kept) > 0 {
+		detail += ", ohne LCM-Spur belassen: " + strings.Join(kept, ", ")
+	}
 	s.audit.Log(actor, "server.decommission", "server", id, detail)
 	return output, nil
 }
@@ -1743,6 +1765,7 @@ func (s *ServerService) dropQueuedRuns(id uint) {
 // dann garantiert weg sind, falls userdel den eingeloggten User nicht
 // entfernen kann). Bleibt das Konto des Service-Users bestehen, ist das ein
 // Fehler: Der Aufrufer soll nicht „bereinigt" melden, während es noch da ist.
+// Auf Agent-Servern gehen statt des Service-Users die Profile, der Agent bleibt.
 func (s *ServerService) purgeTarget(server *domain.Server, actor string) (string, error) {
 	conn, err := s.connectRec(server, "decommission (bereinigung)", actor)
 	if err != nil {
@@ -1750,42 +1773,70 @@ func (s *ServerService) purgeTarget(server *domain.Server, actor string) (string
 	}
 	defer conn.Close()
 
-	users, err := s.accountsToPurge(server.ID)
+	accounts, err := s.accountsToPurge(server)
 	if err != nil {
 		return "", err
 	}
-	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, users), "\n")))
+	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, accounts), "\n")))
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("unvollständig (exit %d): %s", code, summarize(out))
 	}
-	return out, runErr
+	if runErr != nil || !server.IsAgent() {
+		return out, runErr
+	}
+	profileLog, err := s.purgeProfiles(conn, server)
+	return out + profileLog + agentStaysNote, err
 }
 
-// accountsToPurge sind die verteilten Konten eines Servers: die zugeordneten
-// und die, deren Entfernen noch im Rückstand liegt.
-func (s *ServerService) accountsToPurge(serverID uint) ([]string, error) {
-	var names []string
-	if s.linux != nil {
-		users, err := s.linux.AssignedForServer(serverID)
+const agentStaysNote = "Der Agent bleibt auf dem Server installiert, entferne ihn dort mit `lcm-agent uninstall`.\n"
+
+// purgeProfiles entfernt Profilgruppen, ihre sudoers-Dateien,
+// Verzeichnisrechte und das sshd-Drop-in: der Abgleich für niemanden.
+func (s *ServerService) purgeProfiles(conn sshx.Conn, server *domain.Server) (string, error) {
+	if s.userPlans == nil {
+		return "", nil
+	}
+	_, report, err := s.userPlans.applyProfiles(conn, server, nil)
+	return report, err
+}
+
+// purgeAccount ist ein Konto, das die Bereinigung entfernt. Bei onlyTraced nur,
+// wenn es auf dem Server eine Spur von LCM trägt.
+type purgeAccount struct {
+	name       string
+	onlyTraced bool
+}
+
+// accountsToPurge sind die zugeordneten Konten eines Servers und die, deren
+// Entfernen noch im Rückstand liegt. Die Zuordnung allein sagt nicht, dass LCM
+// ein Konto dort angelegt hat: Wo es keine verteilt (Proxmox), bleiben die
+// zugeordneten, und ohne laufenden Abgleich entscheidet die Spur.
+func (s *ServerService) accountsToPurge(server *domain.Server) ([]purgeAccount, error) {
+	var accounts []purgeAccount
+	onlyTraced := userSyncSkipped(server)
+	if s.linux != nil && hasLinuxUsers(server) {
+		users, err := s.linux.AssignedForServer(server.ID)
 		if err != nil {
 			return nil, err
 		}
 		for i := range users {
-			names = append(names, users[i].Username)
+			accounts = append(accounts, purgeAccount{users[i].Username, onlyTraced})
 		}
 	}
-	if s.pending != nil {
-		entries, err := s.pending.ForServer(serverID)
-		if err != nil {
-			return nil, err
-		}
-		for i := range entries {
-			if entries[i].Removal() && !slices.Contains(names, entries[i].Username) {
-				names = append(names, entries[i].Username)
-			}
+	if s.pending == nil {
+		return accounts, nil
+	}
+	entries, err := s.pending.ForServer(server.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		entry := purgeAccount{entries[i].Username, onlyTraced}
+		if entries[i].Removal() && !slices.Contains(accounts, entry) {
+			accounts = append(accounts, entry)
 		}
 	}
-	return names, nil
+	return accounts, nil
 }
 
 // purgeSteps baut die Schritte der Ziel-Bereinigung. Der eingeschränkte
@@ -1793,22 +1844,24 @@ func (s *ServerService) accountsToPurge(serverID uint) ([]string, error) {
 // über den Helper. Bleibt ein verteiltes Konto zurück, endet der Lauf vor dem
 // Entfernen des LCM-Zugangs: Server und Zugang bleiben, und die Bereinigung
 // lässt sich wiederholen.
-func purgeSteps(server *domain.Server, users []string) []string {
+func purgeSteps(server *domain.Server, accounts []purgeAccount) []string {
 	svc := server.ServiceUser
 	steps := []string{"LCM_RC=0"}
 	if !server.RestrictedSudo {
 		steps = []string{authorizedKeysFunctions(), accountFunctions(), "LCM_RC=0"}
 	}
-	for _, name := range users {
-		remove := helperCmd("user-remove", name)
-		if !server.RestrictedSudo {
-			remove = fmt.Sprintf("lcm_remove_account %s %s", name, shellQuote(svc))
-		}
-		steps = append(steps, fmt.Sprintf("%s || { echo 'FEHLER: konto %s konnte nicht entfernt werden'; LCM_RC=1; }", remove, name))
+	// Ein veralteter Helper kennt user-remove-traced nicht.
+	if server.RestrictedSudo && slices.ContainsFunc(accounts, func(a purgeAccount) bool { return a.onlyTraced }) {
+		steps = append(steps, helperCurrentStep(true))
+	}
+	for _, account := range accounts {
+		steps = append(steps, fmt.Sprintf("%s || { echo 'FEHLER: konto %s konnte nicht entfernt werden'; LCM_RC=1; }",
+			removeAccountCmd(server, account), account.name))
 	}
 	steps = append(steps, `[ "$LCM_RC" = 0 ] || exit 1`)
 	switch {
-	case svc == "":
+	// Beim Agent ist der Service-User root selbst, da ist nichts zu entfernen.
+	case svc == "" || server.IsAgent():
 		return steps
 	case server.RestrictedSudo:
 		return append(steps, helperCmd("self-remove"))
@@ -1821,6 +1874,17 @@ func purgeSteps(server *domain.Server, users []string) []string {
 		fmt.Sprintf("{ userdel -rf %s || deluser --remove-home %s; } >/dev/null 2>&1", svc, svc),
 		fmt.Sprintf("if id -u %s >/dev/null 2>&1; then echo 'FEHLER: konto %s besteht weiterhin'; exit 1; fi", svc, svc),
 	)
+}
+
+func removeAccountCmd(server *domain.Server, account purgeAccount) string {
+	function, subcommand := "lcm_remove_account", "user-remove"
+	if account.onlyTraced {
+		function, subcommand = "lcm_remove_traced_account", "user-remove-traced"
+	}
+	if server.RestrictedSudo {
+		return helperCmd(subcommand, account.name)
+	}
+	return fmt.Sprintf("%s %s %s", function, account.name, shellQuote(server.ServiceUser))
 }
 
 // RotateKey erzeugt ein neues SSH-Keypair, hinterlegt es auf dem Server
@@ -2573,41 +2637,71 @@ func (s *ServerService) UpdateSettings(scope repositories.AccessScope, id uint, 
 		} else if !errors.Is(err, repositories.ErrNotFound) {
 			return nil, err
 		}
-		server.Name = in.Name
 	}
+	wanted := *server
+	changed := applySettings(&wanted, in)
 	// Host/Port-Eindeutigkeit auch hier erzwingen - beim Join/Anlegen wird
 	// sie geprüft, eine Änderung über die Einstellungen darf sie nicht
 	// umgehen. Geprüft wird die NEUE Kombination aus Host und Port.
-	newHost, newPort := server.Host, server.SSHPort
-	if in.Host != "" {
-		newHost = in.Host
-	}
-	if in.Port > 0 {
-		newPort = in.Port
-	}
-	foreign, err := s.ensureNewAddressAllowed(scope, server, newHost, newPort)
+	foreign, err := s.ensureNewAddressAllowed(scope, server, wanted.Host, wanted.SSHPort)
 	if err != nil {
 		return nil, err
 	}
-	if foreign {
-		return nil, ErrServerHostTaken
+	if err := s.confirmNewAddress(scope, server, wanted.Host, wanted.SSHPort, foreign); err != nil {
+		return nil, err
 	}
-	server.Host = newHost
-	server.SSHPort = newPort
+	if err := s.recheckAfterProbe(scope, server, wanted.Host, wanted.SSHPort); err != nil {
+		return nil, err
+	}
+	if wanted.Host != server.Host || wanted.SSHPort != server.SSHPort {
+		setField(&changed, "OwnHost", &wanted.OwnHost, isOwnHost(&wanted, s.inContainer()))
+	}
+	// Nicht den ganzen Datensatz: Er ist so alt wie die Abfrage der Adresse.
+	if err := s.servers.UpdateSelected(&wanted, changed); err != nil {
+		return nil, err
+	}
+	s.audit.Log(actor, "server.update", "server", id, wanted.Name)
+	// Die Wartung bekommt einen eigenen Eintrag: Sie stellt die Überwachung
+	// eines Servers still, und wer das wann getan hat, gehört nachvollziehbar
+	// ins Protokoll - nicht versteckt in einer allgemeinen Änderung.
+	if in.Maintenance != nil {
+		action, detail := "server.maintenance.end", wanted.Name+": Wartung beendet"
+		if wanted.Maintenance {
+			action, detail = "server.maintenance.start", wanted.Name+": in Wartung genommen - keine Zeitplan-Läufe, keine Alarme"
+		}
+		s.audit.Log(actor, action, "server", id, detail)
+	}
+	return s.servers.FindByID(scope, id)
+}
+
+// applySettings trägt die Änderungen ein und nennt die Felder, die sich dabei
+// ändern.
+func applySettings(server *domain.Server, in ServerSettingsInput) (changed []string) {
+	if in.Name != "" && in.Name != server.Name {
+		server.Name = in.Name
+		changed = append(changed, "Name", "NameBIdx")
+	}
+	if in.Host != "" {
+		setField(&changed, "Host", &server.Host, in.Host)
+	}
+	if in.Port > 0 {
+		setField(&changed, "SSHPort", &server.SSHPort, in.Port)
+	}
 	if in.UserSyncDisabled != nil {
-		server.UserSyncDisabled = *in.UserSyncDisabled
+		setField(&changed, "UserSyncDisabled", &server.UserSyncDisabled, *in.UserSyncDisabled)
 	}
 	if in.UnreachableUncritical != nil {
-		server.UnreachableUncritical = *in.UnreachableUncritical
+		setField(&changed, "UnreachableUncritical", &server.UnreachableUncritical, *in.UnreachableUncritical)
 	}
 	if in.UnreachableGraceDays != nil {
-		server.UnreachableGraceDays = domain.ClampUnreachableGraceDays(*in.UnreachableGraceDays)
+		setField(&changed, "UnreachableGraceDays", &server.UnreachableGraceDays,
+			domain.ClampUnreachableGraceDays(*in.UnreachableGraceDays))
 	}
 	if in.DockerUpdatesDisabled != nil {
-		server.DockerUpdatesDisabled = *in.DockerUpdatesDisabled
+		setField(&changed, "DockerUpdatesDisabled", &server.DockerUpdatesDisabled, *in.DockerUpdatesDisabled)
 	}
 	if in.DockerCVEsIgnored != nil {
-		server.DockerCVEsIgnored = *in.DockerCVEsIgnored
+		setField(&changed, "DockerCVEsIgnored", &server.DockerCVEsIgnored, *in.DockerCVEsIgnored)
 	}
 	if in.Maintenance != nil && *in.Maintenance != server.Maintenance {
 		server.Maintenance = *in.Maintenance
@@ -2619,22 +2713,16 @@ func (s *ServerService) UpdateSettings(scope repositories.AccessScope, id uint, 
 		} else {
 			server.MaintenanceSince = nil
 		}
+		changed = append(changed, "Maintenance", "MaintenanceSince")
 	}
-	if err := s.servers.Update(server); err != nil {
-		return nil, err
+	return changed
+}
+
+func setField[T comparable](changed *[]string, field string, target *T, value T) {
+	if *target != value {
+		*target = value
+		*changed = append(*changed, field)
 	}
-	s.audit.Log(actor, "server.update", "server", id, server.Name)
-	// Die Wartung bekommt einen eigenen Eintrag: Sie stellt die Überwachung
-	// eines Servers still, und wer das wann getan hat, gehört nachvollziehbar
-	// ins Protokoll - nicht versteckt in einer allgemeinen Änderung.
-	if in.Maintenance != nil {
-		action, detail := "server.maintenance.end", server.Name+": Wartung beendet"
-		if server.Maintenance {
-			action, detail = "server.maintenance.start", server.Name+": in Wartung genommen - keine Zeitplan-Läufe, keine Alarme"
-		}
-		s.audit.Log(actor, action, "server", id, detail)
-	}
-	return server, nil
 }
 
 // --- Speicher-Volumes: Überwachung und Zustand -------------------------------

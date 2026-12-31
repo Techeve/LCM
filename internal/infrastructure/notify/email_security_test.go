@@ -24,12 +24,14 @@ import (
 // Er hält fest, ob die Sitzung verschlüsselt war, welche Zugangsdaten
 // ankamen (\x00user\x00passwort) und was im MAIL FROM stand.
 type fakeSMTP struct {
-	port     int
-	offerTLS bool // bietet STARTTLS an
-	implicit bool // spricht TLS ab dem ersten Byte
-	creds    chan string
-	from     chan string
-	encrypt  chan bool
+	dataDelay time.Duration // Wartezeit vor der Antwort auf die Nachricht
+	hangUp    bool          // legt nach der Annahme ohne Antwort auf QUIT auf
+	port      int
+	offerTLS  bool // bietet STARTTLS an
+	implicit  bool // spricht TLS ab dem ersten Byte
+	creds     chan string
+	from      chan string
+	encrypt   chan bool
 }
 
 // testCert erzeugt ein selbst signiertes Zertifikat für 127.0.0.1 und stellt
@@ -67,7 +69,7 @@ func testCert(t *testing.T) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-func startFakeSMTP(t *testing.T, offerTLS, implicit bool) *fakeSMTP {
+func startFakeSMTP(t *testing.T, offerTLS, implicit bool, mods ...func(*fakeSMTP)) *fakeSMTP {
 	t.Helper()
 	f := &fakeSMTP{
 		offerTLS: offerTLS, implicit: implicit,
@@ -78,6 +80,9 @@ func startFakeSMTP(t *testing.T, offerTLS, implicit bool) *fakeSMTP {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	for _, mod := range mods {
+		mod(f)
+	}
 	f.port = ln.Addr().(*net.TCPAddr).Port
 	cert := testCert(t)
 	go f.serve(ln, &tls.Config{Certificates: []tls.Certificate{cert}})
@@ -126,7 +131,11 @@ func (f *fakeSMTP) serve(ln net.Listener, cfg *tls.Config) {
 		case cmd == "DATA":
 			reply("354 weiter")
 			skipData(r)
+			time.Sleep(f.dataDelay)
 			reply("250 angenommen")
+			if f.hangUp {
+				return
+			}
 		case cmd == "QUIT":
 			f.encrypt <- encrypted
 			reply("221 tschüss")
@@ -234,5 +243,26 @@ func TestSendMailOhneVerschluesselung(t *testing.T) {
 	}
 	if got := <-f.creds; got != "\x00lcm\x00geheim" {
 		t.Errorf("Zugangsdaten = %q", got)
+	}
+}
+
+// Hat der Server die Nachricht angenommen, ist sie zugestellt - auch wenn das
+// Verabschieden scheitert. Sonst ginge sie beim Nachholen noch einmal raus.
+func TestSendMailAcceptedThenHangUp(t *testing.T) {
+	f := startFakeSMTP(t, false, false, func(f *fakeSMTP) { f.hangUp = true })
+	if err := sendTestMail(fakeProvider(f.port, domain.MailSecurityNone)); err != nil {
+		t.Fatalf("angenommene nachricht gilt als gescheitert: %v", err)
+	}
+}
+
+// Die Antwort auf die Nachricht hat eine eigene, längere Frist: Eine
+// Inhaltsprüfung beim Empfänger dauert länger als der Rest der Sitzung.
+func TestSendMailSlowAnswerAfterData(t *testing.T) {
+	orig := smtpTimeout
+	smtpTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { smtpTimeout = orig })
+	f := startFakeSMTP(t, false, false, func(f *fakeSMTP) { f.dataDelay = time.Second })
+	if err := sendTestMail(fakeProvider(f.port, domain.MailSecurityNone)); err != nil {
+		t.Fatalf("langsame antwort auf DATA gilt als gescheitert: %v", err)
 	}
 }

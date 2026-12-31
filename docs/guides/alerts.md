@@ -162,6 +162,13 @@ erneut. Neue Regeln starten mit **360&nbsp;Minuten (6&nbsp;h)** als sichtbarem
 Vorgabewert. Ausgelöste Alarme landen in der **Alarm-Historie**
 (inkl. Versand-Status); sie wird nach der Log-Aufbewahrungsfrist bereinigt.
 
+Scheitert der Versand, versucht es LCM mit demselben Alarm höchstens dreimal
+erneut: bei der nächsten Auswertung, dann frühestens eine und vier Stunden nach
+dem Alarm, immer nur, solange der Zustand besteht und die Sperrfrist läuft.
+Ein Versand, den ein Neustart von LCM abbricht, zählt als gescheitert und wird
+ebenso nachgeholt. Schadpakete der Frühwarnung haben je Server eine eigene
+Sperrfrist.
+
 ## Zusammenspiel
 
 Die Alarm-Auswertung nutzt dieselben Daten wie das Monitoring - u.&nbsp;a. die

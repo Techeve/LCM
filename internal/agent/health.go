@@ -15,10 +15,11 @@ import (
 
 // Gesundheit des Agents nach einem Update (Paket D-4, Fortsetzung von update.go).
 //
-// Als gesund gilt ein Agent, der binnen HealthWait nach dem Start bereit war
-// (beide Abonnements bestätigt, Inventar gesendet) und danach StableAfter
-// durchgehalten hat. Dann trägt er es ein (updateState.healthy) und - wenn er das
-// Paket-Binary ist - sichert sich als vorigen, bewährten Rückfall.
+// Bereit ist ein Agent, wenn beide Abonnements bestätigt und das Inventar
+// gesendet sind. Wer das binnen HealthWait nach dem Start war und danach
+// StableAfter weiterlief, trägt „gesund" ein (updateState.healthy). Als bewährt
+// gilt das Binary erst, wenn dieselbe Verbindung StableAfter gehalten hat; dann
+// sichert es sich - wenn es das Paket-Binary ist - als vorigen Rückfall.
 //
 // Wird er nicht bereit, entscheidet er nur dann gegen sich, wenn
 //   - es einen Rückfall gibt, der ein anderes Binary ist (sonst ist dieses
@@ -35,16 +36,22 @@ import (
 // nächsten Start zurück. Bleibt er unentschieden, prüft er nach HealthWait
 // wieder.
 
-// healthWatch meldet, ob der Agent einmal bereit war.
+// healthWatch meldet, ob der Agent einmal bereit war und ob eine Verbindung
+// die Stabilitätszeit gehalten hat.
 type healthWatch struct {
-	ready chan struct{}
-	once  sync.Once
+	ready, stable         chan struct{}
+	readyOnce, stableOnce sync.Once
 }
 
-func newHealthWatch() *healthWatch { return &healthWatch{ready: make(chan struct{})} }
+func newHealthWatch() *healthWatch {
+	return &healthWatch{ready: make(chan struct{}), stable: make(chan struct{})}
+}
 
 // markReady vermerkt das erste Bereitwerden; mehrfach rufbar.
-func (h *healthWatch) markReady() { h.once.Do(func() { close(h.ready) }) }
+func (h *healthWatch) markReady() { h.readyOnce.Do(func() { close(h.ready) }) }
+
+// markStable vermerkt die erste Verbindung, die durchhielt; mehrfach rufbar.
+func (h *healthWatch) markStable() { h.stableOnce.Do(func() { close(h.stable) }) }
 
 // startHealth hält fest, wie dieser Prozess gestartet wurde, und startet die
 // Beobachtung. Von Run gerufen, bevor die erste Verbindung steht.
@@ -71,6 +78,7 @@ func (c *Client) watchHealth() {
 	defer deadline.Stop()
 	unproven := c.packagedRun() && c.update.prevDiffers(c.selfBinary)
 	c.unproven.Store(unproven)
+	c.claimPrevious()
 	for {
 		select {
 		case <-c.stop:
@@ -90,13 +98,34 @@ func (c *Client) watchHealth() {
 	}
 }
 
-// confirmHealthy wartet die Stabilitätszeit ab und trägt „gesund" ein.
+// claimPrevious vermerkt, dass dieses Paket-Binary den Rückfall selbst pflegt.
+// Sonst sicherte das preinst-Skript des nächsten Pakets auch ein Binary, das
+// sich nie bewährt hat.
+func (c *Client) claimPrevious() {
+	if !c.packagedRun() {
+		return
+	}
+	if err := c.update.write(keepsPrevName, ""); err != nil {
+		c.log.Warn("update state could not be written", "error", err)
+	}
+}
+
+// confirmHealthy wertet das Bereitwerden in zwei Stufen aus. Wer danach
+// StableAfter weiterlief, ist nicht abgestürzt: Der Zähler des Startskripts
+// beginnt auch bei wackeliger Leitung neu - sonst rollten ein paar normale
+// Neustarts zurück. Zum Rückfall wird das Binary erst, wenn dabei eine
+// Verbindung am Stück hielt (session).
 func (c *Client) confirmHealthy() {
 	if !c.sleep(c.timing.StableAfter) {
 		return
 	}
 	if err := c.update.healthy(c.asPrev); err != nil {
 		c.log.Warn("health state could not be written", "error", err)
+		return
+	}
+	select {
+	case <-c.health.stable:
+	case <-c.stop:
 		return
 	}
 	c.unproven.Store(false)

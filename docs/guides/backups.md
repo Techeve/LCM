@@ -244,7 +244,7 @@ unverändert, und die Meldung im Journal (`journalctl -u lcm` bzw.
 | Woher der Schlüssel kam | Was du tust |
 |-------------------------|-------------|
 | `LCM_ENCRYPTION_KEY` | Variable korrigieren oder entfernen |
-| `lcm.key` | die richtige Datei zurücklegen; liegt daneben ein systemd-Credential, die falsche Datei wegverschieben |
+| `lcm.key` | die richtige Datei zurücklegen; liegt daneben ein systemd-Credential, die falsche Datei wegverschieben. Sagt die Meldung, dass `lcm.key.new` passt (abgebrochenes `rotate-db-key`), benenne diese Datei in `lcm.key` um |
 | neu erzeugt, weil keiner da war | die bisherige `lcm.key` zurücklegen und prüfen, ob das Datenverzeichnis dauerhaft liegt |
 
 Ist der Schlüssel verloren, richte eine frische Instanz mit leerem

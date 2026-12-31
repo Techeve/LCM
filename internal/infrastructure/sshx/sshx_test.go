@@ -114,3 +114,15 @@ func TestSyncBufferLaesstGrosseListenGanz(t *testing.T) {
 		t.Error("große paketliste verändert")
 	}
 }
+
+// Erwartet ist die Ausgabe von ssh-keygen -l zu diesem Schlüssel.
+func TestPublicKeyFingerprint(t *testing.T) {
+	line := "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBG2kgnhNx7qmt6fS7W8ZbhOmjHZ0nHHfbCNmXzCdRsbl/bo+cH1N/D8cSoFGH8iO1b4Fa0LJVCjeQb7As9pn4gk= root@lcm\n"
+	got, err := PublicKeyFingerprint([]byte(line))
+	if want := "SHA256:pM57lg2RRPzPXjdkOjNm76p2Jgb67GXBFqHu98iHIbY"; err != nil || got != want {
+		t.Errorf("fingerabdruck %q, fehler %v, erwartet %q", got, err, want)
+	}
+	if _, err := PublicKeyFingerprint([]byte("kein schlüssel")); err == nil {
+		t.Error("unlesbare Zeile angenommen")
+	}
+}

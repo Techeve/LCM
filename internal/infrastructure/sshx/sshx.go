@@ -444,6 +444,16 @@ func addr(host string, port int) string {
 	return net.JoinHostPort(host, fmt.Sprintf("%d", port))
 }
 
+// PublicKeyFingerprint bildet zu einer Public-Key-Zeile (authorized_keys,
+// ssh_host_*_key.pub) denselben Fingerabdruck wie Probe zum Host-Key.
+func PublicKeyFingerprint(line []byte) (string, error) {
+	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	if err != nil {
+		return "", fmt.Errorf("public key lesen: %w", err)
+	}
+	return ssh.FingerprintSHA256(key), nil
+}
+
 // GenerateKeyPair erzeugt ein neues ed25519-SSH-Schlüsselpaar.
 // Rückgabe: PEM-kodierter Private Key (OpenSSH-Format) und die
 // authorized_keys-Zeile des Public Keys.

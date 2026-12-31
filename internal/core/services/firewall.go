@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -435,16 +436,33 @@ func serverSSHRule(server *domain.Server) domain.FirewallRule {
 	return sshFirewallRule(server.SSHPort, parseSSHSources(server.FirewallSSHSources))
 }
 
+// ErrSSHSourcesEmpty: Die eingeschränkte SSH-Freigabe hat keine Quelle mehr.
+var ErrSSHSourcesEmpty = errors.New("die Quell-Einschränkung der SSH-Freigabe löst zu keiner Adresse auf - das würde dich vom Server aussperren")
+
+// expandSSHRule löst die Quellen der SSH-Freigabe auf. Anders als bei jeder
+// anderen Regel ist „keine Quelle" hier ein Fehler: Die Zeile wegzulassen
+// sperrte aus, sie ohne Quelle zu setzen öffnete SSH für alle.
+func expandSSHRule(ssh domain.FirewallRule, expand func([]uint) ([]string, error)) (domain.FirewallRule, error) {
+	expanded, _, err := expandRuleAllowlists([]domain.FirewallRule{ssh}, expand)
+	if err != nil {
+		return ssh, fmt.Errorf("SSH-Quellen: %w", err)
+	}
+	if len(expanded) == 0 {
+		return ssh, ErrSSHSourcesEmpty
+	}
+	return expanded[0], nil
+}
+
 // expandSSHAndRules löst die Allowlists der SSH-Freigabe UND der übrigen
-// Regeln in einem Zug auf - die SSH-Zeile läuft dabei durch dieselbe
-// Familien- und Dedup-Behandlung wie jede andere Regel.
+// Regeln auf.
 func expandSSHAndRules(ssh domain.FirewallRule, rules []domain.FirewallRule,
 	expand func([]uint) ([]string, error)) (domain.FirewallRule, []domain.FirewallRule, []string, error) {
-	all, warnings, err := expandRuleAllowlists(append([]domain.FirewallRule{ssh}, rules...), expand)
+	ssh, err := expandSSHRule(ssh, expand)
 	if err != nil {
-		return ssh, nil, warnings, err
+		return ssh, nil, nil, err
 	}
-	return all[0], all[1:], warnings, nil
+	applied, warnings, err := expandRuleAllowlists(rules, expand)
+	return ssh, applied, warnings, err
 }
 
 // firewallCommentMax begrenzt die Bemerkung. Sie landet im Regelsatz auf dem

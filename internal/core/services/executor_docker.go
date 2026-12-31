@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/infrastructure/sshx"
@@ -147,7 +148,7 @@ func (e *Executor) runDockerComposeUpdateRule(job *domain.Job, server *domain.Se
 		}
 		log.WriteString("aktualisiert: compose-projekt " + t.Project + "\n")
 	}
-	rescanDockerInto(e.servers, conn, server)
+	log.WriteString(dockerWarning(rescanDockerInto(e.servers, conn, server)))
 	e.finishWithHealth(job, server, log.String(), nil)
 }
 
@@ -182,6 +183,7 @@ func (e *Executor) containerUpdateTargets(serverID uint, scope string) ([]domain
 // runDockerContainerUpdateRule aktualisiert laufende Standalone-Container. Ein
 // fehlgeschlagener Container (er ist dann zurückgebaut, siehe recreateScript)
 // hält die übrigen nicht auf; der Lauf meldet sie am Ende gesammelt als Fehler.
+// Wurde jeder Container ausgelassen, zählt der Lauf als übersprungen.
 func (e *Executor) runDockerContainerUpdateRule(job *domain.Job, server *domain.Server, rule *domain.Rule, triggeredBy string) {
 	if e.dockerUpdateSkip(job, server) {
 		return
@@ -203,6 +205,7 @@ func (e *Executor) runDockerContainerUpdateRule(job *domain.Job, server *domain.
 
 	var log strings.Builder
 	var failures []string
+	skipped := 0
 	for i := range targets {
 		c := &targets[i]
 		note, err := e.recreateContainer(conn, server, c)
@@ -211,12 +214,18 @@ func (e *Executor) runDockerContainerUpdateRule(job *domain.Job, server *domain.
 			failures = append(failures, c.Name)
 			log.WriteString("FEHLER: " + c.Name + ": " + err.Error() + "\n")
 		case note != "":
+			skipped++
 			log.WriteString("übersprungen: " + c.Name + " (" + note + ")\n")
 		default:
 			log.WriteString("aktualisiert: " + c.Name + "\n")
 		}
 	}
-	rescanDockerInto(e.servers, conn, server)
+	log.WriteString(dockerWarning(rescanDockerInto(e.servers, conn, server)))
+	if skipped == len(targets) {
+		_ = e.servers.UpdateFields(server.ID, reachableFields(time.Now()))
+		e.jobs.CompleteSkipped(job, log.String())
+		return
+	}
 	var runErr error
 	if len(failures) > 0 {
 		runErr = fmt.Errorf("%d von %d container nicht aktualisiert: %s", len(failures), len(targets), strings.Join(failures, ", "))
@@ -227,8 +236,8 @@ func (e *Executor) runDockerContainerUpdateRule(job *domain.Job, server *domain.
 // recreateContainer liest die Konfiguration des Containers, zieht das Image
 // unter dem Namen, mit dem er erstellt wurde, und führt den Umbau aus. Der Name
 // kommt aus docker inspect: In der Containerliste steht nach einem Pull nur
-// noch die Image-ID. Ein Container ohne Image-Namen (per ID gestartet) lässt
-// sich nicht aktualisieren; dann kommt eine Notiz statt eines Fehlers zurück.
+// noch die Image-ID. Ein Container mit --rm oder ohne Image-Namen (per ID
+// gestartet) bleibt unberührt; dann kommt eine Notiz statt eines Fehlers zurück.
 func (e *Executor) recreateContainer(conn sshx.Conn, server *domain.Server, c *domain.DockerContainer) (string, error) {
 	// Die inspect-Ausgabe enthält die Umgebung des Containers.
 	out, code, err := runWithheld(conn, privRun(server, "docker inspect "+shellQuote(c.ContainerID)))
@@ -238,9 +247,13 @@ func (e *Executor) recreateContainer(conn sshx.Conn, server *domain.Server, c *d
 	if err != nil {
 		return "", err
 	}
-	ref, err := inspectImageRef(out)
+	ref, autoRemove, err := inspectImageRef(out)
 	if err != nil {
 		return "", err
+	}
+	// docker stop löschte ihn, und damit gäbe es auch keinen Rückweg.
+	if autoRemove {
+		return "mit --rm gestartet, Docker würde ihn beim Anhalten löschen - lege ihn ohne --rm neu an, dann kann LCM ihn aktualisieren", nil
 	}
 	if ref == "" || strings.HasPrefix(ref, "sha256:") || !reDockerImageRef.MatchString(ref) {
 		return "ohne Image-Namen erstellt", nil

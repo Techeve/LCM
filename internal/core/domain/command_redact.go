@@ -6,18 +6,57 @@ import (
 )
 
 // Gängige Schreibweisen, in denen eigene Befehle ein Passwort oder Token
-// tragen. Sie gelten für das SSH-Protokoll, die Befehlsvorschau und die
-// einmalige Bereinigung gespeicherter Protokolle.
+// tragen. Sie gelten für alles Gespeicherte (Job-Ausgabe, SSH-Protokoll), die
+// Befehlsvorschau, die Aktionsliste und die einmalige Bereinigung.
 
-// secretValue ist ein Wert in Anführungszeichen (auch in der Form '\” der
-// sudo-Verpackung) oder ohne, bis zum nächsten Leerzeichen.
-const secretValue = `(?:'\\''.*?'\\''|"[^"\n]*"|'[^'\n]*'|[^\s'"\\;&|]+)`
+// SecretValue trifft einen Wert, wie ihn die Shell zu einem Wort zusammensetzt:
+// Stücke in Anführungszeichen (auch $'…' und in der Form '\” der
+// sudo-Verpackung), maskierte Zeichen und alles Übrige bis zum Leerzeichen. Ein
+// Anführungszeichen, auf das ein Leerzeichen oder „)“ folgt, gehört zur
+// Umgebung wie das Ende von sh -c '…' und bleibt stehen.
+const SecretValue = `(?:` + valueStart + valueRest + `*)`
+
+const (
+	dollarQuoted = `\$'(?:\\.|[^'\\\n])*'|\$"(?:\\.|[^"\\\n])*"`
+	unquoted     = `\\[^\s]|[^\s'"\\]`
+
+	// Das letzte Stück ist je ein Anführungszeichen ohne Gegenstück.
+	valueStart = `(?:'\\''.*?'\\''|'\\''[^\s)]|` + dollarQuoted + `|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|` +
+		unquoted + `|['"][^\s)])`
+	// Weiter hinten beginnt ein Stück nicht mit Leerzeichen oder Trenner, sonst
+	// reichte es vom Ende der Umgebung bis zum nächsten Anführungszeichen.
+	valueRest = `(?:'\\''(?:[^\s;&|()<>].*?)??'\\''|` + dollarQuoted +
+		`|"(?:(?:\\.|[^\s"\\;&|()<>])(?:\\.|[^"\\\n])*)?"|'(?:[^\s'\\;&|()<>][^'\n]*)?'|` +
+		unquoted + `|'\\''[^\s)]|"[^\s)]|'(?:[^\s)\\]|\\[^\s']))`
+)
+
+// quote ist ein Anführungszeichen, auch in der Form '\” der sudo-Verpackung.
+const quote = `(?:'\\''|['"])`
 
 // commandStart steht vor einem Programmnamen: Zeilenanfang (auch mit „+ “ aus
 // set -x), Trenner,
 // Anführungszeichen (sh -c '…'), ein bin-Pfad oder sudo, exec und
 // Umgebungszuweisungen. Ein Dateiname wie in „find -name mysql“ zählt nicht.
 const commandStart = `(?m:^(?:\++ )?|[;&|(` + "`" + `'"]|/s?bin/|\bsudo[ \t]|\bexec(?:[ \t]+-[^\s]+)*[ \t]+[^\s-][^\s]*[ \t]|--[ \t]|\b[A-Z_][A-Z0-9_]*=[^\s]*[ \t])[ \t]*`
+
+const (
+	// envSecretName ist eine Zuweisung an eine Umgebungsvariable mit sprechendem
+	// Namen: DB_PASSWORD=…, API_TOKEN=…. Bewusst nur GROSSGESCHRIEBENE Namen,
+	// sonst träfe es Optionen wie StrictHostKeyChecking=no.
+	envSecretName = `\b[A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASS|PASSWORD|PWD|CREDENTIAL|AUTH)[A-Z0-9_]*=`
+	// secretOption trägt den Wert mit Leerzeichen statt '=': --password geheim,
+	// --client-secret abc. Schalter wie --no-password haben keinen Wert.
+	secretOption = `(?i:--(?:` + wordExceptNo + `[-_](?:[a-z0-9]+[-_])*)?` +
+		`(?:password|passwd|token|secret|api[-_]?key|access[-_]?key))[ \t]+`
+	// wordExceptNo ist jedes Wort außer „no“.
+	wordExceptNo = `(?:[^n\W_][a-z0-9]*|n(?:[^o\W_][a-z0-9]*)?|no[a-z0-9]+)`
+)
+
+// reMultilineSecret trifft einen Wert in Anführungszeichen, der über mehrere
+// Zeilen reicht. Er beginnt nicht mit Leerzeichen oder Trenner, sonst wäre es
+// das Ende einer Zeichenkette wie in echo "TOKEN=".
+var reMultilineSecret = regexp.MustCompile(`(` + envSecretName + `|` + secretOption + `)` +
+	`(?:'[^\s'\\;&|()<>][^'\n]*\n[^']*'|"[^\s"\\;&|()<>][^"\n]*\n[^"]*")`)
 
 // commandSecretPattern ist ein Muster mit seiner Vorprüfung. Die Muster sind
 // teuer; über Ausgaben von zehntausenden Zeilen läuft deshalb nur, was die
@@ -28,12 +67,27 @@ type commandSecretPattern struct {
 }
 
 var commandSecretPatterns = []commandSecretPattern{
+	// Base64-verpackte Geheimnisse, die erst auf dem Server entpackt werden.
+	// Zuerst: die folgenden Muster träfen sonst nur das „$(printf" davor.
+	{has("base64", "printf"), regexp.MustCompile(`(printf[ \t]+` + quote + `%s` + quote + `[ \t]+` + quote + `)` +
+		`[A-Za-z0-9+/=]+(` + quote + `[ \t]*\|[ \t]*base64 -d)`)},
+	{has("=", "key", "secret", "token", "pass", "pwd", "credential", "auth"),
+		regexp.MustCompile(`(` + envSecretName + `)` + SecretValue)},
+	{has("--", "pass", "token", "secret", "key"),
+		regexp.MustCompile(`(` + secretOption + `)` + SecretValue)},
+	// Passwort über stdin an sudo: echo 'geheim' | sudo -S …
+	{has("sudo", "echo", "printf"), regexp.MustCompile(`((?:echo|printf)[ \t]+(?:-n[ \t]+)?(?:` + quote + `%s\\n` + quote + `[ \t]+)?)` +
+		SecretValue + `([ \t]*\|[ \t]*sudo[ \t]+-S\b)`)},
+	// Enrollment-Key der CrowdSec-Console, auch hinter Optionen.
+	{has("enroll", "cscli"), regexp.MustCompile(`(cscli console enroll` +
+		`(?:[ \t]+(?:--overwrite|--?(?:name|enable|disable|tags|n|e|t)(?:[ \t]+|=)` + SecretValue + `))*` +
+		`[ \t]+` + quote + `?)[A-Za-z0-9]+`)},
 	// mysql -pGEHEIM: nur angehängt - mit Leerzeichen fragt mysql nach.
 	{has("-p", "mysql", "mariadb"), regexp.MustCompile(`(` + commandStart + `(?:mysql|mariadb)(?:dump|admin|import|check|show|pump|binlog|-dump|-admin)?` +
-		`(?:[ \t]+[^\s;&|]+)*?[ \t]+-p)` + secretValue)},
-	{has("sshpass"), regexp.MustCompile(`(\bsshpass(?:[ \t]+(?:-[vh]+|-P[ \t]*[^\s]+))*[ \t]+-p[ \t]*)` + secretValue)},
+		`(?:[ \t]+[^\s;&|]+)*?[ \t]+-p)` + SecretValue)},
+	{has("sshpass"), regexp.MustCompile(`(\bsshpass(?:[ \t]+(?:-[vh]+|-P[ \t]*[^\s]+))*[ \t]+-p[ \t]*)` + SecretValue)},
 	{has("-p", "login"), regexp.MustCompile(`(\b(?:docker|podman|nerdctl|skopeo|buildah|oras|helm)(?:[ \t]+registry)?[ \t]+login` +
-		`(?:[ \t]+[^\s;&|]+)*?[ \t]+(?:-p[ \t]*|--password[ \t=]+))` + secretValue)},
+		`(?:[ \t]+[^\s;&|]+)*?[ \t]+(?:-p[ \t]*|--password[ \t=]+))` + SecretValue)},
 	// Token als alleiniger Benutzerteil einer URL. Kurze Namen (git@, oauth2@)
 	// bleiben lesbar.
 	{has("@", "://"), regexp.MustCompile(`(\bhttps?://)[^/@\s:'"\\]{12,}(@)`)},
@@ -59,9 +113,21 @@ func has(first string, anyOf ...string) func(lower string) bool {
 	}
 }
 
-// RedactCommandSecrets schwärzt Passwörter und Tokens in den oben genannten
-// Schreibweisen. Kein Muster reicht über eine Zeile hinaus. Idempotent.
+// rePrivateKey trifft einen Schlüsselblock, auch den noch nicht
+// abgeschlossenen einer laufenden Ausgabe.
+var rePrivateKey = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----` +
+	`(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{16,})+)`)
+
+// RedactCommandSecrets schwärzt Passwörter, Tokens und private Schlüssel in den
+// oben genannten Schreibweisen. Über eine Zeile hinaus reichen nur der
+// Schlüsselblock und Werte in Anführungszeichen. Idempotent.
 func RedactCommandSecrets(s string) string {
+	if strings.Contains(s, "PRIVATE KEY-----") {
+		s = rePrivateKey.ReplaceAllString(s, helperUserPasswordRedacted)
+	}
+	if strings.Contains(s, "\n") && (strings.Contains(s, "=") || strings.Contains(s, "--")) {
+		s = reMultilineSecret.ReplaceAllString(s, "${1}"+helperUserPasswordRedacted)
+	}
 	lines := strings.SplitAfter(s, "\n")
 	for i, line := range lines {
 		lines[i] = redactCommandLine(line)
@@ -75,8 +141,8 @@ func redactCommandLine(line string) string {
 		if !p.mayMatch(lower) {
 			continue
 		}
-		// Das URL-Muster hat hinter dem Geheimnis eine zweite Gruppe (@); für
-		// die übrigen ist sie leer.
+		// Manche Muster haben hinter dem Geheimnis eine zweite Gruppe; für die
+		// übrigen ist sie leer.
 		line = p.re.ReplaceAllString(line, "${1}"+helperUserPasswordRedacted+"${2}")
 	}
 	return line

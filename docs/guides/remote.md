@@ -686,7 +686,8 @@ Binary:            proven
   und warum die letzte Verbindung endete.
 - **Jobs**: laufende Kommandos und fertige, deren Ergebnis LCM noch nicht bestätigt hat.
 - **Binary**: *proven*, oder *unproven*, wenn das Programm neu aus einem Update kommt und
-  noch nicht als gesund bestätigt ist. Nach einem Rückfall steht zusätzlich eine Zeile
+  noch keine Verbindung eine Minute am Stück gehalten hat. Erst danach ersetzt es das
+  vorige Programm als Rückfall. Nach einem Rückfall steht zusätzlich eine Zeile
   *Rolled back* mit gescheiterter und laufender Version.
 
 Die Ausgabe ist englisch, auf einem System mit deutscher Spracheinstellung deutsch.
@@ -711,14 +712,21 @@ oder Verdacht auf Kompromittierung): Das alte Secret wird **sofort** ungültig, 
 aktive Sitzung getrennt, und der Agent muss mit dem neuen Token erneut enrollt
 werden. Der neue Klartext wird wieder nur einmal angezeigt.
 
+Liegen auf dem Server Linux-Benutzer der System-Gruppe, stellt das neue Token
+nur ein Admin aus, siehe
+[Freigabe für die System-Gruppe](/guides/linux-users/#freigabe-für-die-system-gruppe).
+
 ## Was am Agent-Server anders ist
 
 LCM meldet sich an einem Agent-Server nicht per SSH an. Was an dieser Verbindung
-hängt - Key-Rotation, Reconnect, Aufräumen beim Löschen, Portscan von außen - ist
+hängt - Key-Rotation, Reconnect, Portscan von außen - ist
 dort ausgeblendet bzw. wird mit einem klaren Hinweis abgewiesen. Den sshd des
 Servers verwaltet LCM trotzdem: SSH-Härtung, Root-Login, SSH-Port und SSH-2FA
 laufen als Skript über den Agent. Die Unterschiede:
 
+- **Entfernen mit Bereinigung:** LCM entfernt die verteilten Konten und Profile
+  über den Agent, der dafür verbunden sein muss. Der Agent bleibt installiert,
+  `lcm-agent uninstall` entfernt ihn.
 - **Portwechsel:** LCM liest den aktuellen Port vom Server, verlangt einen freien
   neuen Port und prüft danach auf dem Server selbst, ob sshd dort lauscht. Ob der
   Port von außen erreichbar ist (Firewall oder NAT davor), sieht LCM über den

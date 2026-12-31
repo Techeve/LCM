@@ -183,6 +183,10 @@ If a rule's source restriction resolves to **zero IPs** (e.g. because the
 referenced allowlist was emptied or deleted), the rule is **skipped** when
 applying - the port stays closed. LCM never silently turns a restricted rule
 into an open one.
+
+SSH is the exception: if the restriction of the SSH access resolves to zero IPs,
+skipping it would lock you out. LCM then stops before changing anything - when
+applying, in rules and when changing the SSH port.
 :::
 
 ## Rendered rule examples

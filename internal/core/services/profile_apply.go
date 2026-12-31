@@ -972,6 +972,8 @@ func profileSSHDScript(profiles []*domain.PrivilegeProfile) string {
 		fmt.Sprintf("cp -a %s %s.lcmbak 2>/dev/null || true", profileSSHDPath, profileSSHDPath),
 	}
 	if content == "" {
+		// Ohne sshd und Drop-in gibt es nichts zu prüfen (Rechner mit Agent).
+		steps = append([]string{fmt.Sprintf("[ -f %s ] || command -v sshd >/dev/null 2>&1 || exit 0", profileSSHDPath)}, steps...)
 		steps = append(steps, fmt.Sprintf("rm -f %s", profileSSHDPath))
 	} else {
 		// Ohne Include-Zeile liest sshd das Drop-in nicht (openSUSE).

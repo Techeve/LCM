@@ -25,7 +25,7 @@ func stubWerkzeug(t *testing.T, bin, name, skript string) {
 // gefälschten /proc aus.
 func laufeScan(t *testing.T, bin, proc string) []domain.StorageHealth {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", storageHealthCmdIn(proc))
+	cmd := exec.Command("sh", "-c", storageHealthCmdIn(proc, proc))
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	out, err := cmd.Output()
 	if err != nil {
@@ -287,5 +287,96 @@ func TestBtrfsOhneRootMeldetUnbekanntStattGesund(t *testing.T) {
 	}
 	if b.State != domain.StorageStateUnknown {
 		t.Errorf("ohne Zugriff erwartet unknown, bekam %q", b.State)
+	}
+}
+
+// Ein nicht gestarteter Verbund steht als "inactive" in mdstat - das Wort
+// enthält "active". Die Behälter von Firmware-RAIDs sind dagegen immer inaktiv
+// und keine Verbünde.
+func TestScanErkenntInaktivesMdRaid(t *testing.T) {
+	bin, proc := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(proc, "mdstat"), []byte(
+		`Personalities : [raid1]
+md0 : inactive sda1[0](S)
+      976630464 blocks super 1.2
+
+md1 : active (auto-read-only) raid1 sdd1[1] sdc1[0]
+      976630464 blocks super 1.2 [2/2] [UU]
+
+md126 : active raid1 sdf[1] sde[0]
+      976759808 blocks super external:/md127/0 [2/2] [UU]
+
+md127 : inactive sdf[1](S) sde[0](S)
+      5288 blocks super external:imsm
+
+unused devices: <none>
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	befunde := laufeScan(t, bin, proc)
+
+	krank := findeBefund(befunde, domain.StorageKindMDRaid, "md0")
+	if krank == nil || krank.State != domain.StorageStateFaulted || !krank.Beanstandet() {
+		t.Fatalf("md0: erwartet faulted, bekam %+v", krank)
+	}
+	if !strings.Contains(krank.Message, "nicht aktiv") {
+		t.Errorf("md0: die Meldung sagt nicht, was das Problem ist: %q", krank.Message)
+	}
+	for _, name := range []string{"md1", "md126"} {
+		if b := findeBefund(befunde, domain.StorageKindMDRaid, name); b == nil || b.State != domain.StorageStateHealthy {
+			t.Errorf("%s: erwartet healthy, bekam %+v", name, b)
+		}
+	}
+	if b := findeBefund(befunde, domain.StorageKindMDRaid, "md127"); b != nil {
+		t.Errorf("md127 ist nur der Behälter: %+v", b)
+	}
+}
+
+func TestMdRaidZustaende(t *testing.T) {
+	cases := map[string]string{
+		"active":                      domain.StorageStateHealthy,
+		"clean":                       domain.StorageStateHealthy,
+		"active (auto-read-only)":     domain.StorageStateHealthy,
+		"clean, resyncing":            domain.StorageStateHealthy,
+		"degraded":                    domain.StorageStateDegraded,
+		"active, degraded":            domain.StorageStateDegraded,
+		"clean, degraded, recovering": domain.StorageStateDegraded,
+		"inactive":                    domain.StorageStateFaulted,
+		"clean, FAILED":               domain.StorageStateFaulted,
+		"broken":                      domain.StorageStateFaulted,
+		"":                            domain.StorageStateUnknown,
+	}
+	for raw, want := range cases {
+		if got := storageState(&domain.StorageHealth{Kind: domain.StorageKindMDRaid, RawState: raw}); got != want {
+			t.Errorf("%q: %s, erwartet %s", raw, got, want)
+		}
+	}
+}
+
+// In Containern zeigt mdstat die Verbünde des Wirts; er meldet sie selbst.
+func TestScanSkipsHostMdRaidInContainers(t *testing.T) {
+	const mdstat = "Personalities : [raid1]\nmd127 : inactive sdb1[0](S)\n      976630464 blocks super 1.2\n"
+	cases := map[string]struct {
+		file, content string
+		reported      int
+	}{
+		"blech oder vm": {file: "mounts", content: "lxcfs /var/lib/lxcfs fuse.lxcfs rw 0 0\n", reported: 1},
+		"lxc mit lxcfs": {file: "mounts", content: "lxcfs /proc/cpuinfo fuse.lxcfs rw,nosuid 0 0\n"},
+		"systemd":       {file: "run/systemd/container", content: "lxc\n"},
+		"docker":        {file: ".dockerenv"},
+		"podman":        {file: "run/.containerenv"},
+		"nur environ":   {file: "1/environ", content: "PATH=/bin\x00container=lxc\x00"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			proc := t.TempDir()
+			writeTestFile(t, filepath.Join(proc, "mdstat"), mdstat)
+			writeTestFile(t, filepath.Join(proc, tc.file), tc.content)
+
+			if got := laufeScan(t, t.TempDir(), proc); len(got) != tc.reported {
+				t.Errorf("%d befunde, erwartet %d: %+v", len(got), tc.reported, got)
+			}
+		})
 	}
 }

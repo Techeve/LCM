@@ -168,6 +168,8 @@ func (c *Client) session(opts *mqtt.ClientOptions) (time.Time, error) {
 	safego.Go("agent-resend-results", c.resendResults) // Ergebnisse, die LCM noch nicht bestätigt hat
 	c.logReady(opts.Servers[0].String())
 	c.link.ready(time.Now())
+	stable := time.AfterFunc(c.timing.StableAfter, c.health.markStable)
+	defer stable.Stop() // reißt die Verbindung vorher ab, zählt erst die nächste
 	return time.Now(), c.hold(lost)
 }
 

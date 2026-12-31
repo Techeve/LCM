@@ -240,13 +240,14 @@ func TestFreigabeNurDurchAdmin(t *testing.T) {
 	}
 }
 
-func TestNeuverbindenBehaeltDieFreigabePflicht(t *testing.T) {
-	s := newSystemUsersSetup(t)
+// managedBy macht den Server zum Teil einer Gruppe mit eigenem Verwalter.
+func (s systemUsersSetup) managedBy(t *testing.T, serverID uint) repositories.AccessScope {
+	t.Helper()
 	group, err := s.env.Groups.Create("Verwaltet", "", nil, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.env.Groups.AssignServer(repositories.ScopeAll(), group.ID, s.managedID, "admin"); err != nil {
+	if err := s.env.Groups.AssignServer(repositories.ScopeAll(), group.ID, serverID, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	manager := &domain.User{Username: "verwalter", PasswordHash: "-", Active: true}
@@ -256,19 +257,135 @@ func TestNeuverbindenBehaeltDieFreigabePflicht(t *testing.T) {
 	if err := s.env.Groups.AssignManager(repositories.ScopeAll(), group.ID, manager.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
+	return repositories.ScopeManager(manager.ID)
+}
 
-	// Neu verbinden geht nur, wenn der Server nicht mehr antwortet.
-	if err := repositories.NewServerRepository(s.env.DB()).UpdateFields(s.managedID, map[string]any{"reachable": false}); err != nil {
+// reconnect verbindet den Server neu; das geht nur, wenn er nicht antwortet.
+func (s systemUsersSetup) reconnect(t *testing.T, scope repositories.AccessScope, serverID uint) error {
+	t.Helper()
+	if err := repositories.NewServerRepository(s.env.DB()).UpdateFields(serverID, map[string]any{"reachable": false}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.env.Servers.Reconnect(repositories.ScopeManager(manager.ID), services.ReconnectRequest{
-		ID: s.managedID, LoginUser: "root", LoginPassword: "geheim", Actor: "verwalter",
+	_, err := s.env.Servers.Reconnect(scope, services.ReconnectRequest{
+		ID: serverID, LoginUser: "root", LoginPassword: "geheim", Actor: "verwalter",
 		ConfirmedFingerprint: s.env.Dialer.Fingerprint,
-	}); err != nil {
+	})
+	return err
+}
+
+func TestNeuverbindenBehaeltDieFreigabePflicht(t *testing.T) {
+	s := newSystemUsersSetup(t)
+	if err := s.reconnect(t, s.managedBy(t, s.managedID), s.managedID); err != nil {
 		t.Fatal(err)
 	}
 	if !s.server(t, s.managedID).SystemUsersPending {
 		t.Error("das Neuverbinden hebt das Kennzeichen auf")
+	}
+}
+
+// Steckt hinter dem Eintrag eine andere Maschine, hat der Verwalter dort root
+// wie bei einem neuen Server: Die erteilte Freigabe gilt nicht mehr.
+func TestNeuverbindenMitAndererMaschineVerlangtDieFreigabe(t *testing.T) {
+	const other = "SHA256:eine-andere-maschine"
+	for _, tc := range []struct {
+		name        string
+		manager     bool
+		fingerprint string
+		pending     bool
+	}{
+		{"Verwalter, andere Maschine", true, other, true},
+		{"Verwalter, dieselbe Maschine", true, "", false},
+		{"Admin, andere Maschine", false, other, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSystemUsersSetup(t)
+			scope := repositories.ScopeAll()
+			if tc.manager {
+				scope = s.managedBy(t, s.managedID)
+			}
+			if err := s.env.Prov.ApproveSystemUsers(repositories.ScopeAll(), s.server(t, s.managedID), "admin"); err != nil {
+				t.Fatal(err)
+			}
+			s.env.Prov.WaitReconcilesForTest()
+			if tc.fingerprint != "" {
+				s.env.Dialer.Fingerprint = tc.fingerprint
+			}
+			if err := s.reconnect(t, scope, s.managedID); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.server(t, s.managedID).SystemUsersPending; got != tc.pending {
+				t.Errorf("Freigabe nötig: %v, erwartet %v", got, tc.pending)
+			}
+		})
+	}
+}
+
+// Kann LCM den neuen Zugang nicht speichern, bleibt alles beim Alten, auch die
+// erteilte Freigabe.
+func TestGescheitertesNeuverbindenLaesstDieFreigabe(t *testing.T) {
+	s := newSystemUsersSetup(t)
+	scope := s.managedBy(t, s.managedID)
+	if err := s.env.Prov.ApproveSystemUsers(repositories.ScopeAll(), s.server(t, s.managedID), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	s.env.Prov.WaitReconcilesForTest()
+	s.env.Dialer.Fingerprint = "SHA256:eine-andere-maschine"
+	s.failStoringAccess(t)
+	if err := s.reconnect(t, scope, s.managedID); err == nil {
+		t.Fatal("das Neuverbinden gelingt ohne gespeicherten Zugang")
+	}
+	if s.server(t, s.managedID).SystemUsersPending {
+		t.Error("die Freigabe ist weg, obwohl der alte Zugang weiter gilt")
+	}
+}
+
+// Eine Freigabe, die während des Neuverbindens erteilt wird, galt der alten
+// Maschine. Scheitert das Speichern, bleibt sie ihr erhalten.
+func TestFreigabeWaehrendDesNeuverbindens(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fails   bool
+		pending bool
+	}{
+		{name: "gespeichert", pending: true},
+		{name: "speichern scheitert", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSystemUsersSetup(t)
+			scope := s.managedBy(t, s.managedID)
+			before := s.server(t, s.managedID)
+			if !before.SystemUsersPending {
+				t.Fatal("der server wartet nicht auf die Freigabe")
+			}
+			if tc.fails {
+				s.failStoringAccess(t)
+			}
+			s.env.Dialer.Fingerprint = "SHA256:eine-andere-maschine"
+			s.env.Dialer.OnProbe = func() {
+				s.env.Dialer.OnProbe = nil
+				if err := s.env.Prov.ApproveSystemUsers(repositories.ScopeAll(), s.server(t, s.managedID), "admin"); err != nil {
+					t.Error(err)
+				}
+				s.env.Prov.WaitReconcilesForTest()
+			}
+
+			err := s.reconnect(t, scope, s.managedID)
+
+			if (err != nil) != tc.fails {
+				t.Fatal(err)
+			}
+			if got := s.server(t, s.managedID).SystemUsersPending; got != tc.pending {
+				t.Errorf("Freigabe nötig: %v, erwartet %v", got, tc.pending)
+			}
+		})
+	}
+}
+
+// failStoringAccess lässt das Speichern eines neuen Zugangs scheitern.
+func (s systemUsersSetup) failStoringAccess(t *testing.T) {
+	t.Helper()
+	if err := s.env.DB().Exec(`CREATE TRIGGER kein_neuer_zugang BEFORE UPDATE OF private_key_enc ON servers BEGIN SELECT RAISE(ABORT, 'platte voll'); END`).Error; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -296,6 +413,118 @@ func TestSpeichernDrehtDieFreigabeNichtZurueck(t *testing.T) {
 		}
 		if stored.SystemUsersPending != pending {
 			t.Errorf("gespeichert: %v, erwartet %v", stored.SystemUsersPending, pending)
+		}
+	}
+}
+
+// Ein neues Agent-Token kann eine andere Maschine anbinden. Wer kein Admin ist,
+// bekommt es nur, wenn dort keine Konten der System-Gruppe liegen, die LCM
+// danach nicht mehr sperren könnte.
+func TestAgentTokenDurchVerwalter(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		admin     bool
+		connected bool
+		pending   bool
+		members   bool
+		proxmox   bool
+		want      error
+	}{
+		{name: "verbunden, mit System-Benutzern", connected: true, members: true, want: services.ErrAgentTokenAdminOnly},
+		{name: "Proxmox bekommt keine Konten", connected: true, members: true, proxmox: true},
+		{name: "verbunden, System-Gruppe leer", connected: true},
+		{name: "nie verbunden", members: true},
+		{name: "wartet schon", connected: true, pending: true, members: true},
+		{name: "Admin", admin: true, connected: true, members: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			hub := &fakeHub{}
+			env.Servers.WithAgentHub(hub)
+			server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "admin", "lcm.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.connected {
+				markConnected(t, env, server.ID)
+			}
+			if tc.pending {
+				if err := repositories.NewServerRepository(env.DB()).UpdateFields(server.ID, map[string]any{"system_users_pending": true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.members {
+				addSystemGroupUser(t, env, "sysops")
+			}
+			if tc.proxmox {
+				update(t, env, server.ID, map[string]any{"proxmox_type": "pve"})
+			}
+			scope := repositories.ScopeAll()
+			if !tc.admin {
+				scope = managerOf(t, env, server.ID)
+			}
+
+			_, err = env.Servers.RegenerateAgentToken(scope, server.ID, "tester", "lcm.example")
+
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("erwartet %v, bekam %v", tc.want, err)
+			}
+			stored, err := env.Servers.Get(repositories.ScopeAll(), server.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := tc.want != nil
+			if unchanged := stored.AgentTokenHash == server.AgentTokenHash; unchanged != refused {
+				t.Errorf("Token unverändert: %v, erwartet %v", unchanged, refused)
+			}
+			if kept := len(hub.disconnected) == 0; kept != refused {
+				t.Errorf("Verbindung behalten: %v, erwartet %v", kept, refused)
+			}
+			if wantPending := !tc.admin && !refused; stored.SystemUsersPending != wantPending {
+				t.Errorf("Freigabe nötig: %v, erwartet %v", stored.SystemUsersPending, wantPending)
+			}
+		})
+	}
+}
+
+func addSystemGroupUser(t *testing.T, env *testEnv, name string) {
+	t.Helper()
+	user, err := env.LinuxUsers.Create(services.LinuxUserCreateInput{Username: name, Shell: "/bin/bash"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var system domain.ServerGroup
+	if err := env.DB().Where("is_system = ?", true).First(&system).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := repositories.NewLinuxUserRepository(env.DB()).AssignToGroup(user.ID, system.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Die neu verlangte Freigabe hält nur das Verteilen an: Schon verteilte Konten
+// werden weder zum Entfernen vorgemerkt noch beim Abgleich angefasst.
+func TestErneutVerlangteFreigabeEntferntNichts(t *testing.T) {
+	s := newSystemUsersSetup(t)
+	if err := s.env.Prov.ApproveSystemUsers(repositories.ScopeAll(), s.server(t, s.managedID), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	s.env.Prov.WaitReconcilesForTest()
+	distributed := s.env.Prov.EntitledUsernames(s.managedID)
+
+	if err := repositories.NewServerRepository(s.env.DB()).UpdateFields(s.managedID, map[string]any{"system_users_pending": true}); err != nil {
+		t.Fatal(err)
+	}
+	s.env.Dialer.Commands = nil
+	if err := s.env.Prov.ReconcileServerNow(s.server(t, s.managedID), s.env.Prov.EntitledUsernames(s.managedID), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(distributed, "sysops") {
+		t.Fatalf("sysops war nicht verteilt: %v", distributed)
+	}
+	for _, cmd := range s.env.Dialer.Commands {
+		if strings.Contains(cmd, "sysops") {
+			t.Errorf("der Abgleich fasst sysops an: %s", cmd)
 		}
 	}
 }

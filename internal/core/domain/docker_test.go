@@ -14,6 +14,23 @@ func TestPublishedPortsAndFirewallBypass(t *testing.T) {
 		wantBypass bool
 	}{
 		{
+			name:       "Bereich, weil innen und außen gleich sind",
+			ports:      "0.0.0.0:8080-8081->8080-8081/tcp, [::]:8080-8081->8080-8081/tcp",
+			wantPorts:  []string{"0.0.0.0:8080-8081/tcp", ":::8080-8081/tcp"},
+			wantBypass: true,
+		},
+		{
+			name:      "Bereich auf Loopback neben UDP-Bereich",
+			ports:     "127.0.0.1:18080-18081->18080-18081/tcp, 10000-10100/udp",
+			wantPorts: []string{"127.0.0.1:18080-18081/tcp"},
+		},
+		{
+			name:       "großer UDP-Bereich bleibt ein Eintrag",
+			ports:      "0.0.0.0:10000-20000->10000-20000/udp",
+			wantPorts:  []string{"0.0.0.0:10000-20000/udp"},
+			wantBypass: true,
+		},
+		{
 			name:       "an alle Adressen gebunden (umgeht ufw)",
 			ports:      "0.0.0.0:3001->3001/tcp, :::3001->3001/tcp",
 			wantPorts:  []string{"0.0.0.0:3001/tcp", ":::3001/tcp"}, // "::" = IPv6-Any
@@ -84,5 +101,14 @@ func TestPublishedPortsAndFirewallBypass(t *testing.T) {
 				t.Errorf("BypassesHostFirewall() = %v, erwartet %v", c.BypassesHostFirewall(), tc.wantBypass)
 			}
 		})
+	}
+}
+
+func TestPortCount(t *testing.T) {
+	cases := map[string]int{"80": 1, "8080-8081": 2, "10000-20000": 10001}
+	for hostPort, want := range cases {
+		if got := PortCount(hostPort); got != want {
+			t.Errorf("PortCount(%q) = %d, erwartet %d", hostPort, got, want)
+		}
 	}
 }

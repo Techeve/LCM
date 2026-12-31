@@ -75,13 +75,10 @@ func AlertFired(d AlertFiredData) Event {
 	return Event{Type: TypeAlertFired, ServerID: idOf(d.ServerID), Data: d}
 }
 
-// BulkProgressData: Stand des Sammel-Updates. Ohne Servernamen - das Update
-// läuft über alle Server, die Anzeige sieht aber nur der jeweilige Mandant.
+// BulkProgressData: ob gerade ein Sammel-Update läuft. Ohne Namen und Zähler -
+// die gelten für alle Server, das Ereignis erreicht aber jeden Mandanten.
 type BulkProgressData struct {
-	Running   bool `json:"running"`
-	Total     int  `json:"total"`
-	Completed int  `json:"completed"`
-	Failed    int  `json:"failed"`
+	Running bool `json:"running"`
 }
 
 // BulkProgress baut das Ereignis bulk.progress.

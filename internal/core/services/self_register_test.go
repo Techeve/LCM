@@ -199,6 +199,32 @@ func TestSelfRegisterSkipsExistingHost(t *testing.T) {
 	}
 }
 
+// TestSelfRegisterSkipsHostOnOtherPort: Nach einem Wechsel des SSH-Ports ist der
+// eigene Rechner am Host-Schluessel zu erkennen und wird nicht noch einmal
+// aufgenommen.
+func TestSelfRegisterSkipsHostOnOtherPort(t *testing.T) {
+	svc, servers, _, dir := selfTestEnv(t)
+	line := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOFc475FBkM1lCHmRV6PdIlMf4EP5GdNMUNcp+RUB7aC root@lcm"
+	if err := os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	SetOwnHostKeysForTest(t, filepath.Join(dir, "ssh_host_*_key.pub"))
+	if err := servers.Create(&domain.Server{
+		Name: "mein-server", Host: "127.0.0.1", SSHPort: 2222, ServiceUser: "lcm-svc", PrivateKeyEnc: "x",
+		HostKeyFingerprint: "SHA256:AwsuxV5pla7AGX5eS5YmroNg6DelL47eWvaQRBtCye4",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeOnboard(t, dir)
+
+	RecognizeOwnHost(servers, false)
+	svc.Run()
+
+	if n := countServers(t, servers); n != 1 {
+		t.Errorf("erwartet 1 server (kein doppelter), bekommen %d", n)
+	}
+}
+
 // TestSelfRegisterWithoutFileIsNoop: der Regelfall bei jedem Start nach dem
 // ersten. Es darf weder etwas angelegt werden noch ein Fehler entstehen.
 func TestSelfRegisterWithoutFileIsNoop(t *testing.T) {

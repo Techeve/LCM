@@ -172,6 +172,26 @@ func TestIsLcmHostPort(t *testing.T) {
 	}
 }
 
+// TestIsLcmHostErkannt: Mit erkanntem Host-Schlüssel zählt der Port nicht mehr,
+// die Adresse und der Weg dorthin schon.
+func TestIsLcmHostErkannt(t *testing.T) {
+	cases := []struct {
+		name   string
+		server Server
+		want   bool
+	}{
+		{"anderer Port", Server{Host: "localhost", SSHPort: 2222, OwnHost: true}, true},
+		{"Port 22", Server{Host: "localhost", SSHPort: 22, OwnHost: true}, true},
+		{"andere Adresse", Server{Host: "10.0.0.5", SSHPort: 2222, OwnHost: true}, false},
+		{"Agent", Server{Host: "localhost", SSHPort: 2222, OwnHost: true, Transport: TransportAgent}, false},
+	}
+	for _, c := range cases {
+		if got := c.server.IsLcmHost(); got != c.want {
+			t.Errorf("%s: IsLcmHost = %v, erwartet %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestRHELFamilieWirdBewertet: Bis hierher schwieg die Ampel zur ganzen
 // rpm-Welt - os_support war schlicht null. Ein RHEL 7 ohne Support sah damit
 // aus wie ein frisch installiertes RHEL 10.

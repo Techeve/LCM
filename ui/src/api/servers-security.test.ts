@@ -56,7 +56,12 @@ describe('publishedPorts', () => {
       { state: 'exited', ports: '0.0.0.0:9000->9000/tcp' },
       { state: 'running', ports: '5432/tcp' },
     ]);
-    expect(ports).toEqual([8080, 8443]);
+    expect(ports).toEqual([{ from: 8080, to: 8080 }, { from: 8443, to: 8443 }]);
+  });
+
+  it('keeps a range as one entry, however large', () => {
+    const ports = publishedPorts([{ state: 'running', ports: '0.0.0.0:10000-20000->10000-20000/udp, [::]:10000-20000->10000-20000/udp' }]);
+    expect(ports).toEqual([{ from: 10000, to: 20000 }]);
   });
 });
 

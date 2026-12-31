@@ -410,12 +410,22 @@ func (s *ServerService) runDockerJob(job *domain.Job, server *domain.Server, scr
 		}
 	}
 	if runErr == nil {
-		rescanDockerInto(s.servers, conn, server)
+		inventoryErr := rescanDockerInto(s.servers, conn, server)
 		_ = s.servers.UpdateFields(server.ID, map[string]any{
 			"reachable": true, "last_seen_at": time.Now(), "last_error": "", "failed_checks": 0,
 		})
-		if script == "" {
+		// Eine gelungene Aktion bleibt gelungen; der reine Rescan hat nichts
+		// anderes zu liefern als den Bestand.
+		switch {
+		case script != "":
+			output += dockerWarning(inventoryErr)
+		case inventoryErr != nil:
+			runErr = inventoryErr
+		default:
 			output = "Docker-Inventar neu eingelesen."
+			if !server.HasDocker {
+				output = "Kein Docker auf diesem Server, Container und Images sind entfernt."
+			}
 		}
 		// Nach Update-Aktionen die CVE-Bewertung sofort auffrischen: der
 		// zentrale Docker-Check gleicht Digests ab und scannt die genutzten

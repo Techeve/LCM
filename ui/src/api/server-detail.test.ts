@@ -227,6 +227,12 @@ describe('summariseExposures', () => {
     ]);
   });
 
+  it('counts every port of a range', () => {
+    const summary = summariseExposures([e('pbx', '10000-10099', '0.0.0.0', 'udp'), e('pbx', '10000-10099', '::', 'udp'), e('pbx', '80')]);
+    expect(summary.count).toBe(101);
+    expect(summary.unbound).toBe(101);
+  });
+
   it('keeps the binding per port, so an open port is not hidden behind a bound one', () => {
     const summary = summariseExposures([e('web', '80'), e('web', '5432', '127.0.0.1')]);
     expect(summary.count).toBe(2);

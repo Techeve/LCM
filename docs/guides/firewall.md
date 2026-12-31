@@ -192,6 +192,10 @@ Löst die Quell-Einschränkung einer Regel zu **null IPs** auf (etwa weil die
 referenzierte Allowlist geleert oder gelöscht wurde), wird die Regel beim
 Anwenden **ausgelassen** - der Port bleibt zu. LCM macht aus einer
 eingeschränkten Freigabe niemals stillschweigend eine offene.
+
+Ausnahme SSH: Löst die Einschränkung der SSH-Freigabe zu null IPs auf, würde das
+Auslassen dich aussperren. Dann bricht LCM ab, bevor es etwas ändert - beim
+Anwenden, bei Regeln und beim Wechsel des SSH-Ports.
 :::
 
 ## Gerenderte Regel-Beispiele

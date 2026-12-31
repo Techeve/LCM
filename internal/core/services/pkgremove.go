@@ -234,11 +234,41 @@ func pkgGuardedRemoveScript(mgr string, names []string, pins []domain.PackagePin
 		return pkgRemovePackagesScript(mgr, names)
 	}
 	guard := removalGuardScript(probe, names, pins)
+	frozen := frozenAmong(names, pins)
+	if pkgFamily(mgr) == pkgZypper && len(frozen) > 0 {
+		guard = zypperUnlockStep(frozen) + guard
+	}
 	if pkgFamily(mgr) != pkgApt {
 		return guard + "\n" + pkgRemovePackagesScript(mgr, names)
+	}
+	remove := "lcm_apt -y remove "
+	if len(frozen) > 0 {
+		// Ohne die Freigabe entfernt apt kein gehaltenes Paket.
+		remove = "lcm_apt --allow-change-held-packages -y remove "
 	}
 	// apt braucht den Vorspann vor der Prüfung: Sie soll den Stand sehen, den
 	// das Entfernen vorfindet - nach dem Warten auf Sperren und der Reparatur.
 	return aptScript("lcm_apt_wait || exit $?", "lcm_dpkg_repair", guard,
-		"lcm_apt -y remove "+strings.Join(names, " "))
+		remove+strings.Join(names, " "))
+}
+
+// frozenAmong sind die Namen, deren Version ein Pin einfriert.
+func frozenAmong(names []string, pins []domain.PackagePin) (frozen []string) {
+	for _, name := range names {
+		if _, held := holdPin(pins, name); held {
+			frozen = append(frozen, name)
+		}
+	}
+	return frozen
+}
+
+// zypperUnlockStep löst die Sperren der eingefrorenen Pakete, die entfernt
+// werden sollen - zypper verweigert sonst das Entfernen. Scheitert der Lauf,
+// kommen sie zurück.
+func zypperUnlockStep(frozen []string) string {
+	return "unlocked=\n" +
+		"trap '[ $? -eq 0 ] || [ -z \"$unlocked\" ] || zypper --non-interactive addlock $unlocked >/dev/null' EXIT\n" +
+		"for p in " + strings.Join(frozen, " ") + "; do\n" +
+		"  grep -qsxF \"solvable_name: $p\" /etc/zypp/locks && zypper --non-interactive removelock \"$p\" >/dev/null && unlocked=\"$unlocked $p\"\n" +
+		"done\n"
 }

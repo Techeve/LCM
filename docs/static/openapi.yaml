@@ -1244,6 +1244,10 @@ paths:
         `{"type":"error","code","error","topic"}` bei ungültigen Nachrichten.
 
 
+        `bulk.progress` trägt nur `{"running"}`, also ob ein Sammel-Update läuft. Den Stand
+        liefert `GET /security/update-all` im eigenen Sichtbereich.
+
+
         Jedes Ereignis wird nach Rechten und Servergruppen des Benutzers gefiltert.'
       responses:
         '101':
@@ -3612,6 +3616,8 @@ paths:
       responses:
         '200':
           description: Erfolgreich.
+        '422':
+          description: Regeltyp, den es für Gruppen nicht gibt (`group.invalid_rule_type`); `backup` und `cleanup` laufen nur als System-Zeitplan.
         '401':
           description: Nicht angemeldet.
         '403':
@@ -4376,7 +4382,9 @@ paths:
         '401':
           description: Nicht angemeldet.
         '403':
-          description: Keine Berechtigung.
+          description: Keine Berechtigung, oder ohne Admin-Rolle `server.agent_token_admin_only`
+            - auf dem Server liegen Linux-Benutzer der System-Gruppe, das neue Token stellt
+            dann ein Admin aus.
         '409':
           description: Der Server ist kein Agent-Server.
   /api/v1/servers/{id}/apps:
@@ -4929,7 +4937,8 @@ paths:
       summary: Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem Löschen.
       operationId: serverCtrl_Decommission
       description: 'Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem
-        Löschen. Ohne purge wird der Server nur aus dem LCM entfernt. Wer nicht alle Gruppen des
+        Löschen. Auf Agent-Servern entfernt purge die verteilten Konten und Profile über den Agent,
+        der dafür verbunden sein muss; der Agent selbst bleibt installiert. Ohne purge wird der Server nur aus dem LCM entfernt. Wer nicht alle Gruppen des
         Servers verwaltet (außer der System-Gruppe), bekommt 403 `server.shared_groups`.
 
 
@@ -4954,11 +4963,15 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
-          description: Erfolgreich.
+          description: Erfolgreich. `kept_accounts` nennt Konten, die ohne Spur von LCM auf dem Server
+            geblieben sind (sonst `null`).
         '401':
           description: Nicht angemeldet.
         '403':
           description: Keine Berechtigung.
+        '502':
+          description: Die Bereinigung ist gescheitert (`server.action_failed`), etwa weil
+            der Agent nicht verbunden ist. Der Server bleibt in LCM.
   /api/v1/servers/{id}/harden-suggestions:
     get:
       tags:
@@ -6297,7 +6310,8 @@ paths:
         '202':
           description: Job gestartet ({status, job_id, job_name}).
         '400':
-          description: Ungültige Regeln.
+          description: Ungültige Regeln, oder `firewall.ssh_sources_empty` - die Einschränkung
+            der SSH-Freigabe enthält keine Adresse. Am Server wird nichts geändert.
         '401':
           description: Nicht angemeldet.
         '403':
@@ -6805,7 +6819,8 @@ paths:
 
         Der Pin wirkt auf dem Ziel, sobald er angewendet wird (eigener Endpunkt)
         oder der nächste Aufräum-Lauf läuft - dieser schreibt die Schutzdateien
-        selbst, bevor er entfernt.
+        selbst, bevor er entfernt. Eine eingefrorene Version (hold) setzt LCM
+        außerdem vor jedem Update-Lauf auf dem Ziel.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -6878,7 +6893,8 @@ paths:
       description: 'Schreibt die wirksamen Pins (global + serverspezifisch) auf
         dem Ziel fest - je Paketverwaltung mit deren eigenem Mittel
         (APT::NeverAutoRemove/apt-mark, dnf protected.d/versionlock, zypper
-        addlock, pacman HoldPkg/IgnorePkg, apk hold). Idempotent: in LCM
+        addlock, pacman HoldPkg/IgnorePkg; apk kennt kein hold, dort lassen Updates
+        aller Pakete die eingefrorenen aus). Idempotent: in LCM
         gelöschte Pins verschwinden dabei auch auf dem Server. Asynchroner Job
         (202 {status, job_id, job_name}).
 
@@ -7194,7 +7210,8 @@ paths:
       summary: Startet den Server neu.
       operationId: serverCtrl_Reboot
       description: 'Startet den Server neu. Braucht vollen Root-Zugriff (im eingeschränkten Sudo-Modus
-        gesperrt).
+        gesperrt). Der Job endet erst, wenn der Server neu gestartet wieder antwortet; er scheitert, wenn er
+        nicht zurückkommt oder antwortet, ohne neu gestartet zu haben.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -7850,7 +7867,10 @@ paths:
         '200':
           description: Erfolgreich.
         '409':
-          description: Name oder Host/Port bereits vergeben.
+          description: Name oder Host/Port bereits vergeben. Ohne Admin-Rolle außerdem
+            `server.address_unverified` - unter der neuen Adresse antwortet nicht dieser Server
+            mit seinem bisherigen Schlüssel, oder sie darf nicht eingetragen werden (bei
+            Agent-Servern ist nur der Port änderbar).
         '401':
           description: Nicht angemeldet.
         '403':
@@ -8694,6 +8714,9 @@ paths:
           description: Erfolgreich.
         '404':
           description: Nicht gefunden.
+        '409':
+          description: Gruppen-Regeln nutzen den Cache noch (`apt_cache.in_use`, die Regeln
+            stehen in `params.rules`).
   /api/v1/settings/apt-caches/{id}/status:
     get:
       tags:
@@ -9319,6 +9342,9 @@ paths:
           description: Erfolgreich.
         '400':
           description: Ungültige Eingabe.
+        '409':
+          description: Die Liste beschränkt eine SSH-Freigabe und darf nicht leer werden
+            (`allowlist.restricts_ssh`, die Server stehen in `params.servers`).
         '401':
           description: Nicht angemeldet.
         '403':

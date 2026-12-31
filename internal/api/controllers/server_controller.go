@@ -2008,7 +2008,7 @@ func (ctrl *ServerController) Decommission(c fiber.Ctx) error {
 	if err != nil {
 		return mapServerActionError(err)
 	}
-	return c.JSON(fiber.Map{"status": "removed", "output": output})
+	return c.JSON(fiber.Map{"status": "removed", "output": output, "kept_accounts": services.KeptAccounts(output)})
 }
 
 // Volumes - GET /api/v1/servers/:id/volumes (servers:read)

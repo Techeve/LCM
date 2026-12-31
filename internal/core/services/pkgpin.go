@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -90,7 +91,8 @@ const pinBodyHead = "( set -f\n" + pinMatchFunc
 // gleicht die Holds gegen die Zustandsdatei ab (pinHoldSync). Wer einen Pin
 // in LCM entfernt, bekommt so beim naechsten Anwenden auch auf dem Server
 // wieder einen ungehaltenen Zustand - Holds, die ein Admin selbst gesetzt
-// hat, bleiben dabei unberuehrt.
+// hat, bleiben dabei unberuehrt. Nur dieser Weg („Auf dem Server anwenden"
+// und Aufraeumen) uebernimmt ohne Zustandsdatei vorhandene Holds (pinHoldSync).
 //
 // restricted: Im eingeschraenkten Modus gibt es keine Root-Shell. Die Schritte,
 // die unter /etc oder /var/lib schreiben oder Holds setzen (pinRootStep),
@@ -99,26 +101,101 @@ const pinBodyHead = "( set -f\n" + pinMatchFunc
 // Helper bricht vorher ab: Seine Fassung gaebe noch alle Holds frei, auch
 // die eines Admins.
 func pkgPinScript(restricted bool, mgr string, pins []domain.PackagePin) string {
-	script := pkgPinSteps(restricted, mgr, pinNames(pins, false), pinNames(pins, true))
+	return packageLockWait(mgr) + pinScript(restricted, mgr, pins, true)
+}
+
+// packageLockWait steht vor dem Festhalten: apt-mark wartet nicht auf die
+// Sperren und scheiterte, wo der übrige Lauf wartet. Die anderen
+// Paketverwaltungen halten ihre Pins ohne diese Sperre fest.
+func packageLockWait(mgr string) string {
+	if pkgFamily(mgr) != pkgApt {
+		return ""
+	}
+	return aptScript("lcm_apt_wait || exit $?") + "\n"
+}
+
+// pinScript ist pkgPinScript; apply ist false im Vorlauf eines Updates.
+func pinScript(restricted bool, mgr string, pins []domain.PackagePin, apply bool) string {
+	script := pkgPinSteps(restricted, mgr, pinNames(pins, false), pinNames(pins, true), apply)
 	if !restricted {
 		return script
 	}
 	return helperCurrentStep(true) + "\n" + script
 }
 
+// holdPinsFirst setzt die Pins auf dem Ziel, bevor script läuft: Sie stehen sonst
+// nur in LCMs Datenbank, und der Lauf höbe das Paket trotzdem an. Gelingt das
+// nicht, läuft script nicht. Ohne Versions-Pin bleibt es unverändert; apk kennt
+// kein Festhalten (siehe upgradeWithPins).
+func holdPinsFirst(restricted bool, mgr string, pins []domain.PackagePin, script string) string {
+	if len(pinNames(pins, true)) == 0 || pkgFamily(mgr) == pkgApk {
+		return script
+	}
+	return packageLockWait(mgr) + "(\n" + pinScript(restricted, mgr, pins, false) + "\n) || " +
+		"{ echo 'LCM: die eingefrorenen Versionen liessen sich nicht festhalten - es wurde nichts aktualisiert' >&2; exit 1; }\n" +
+		besideHolds(mgr, pinNames(pins, true), script)
+}
+
+// pacmanWhyFunc definiert lcm_pacman_why "<Pins>": Es nennt die Pins als Ursache,
+// wenn sich das System mit ihnen nicht aktualisieren lässt, ohne sie aber schon.
+const pacmanWhyFunc = `lcm_pacman_why() {
+  LC_ALL=C pacman -Su --print --noconfirm 2>&1 | grep -q 'could not satisfy dependencies' || return 0
+  __conf=$(mktemp) || return 0
+  sed '\#^Include = ` + pacmanPinFile + `$#d' /etc/pacman.conf >"$__conf"
+  pacman --config "$__conf" -Su --print --noconfirm >/dev/null 2>&1 &&
+    echo "LCM: wegen der eingefrorenen Versionen ($1) laesst sich dieses System nicht aktualisieren - Arch unterstuetzt keine Teil-Updates. Gib die Version frei, damit Updates wieder laufen." >&2
+  rm -f "$__conf"
+}
+`
+
+// besideHolds passt script daran an, dass daneben Pakete festgehalten sind.
+func besideHolds(mgr string, hold []string, script string) string {
+	switch pkgFamily(mgr) {
+	case pkgDnf:
+		// Sonst verwirft dnf4 (best=True) den ganzen Lauf, sobald ein Update am
+		// gesperrten Paket hängt, statt nur dieses auszulassen.
+		upgrade := dnfBin(mgr) + " -y --refresh upgrade"
+		return strings.ReplaceAll(script, upgrade, upgrade+" --setopt=best=False")
+	case pkgPacman:
+		return pacmanWhyFunc + "(\n" + script + "\n) || { lcm_rc=$?; lcm_pacman_why " +
+			shellQuote(strings.Join(hold, ", ")) + "; (exit $lcm_rc); }"
+	}
+	return script
+}
+
+// upgradeWithPins ist holdPinsFirst für Läufe über alle Pakete. Bei apk lässt
+// der Lauf selbst die eingefrorenen Pakete aus.
+func upgradeWithPins(restricted bool, mgr string, pins []domain.PackagePin, script string) string {
+	hold := pinNames(pins, true)
+	if len(hold) > 0 && pkgFamily(mgr) == pkgApk {
+		return apkUpgradeIgnoring(hold)
+	}
+	return holdPinsFirst(restricted, mgr, pins, script)
+}
+
+// apkUpgradeIgnoring aktualisiert alles außer den Paketen, auf die hold passt.
+// Ohne lesbaren Bestand läuft nichts - die Ausnahmen blieben sonst leer.
+func apkUpgradeIgnoring(hold []string) string {
+	return "( set -f\n" + pinMatchFunc +
+		"installed=$(apk info) || exit 1\n" +
+		"frozen=$(printf '%s\\n' $installed | pin_match " + shellQuote(strings.Join(hold, " ")) + ")\n" +
+		"[ -z \"$frozen\" ] || echo \"LCM: eingefroren, wird nicht aktualisiert:\" $frozen\n" +
+		"apk update && apk upgrade --ignore $frozen )"
+}
+
 // pkgPinSteps waehlt die Schritte der Paketverwaltung mgr.
-func pkgPinSteps(restricted bool, mgr string, noRemove, hold []string) string {
+func pkgPinSteps(restricted bool, mgr string, noRemove, hold []string, apply bool) string {
 	switch pkgFamily(mgr) {
 	case pkgApt:
-		return pinRootStep(restricted, pkgApt, noRemove, hold)
+		return pinRootStep(restricted, pkgApt, noRemove, hold, apply)
 	case pkgDnf:
-		return dnfPinScript(restricted, mgr, noRemove, hold)
+		return dnfPinScript(restricted, mgr, noRemove, hold, apply)
 	case pkgZypper:
-		return zypperPinScript(restricted, noRemove, hold)
+		return zypperPinScript(restricted, noRemove, hold, apply)
 	case pkgPacman:
-		return pinRootStep(restricted, pkgPacman, noRemove, hold)
+		return pinRootStep(restricted, pkgPacman, noRemove, hold, apply)
 	case pkgApk:
-		return apkPinScript(restricted, noRemove, hold)
+		return apkPinScript(restricted, noRemove, hold, apply)
 	}
 	return "echo 'LCM: Paket-Pins werden fuer diese Paketverwaltung nicht unterstuetzt'"
 }
@@ -134,16 +211,19 @@ func pkgPinSteps(restricted bool, mgr string, noRemove, hold []string) string {
 //     Admin-Hold. Er bleibt und wird NICHT als LCMs vermerkt - sonst gaebe ein
 //     spaeteres Entfernen des Pins den Hold des Admins frei.
 //
-// Uebergang: Fehlt die Zustandsdatei (erster Abgleich nach dem Update), gibt
-// LCM nichts frei und uebernimmt nur die Holds, die auf einen heutigen Pin
-// passen - die hat die alte Fassung bei jedem Abgleich selbst gesetzt.
+// Uebergang: Fehlt die Zustandsdatei, gibt LCM nichts frei. „Anwenden" und
+// Aufraeumen ($APPLY) uebernehmen die Holds, die auf einen heutigen Pin passen -
+// die hat die alte Fassung bei jedem Abgleich selbst gesetzt. Vor einem Update
+// gelten sie als die des Admins: Er haelt Pakete auch ohne LCM, und gefragt hat
+// hier niemand. Dort haelt auch ein gescheitertes Loesen nichts auf - nur das
+// eine Paket bleibt stehen.
 // Die Datei wird danach immer geschrieben, auch leer: Ihr Fehlen bedeutet
 // "noch nie abgeglichen".
 const pinHoldSync = `state=` + pinHoldState + `
 rc=0
 held=" $(pin_held 2>/dev/null | tr '\n' ' ') "
 owned=; seed=
-if [ -f "$state" ]; then owned=$(tr '\n' ' ' < "$state"); else seed=1; fi
+if [ -f "$state" ]; then owned=$(tr '\n' ' ' < "$state"); else seed=$APPLY; fi
 want=
 if [ -n "$HOLD" ]; then
   for p in $(pin_installed 2>/dev/null | sort -u | pin_match "$HOLD"); do want="$want $p"; done
@@ -166,7 +246,7 @@ for p in $owned; do
 done
 if [ -n "$release" ]; then
   if pin_unhold $release; then echo "LCM: Holds geloest:$release"
-  else rc=1; mine="$mine $release"; echo "LCM: Holds loesen fehlgeschlagen:$release" >&2; fi
+  else [ -z "$APPLY" ] || rc=1; mine="$mine $release"; echo "LCM: Holds loesen fehlgeschlagen:$release" >&2; fi
 fi
 if [ -n "$add" ]; then
   mine="$mine $add"
@@ -185,7 +265,8 @@ install -d -m 755 "${state%/*}" &&
 exit "$rc"`
 
 // Root-Schritte der Pin-Skripte. Es gibt sie einmal, mit den Pin-Listen als
-// Shell-Variablen $NOREMOVE und $HOLD (Leerzeichen-getrennte Muster):
+// Shell-Variablen $NOREMOVE und $HOLD (Leerzeichen-getrennte Muster) und
+// $APPLY (leer im Vorlauf eines Updates):
 // im Voll-Modus setzt LCM die Variablen vor den Rumpf, im eingeschraenkten Modus
 // traegt der Helper (package-pins) denselben Rumpf und setzt sie aus seinen
 // geprueften Parametern. Die Muster duerfen `*` enthalten - set -f verhindert,
@@ -196,6 +277,8 @@ const (
 	// `apt-mark hold` friert die Version ein. Die Muster werden zu verankerten
 	// Regexen: Namen duerfen nur [A-Za-z0-9._+-] enthalten, also sind `.` und
 	// `+` die einzigen zu maskierenden Zeichen. dpkg-Namen sind immer klein.
+	// dpkg nennt auch Entferntes (config-files): Ohne Quelle laesst apt-mark
+	// es nicht halten, und damit liefe kein Update mehr.
 	pinAptBody = pinBodyHead + `install -d -m 755 /etc/apt/apt.conf.d
 if [ -z "$NOREMOVE" ]; then
   rm -f ` + aptPinFile + `
@@ -210,7 +293,7 @@ else
   set -- $NOREMOVE
   echo "LCM: $# Paket-Muster vor autoremove geschuetzt (` + aptPinFile + `)"
 fi
-pin_installed() { dpkg-query -W -f '${Package}\n'; }
+pin_installed() { dpkg-query -W -f '${db:Status-Status} ${Package}\n' | awk '$1 != "config-files" && $1 != "not-installed" {print $2}'; }
 pin_held() { apt-mark showhold; }
 pin_hold() { apt-mark hold "$@"; }
 pin_unhold() { apt-mark unhold "$@"; }
@@ -258,7 +341,7 @@ pin_unhold() { zypper --non-interactive removelock "$@"; }
 	// nicht. pin_held nennt deshalb die Eintraege der Zustandsdatei - fremde
 	// Holds kann LCM hier nicht sehen und gibt sie damit auch nie frei.
 	pinApkBody = pinBodyHead + `if ! apk hold --help >/dev/null 2>&1; then
-  [ -z "$HOLD" ] || echo 'LCM: dieses apk kennt kein hold - die Versions-Fixierung wurde NICHT gesetzt'
+  [ -z "$HOLD" ] || echo 'LCM: apk kennt kein hold - Updates aller Pakete ueber LCM lassen eingefrorene aus'
   exit 0
 fi
 pin_installed() { apk info; }
@@ -313,11 +396,15 @@ var pinRootBodies = map[string]string{
 
 // pinRootStep liefert den Root-Schritt der Paketverwaltung kind: im Voll-Modus
 // den Rumpf samt Variablen, im eingeschraenkten Modus den Helper-Aufruf.
-func pinRootStep(restricted bool, kind string, noRemove, hold []string) string {
-	if restricted {
-		return helperCmd("package-pins", kind, pinCSV(noRemove), pinCSV(hold))
+func pinRootStep(restricted bool, kind string, noRemove, hold []string, apply bool) string {
+	mode, flag := "update", ""
+	if apply {
+		mode, flag = "apply", "1"
 	}
-	return shellVars("NOREMOVE", strings.Join(noRemove, " "), "HOLD", strings.Join(hold, " ")) + pinRootBodies[kind]
+	if restricted {
+		return helperCmd("package-pins", kind, pinCSV(noRemove), pinCSV(hold), mode)
+	}
+	return shellVars("NOREMOVE", strings.Join(noRemove, " "), "HOLD", strings.Join(hold, " "), "APPLY", flag) + pinRootBodies[kind]
 }
 
 // pinCSV ist die Helper-Schreibweise einer Pin-Liste ("-" = leer).
@@ -334,14 +421,14 @@ func pinCSV(names []string) string {
 //
 // Hinweis: Wie viele Kernel dnf behaelt, steuert zusaetzlich installonly_limit
 // in dnf.conf (Standard 3) - der Pin wirkt ergaenzend.
-func dnfPinScript(restricted bool, mgr string, noRemove, hold []string) string {
+func dnfPinScript(restricted bool, mgr string, noRemove, hold []string, apply bool) string {
 	bin := dnfBin(mgr)
 	var steps []string
 	if len(hold) > 0 {
 		steps = append(steps,
 			bin+" -y install 'dnf-command(versionlock)' >/dev/null 2>&1 || "+bin+" -y install python3-dnf-plugin-versionlock >/dev/null 2>&1 || true")
 	}
-	steps = append(steps, pinRootStep(restricted, pkgDnf, noRemove, hold))
+	steps = append(steps, pinRootStep(restricted, pkgDnf, noRemove, hold, apply))
 	return strings.Join(steps, "\n")
 }
 
@@ -355,13 +442,13 @@ func dnfPinScript(restricted bool, mgr string, noRemove, hold []string) string {
 //
 // Das ist die ehrliche Abbildung: Wir behaupten keinen Schutz, den zypper in
 // dieser Form nicht kennt.
-func zypperPinScript(restricted bool, noRemove, hold []string) string {
+func zypperPinScript(restricted bool, noRemove, hold []string, apply bool) string {
 	var steps []string
 	if len(noRemove) > 0 {
 		steps = append(steps, fmt.Sprintf(
 			"echo 'LCM: %d Schutz-Pins werden bei zypper beim Aufraeumen ausgespart (zypper kennt keine reine Entfernsperre)'", len(noRemove)))
 	}
-	steps = append(steps, pinRootStep(restricted, pkgZypper, noRemove, hold))
+	steps = append(steps, pinRootStep(restricted, pkgZypper, noRemove, hold, apply))
 	return strings.Join(steps, "\n")
 }
 
@@ -369,13 +456,13 @@ func zypperPinScript(restricted bool, noRemove, hold []string) string {
 // beim gezielten Deinstallieren), eine reine Entfernsperre gibt es daher nicht.
 // Fuer Hold kennt apk-tools ab 2.14 `apk hold`; aeltere Versionen nicht -
 // dann sagt der Root-Schritt das offen, statt Schutz zu behaupten.
-func apkPinScript(restricted bool, noRemove, hold []string) string {
+func apkPinScript(restricted bool, noRemove, hold []string, apply bool) string {
 	var steps []string
 	if len(noRemove) > 0 {
 		steps = append(steps, fmt.Sprintf(
 			"echo 'LCM: apk kennt keinen Autoremove und damit keine Entfernsperre - die %d Schutz-Pins bleiben ohne Wirkung'", len(noRemove)))
 	}
-	steps = append(steps, pinRootStep(restricted, pkgApk, noRemove, hold))
+	steps = append(steps, pinRootStep(restricted, pkgApk, noRemove, hold, apply))
 	return strings.Join(steps, "\n")
 }
 
@@ -387,6 +474,10 @@ func apkPinScript(restricted bool, noRemove, hold []string) string {
 // stattdessen um die geschuetzten Pakete gekuerzt.
 func pkgAutoremoveScriptWithPins(mgr string, pins []domain.PackagePin) string {
 	noRemove := pinNames(pins, false)
+	if pkgFamily(mgr) == pkgZypper {
+		// Ein gesperrtes Paket ließe zypper den ganzen Aufräum-Lauf verwerfen.
+		noRemove = slices.Concat(noRemove, pinNames(pins, true))
+	}
 	base := pkgAutoremoveScript(mgr)
 	if len(noRemove) == 0 {
 		return base
