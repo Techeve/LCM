@@ -107,7 +107,9 @@ umgeht die Sperre also nicht.
 
 Fehlversuche werden auf **zwei** Schlüsseln gleichzeitig gezählt:
 
-- **pro Client-IP** (Schwelle 5) - stoppt schnelles Durchprobieren von einer Quelle;
+- **pro Client-IP** (Schwelle 5) - stoppt schnelles Durchprobieren von einer Quelle.
+  Bei IPv6 zählt zusätzlich das `/64` (Schwelle 15), weil ein Anschluss dort sehr viele
+  Adressen hat;
 - **pro Konto** (Schwelle 15) - stoppt Password-Spraying, das über viele IPs
   verteilt wird und die IP-Sperre gezielt unterläuft. Die höhere Schwelle und die
   gedeckelte Sperrdauer verhindern, dass ein Angreifer ein fremdes Konto billig
@@ -213,8 +215,10 @@ das gilt für beide Wege. Ebenso enden die Sitzungen bei Deaktivierung und Rolle
 **WebSockets.** Der Browser kann an einem WebSocket keine Kopfzeile setzen. Der
 Ereigniskanal (`GET /api/v1/events`) und die Konsole verbinden deshalb mit einer
 **Einmal-Fahrkarte** (`POST /api/v1/events/ticket` bzw. `.../terminal/ticket`): 30
-Sekunden gültig, genau einmal, an Benutzer und Sitzung (Konsole: Server und
-Client-Adresse) gebunden. Der Ereigniskanal prüft die Sitzung weiter im Takt (ohne sie
+Sekunden gültig, genau einmal, an Benutzer und Sitzung gebunden, bei der Konsole auch an
+den Server. Bei `cookie` verlangt die Konsole beim Verbinden zusätzlich das Cookie derselben
+Sitzung. An die Client-Adresse ist keine Fahrkarte gebunden, sie kann zwischen IPv4 und IPv6
+wechseln. Der Ereigniskanal prüft die Sitzung weiter im Takt (ohne sie
 zu verlängern), begrenzt die Verbindungen je Sitzung, prüft den Origin und schließt bei
 Abmeldung - für beide Wege gleich. Skripte verbinden mit `X-API-Key`. Das Zugriffsprotokoll
 schwärzt den Wert von `ticket`.

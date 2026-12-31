@@ -25,7 +25,7 @@ Der Proxy ergänzt, er ersetzt nichts. Unabhängig von ihm gilt:
 
 | Schutz | in LCM |
 |---|---|
-| Anmelde-Bremse | 5 Fehlversuche je Client-IP, 15 je Konto, wachsende Sperre bis 15 min; TOTP-Codes gelten genau einmal |
+| Anmelde-Bremse | 5 Fehlversuche je Client-IP, 15 je IPv6-Netz (`/64`), 15 je Konto, wachsende Sperre bis 15 min; TOTP-Codes gelten genau einmal |
 | Rumpf-Budget | 1 MiB je Anfrage, 64 MiB nur für den Backup-Upload - geprüft an der Kopfzeile, bevor der Rumpf gelesen wird |
 | Passwortlänge beim Login | über 1024 Bytes wird gar nicht erst gehasht |
 | Sicherheits-Header | CSP, HSTS, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` auf der API |

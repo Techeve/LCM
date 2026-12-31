@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -122,7 +123,7 @@ func (s *Server) Prepare(enabled bool, host string, port int, useTLS bool) (comm
 		}
 		useTLS = false
 	}
-	newAddr := fmt.Sprintf("%s:%d", host, port)
+	newAddr := net.JoinHostPort(host, strconv.Itoa(port))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

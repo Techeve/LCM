@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ const (
 	// kann (Account-Lockout-DoS). Die Sperre ist zudem auf loginLockoutMax
 	// gedeckelt und zerfällt.
 	maxAccountFails = 15
+	// maxNetworkFails ist die Schwelle eines IPv6-/64 (siehe sourceLimits).
+	maxNetworkFails = 15
 	// loginSweepInterval: so oft räumt der Guard höchstens auf (sweepLocked).
 	loginSweepInterval = time.Minute
 )
@@ -64,6 +67,29 @@ func newLoginGuard() *loginGuard {
 }
 
 func guardKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// guardLimit ist ein Sperrschlüssel mit seiner Schwelle.
+type guardLimit struct {
+	key       string
+	threshold int
+}
+
+// sourceLimits sind die Zähler einer Client-Adresse. Ein IPv6-Anschluss hat ein
+// ganzes /64 und könnte je Versuch die Adresse wechseln, deshalb zählt dort auch
+// das Netz. Dessen Schwelle liegt höher: Fünf Vertipper eines Geräts sollen
+// nicht alle anderen im selben Netz aussperren.
+func sourceLimits(prefix, clientIP string) []guardLimit {
+	limits := []guardLimit{{prefix + clientIP, maxLoginFails}}
+	addr, err := netip.ParseAddr(clientIP)
+	if err != nil || !addr.Is6() || addr.Is4In6() {
+		return limits
+	}
+	network, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return limits
+	}
+	return append(limits, guardLimit{prefix + network.String(), maxNetworkFails})
+}
 
 // totpGuardKey ist der kontobezogene Sperrschlüssel für TOTP-Codeprüfungen.
 // Bewusst EIN gemeinsamer Schlüssel für alle Stellen, die einen Code prüfen
@@ -128,6 +154,25 @@ func (g *loginGuard) beginAttempt(key string, threshold int) (bool, time.Duratio
 	}
 	g.recordFailLocked(key, threshold)
 	return false, 0
+}
+
+// beginAll zählt den Versuch auf allen Schlüsseln. Ist einer gesperrt, zählt er
+// auf keinem: Eine gesperrte Adresse füllte sonst den Zähler ihres Netzes.
+func (g *loginGuard) beginAll(limits []guardLimit) (bool, time.Duration) {
+	for i, l := range limits {
+		if locked, retry := g.beginAttempt(l.key, l.threshold); locked {
+			g.uncountAll(limits[:i])
+			return true, retry
+		}
+	}
+	return false, 0
+}
+
+// uncountAll nimmt den Versuch auf allen Schlüsseln zurück (siehe uncount).
+func (g *loginGuard) uncountAll(limits []guardLimit) {
+	for _, l := range limits {
+		g.uncount(l.key, l.threshold)
+	}
 }
 
 // fail verbucht einen Fehlversuch und verhängt ab maxLoginFails eine

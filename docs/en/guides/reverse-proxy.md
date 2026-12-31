@@ -24,7 +24,7 @@ The proxy complements, it does not replace. Regardless of it:
 
 | Protection | in LCM |
 |---|---|
-| Login throttling | 5 failures per client IP, 15 per account, growing lockout up to 15 min; TOTP codes are valid exactly once |
+| Login throttling | 5 failures per client IP, 15 per IPv6 network (`/64`), 15 per account, growing lockout up to 15 min; TOTP codes are valid exactly once |
 | Body budget | 1 MiB per request, 64 MiB only for the backup upload - checked on the headers, before the body is read |
 | Password length at login | anything above 1024 bytes is not even hashed |
 | Security headers | CSP, HSTS, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store` on the API |

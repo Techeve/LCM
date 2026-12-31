@@ -71,8 +71,7 @@ func (ctrl *AuthController) RequestPasswordReset(c fiber.Ctx) error {
 		return err
 	}
 	// Prüfen und Zählen in einem Schritt (kein Race zwischen beidem).
-	key := "pwreset:" + ctrl.clientIP(c)
-	if locked, retry := ctrl.guard.beginAttempt(key, maxLoginFails); locked {
+	if locked, retry := ctrl.guard.beginAll(sourceLimits("pwreset:", ctrl.clientIP(c))); locked {
 		c.Set("Retry-After", retryAfterSeconds(retry))
 		return apierr.TooManyRequests
 	}
@@ -190,7 +189,8 @@ func (ctrl *AuthController) Login(c fiber.Ctx) error {
 	}
 
 	// Brute-Force-Schutz auf ZWEI Schlüsseln gleichzeitig:
-	//   - pro Client-IP: stoppt schnelles Durchprobieren von einer Quelle.
+	//   - pro Client-IP, bei IPv6 auch pro /64: stoppt schnelles
+	//     Durchprobieren von einer Quelle (siehe sourceLimits).
 	//   - pro KONTO: stoppt Password-Spraying, das über viele IPs verteilt
 	//     wird und die IP-Sperre damit gezielt unterläuft.
 	// Die Kontoschwelle liegt höher (maxAccountFails) und die Sperre ist
@@ -200,9 +200,9 @@ func (ctrl *AuthController) Login(c fiber.Ctx) error {
 	// Die Client-IP kommt aus middlewares.ClientIP - hinter einem Reverse-Proxy
 	// wäre die rohe Peer-Adresse für ALLE Clients dieselbe, fünf Fehlversuche
 	// hätten dann die Anmeldung der gesamten Installation gesperrt.
-	ipKey := "ip:" + ctrl.clientIP(c)
+	source := sourceLimits("ip:", ctrl.clientIP(c))
 	userKey := "user:" + req.Username
-	if locked, retry := ctrl.guard.beginAttempt(ipKey, maxLoginFails); locked {
+	if locked, retry := ctrl.guard.beginAll(source); locked {
 		return ctrl.loginLocked(c, retry, req.Username)
 	}
 	if locked, retry := ctrl.guard.beginAttempt(userKey, maxAccountFails); locked {
@@ -215,7 +215,7 @@ func (ctrl *AuthController) Login(c fiber.Ctx) error {
 		user, err = ctrl.auth.VerifyPassword(req.Username, req.Password)
 	}) != nil {
 		// Abgewiesen, bevor etwas berechnet wurde: kein Fehlversuch.
-		ctrl.guard.uncount(ipKey, maxLoginFails)
+		ctrl.guard.uncountAll(source)
 		ctrl.guard.uncount(userKey, maxAccountFails)
 		return middlewares.PasswordBusy(c)
 	}
@@ -229,7 +229,7 @@ func (ctrl *AuthController) Login(c fiber.Ctx) error {
 	}
 	// Den Adress-Zähler NICHT leeren: Mit einem gültigen Konto ließe er sich
 	// sonst nach jedem Rateversuch an einem fremden Konto zurücksetzen.
-	ctrl.guard.uncount(ipKey, maxLoginFails)
+	ctrl.guard.uncountAll(source)
 	ctrl.guard.reset(userKey)
 
 	if user.TOTPEnabled {

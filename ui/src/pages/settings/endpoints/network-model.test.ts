@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../../lib/api';
-import { MAX_NETWORK_ENTRIES, formatNetworks, isNetworkEntry, networkFailure, networkProblem, parseNetworks, sameNetworks } from './network-model';
+import { MAX_NETWORK_ENTRIES, formatNetworks, isNetworkEntry, missingFamily, networkFailure, networkProblem, parseNetworks, sameNetworks } from './network-model';
 
 describe('Netzliste', () => {
   it('trennt nach Zeilen, Kommas und Leerzeichen und entfernt Doppelte', () => {
@@ -20,6 +20,15 @@ describe('Netzliste', () => {
     const many = Array.from({ length: MAX_NETWORK_ENTRIES + 1 }, (_, i) => `10.0.${Math.floor(i / 256)}.${i % 256}`);
     expect(networkProblem(many)).toEqual({ kind: 'tooMany' });
     expect(networkProblem(many.slice(0, MAX_NETWORK_ENTRIES))).toBeNull();
+  });
+
+  it('erkennt, welche Adressart ganz fehlt', () => {
+    expect(missingFamily(['10.0.0.0/8', '192.168.1.5'])).toBe('IPv6');
+    expect(missingFamily(['10.0.0.0/8', 'localhost'])).toBe('IPv6');
+    expect(missingFamily(['2001:db8::/32'])).toBe('IPv4');
+    expect(missingFamily(['10.0.0.0/8', 'fd00::/8'])).toBeNull();
+    expect(missingFamily(['192.0.2.0/24', 'Private'])).toBeNull();
+    for (const list of [[], ['localhost'], ['kaputt']]) expect(missingFamily(list)).toBeNull();
   });
 
   it('vergleicht Listen in ihrer Reihenfolge', () => {

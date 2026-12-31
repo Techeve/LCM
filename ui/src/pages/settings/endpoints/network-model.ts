@@ -2,7 +2,7 @@
 
 import type { AgentPeer } from '../../../api/endpoints';
 import { ApiError } from '../../../lib/api';
-import { isIP, isIPv4, splitList } from '../../../lib/validate';
+import { isIP, isIPv4, isIPv6, splitList } from '../../../lib/validate';
 
 /** Obergrenze des Servers (netfilter.MaxNetworkEntries). */
 export const MAX_NETWORK_ENTRIES = 64;
@@ -39,6 +39,19 @@ export function networkProblem(entries: string[]): NetworkProblem | null {
   const invalid = entries.filter((entry) => !isNetworkEntry(entry));
   if (invalid.length > 0) return { kind: 'invalid', entries: invalid };
   return entries.length > MAX_NETWORK_ENTRIES ? { kind: 'tooMany' } : null;
+}
+
+/**
+ * Die Adressart, die in einer Liste ganz fehlt. Ein Browser oder Agent wählt den Weg über IPv4 oder IPv6 je Verbindung
+ * und käme über die fehlende nicht herein. `private` deckt beide ab, eine leere Liste erlaubt alles.
+ */
+export function missingFamily(entries: string[]): 'IPv4' | 'IPv6' | null {
+  if (entries.some((entry) => entry.toLowerCase() === 'private')) return null;
+  const addresses = entries.map((entry) => entry.split('/')[0]!);
+  const v4 = addresses.some(isIPv4);
+  const v6 = addresses.some(isIPv6);
+  if (v4 === v6) return null;
+  return v4 ? 'IPv6' : 'IPv4';
 }
 
 export function sameNetworks(a: string[], b: string[]): boolean {

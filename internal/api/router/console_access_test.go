@@ -92,7 +92,7 @@ func setRecheckInterval(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { services.TerminalRecheckInterval = before })
 }
 
-func startConsoleStage(t *testing.T) *consoleStage {
+func startConsoleStage(t *testing.T, opts ...func(*router.Deps)) *consoleStage {
 	t.Helper()
 	s := &consoleStage{dialer: &shellDialer{FakeDialer: sshx.NewFakeDialer()}}
 	cipher, err := crypto.NewCipher(crypto.GenerateKey())
@@ -106,6 +106,9 @@ func startConsoleStage(t *testing.T) *consoleStage {
 		d.Servers = s.servers
 		d.Groups = services.NewGroupService(repositories.NewGroupRepository(db), repositories.NewServerRepository(db),
 			d.Audit, d.Scheduler.Reload).WithUsers(repositories.NewUserRepository(db))
+		for _, opt := range opts {
+			opt(d)
+		}
 	})
 	s.serverID = s.addServer(t, cipher)
 	s.admin = loginToken(t, s.app, "admin", "test-admin-passwort")
@@ -205,15 +208,21 @@ func (s *consoleStage) serverPath() string {
 	return "/api/v1/servers/" + strconv.FormatUint(uint64(s.serverID), 10)
 }
 
-// ticket holt die Fahrkarte über den Listener: Sie ist an die Client-Adresse
-// gebunden.
 func (s *consoleStage) ticket(t *testing.T, auth authHeader) string {
+	t.Helper()
+	header := http.Header{}
+	header.Set(auth.name, auth.value)
+	return s.ticketWith(t, header)
+}
+
+// ticketWith holt die Fahrkarte mit diesen Kopfzeilen über den Listener.
+func (s *consoleStage) ticketWith(t *testing.T, header http.Header) string {
 	t.Helper()
 	req, err := http.NewRequest("POST", "http://"+s.host+s.serverPath()+"/terminal/ticket", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set(auth.name, auth.value)
+	req.Header = header
 	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +236,11 @@ func (s *consoleStage) ticket(t *testing.T, auth authHeader) string {
 }
 
 func (s *consoleStage) dial(ticket string) (*websocket.Conn, *http.Response, error) {
-	return websocket.DefaultDialer.Dial("ws://"+s.host+s.serverPath()+"/terminal?ticket="+ticket, nil)
+	return s.dialWith(ticket, nil)
+}
+
+func (s *consoleStage) dialWith(ticket string, header http.Header) (*websocket.Conn, *http.Response, error) {
+	return websocket.DefaultDialer.Dial("ws://"+s.host+s.serverPath()+"/terminal?ticket="+ticket, header)
 }
 
 // openConsole ist eine offene Konsole aus Sicht des Browsers.

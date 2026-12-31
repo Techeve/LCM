@@ -1912,6 +1912,7 @@
           "other": "Networks saved, {count} agents disconnected"
         },
         "lockoutHelp": "Add your address or the network it is in to the list.",
+        "missingFamily": "The list contains no {family} address. Anyone who reaches LCM over {family} is rejected. If LCM is also reachable over {family}, add that network too.",
         "agentsDialog": {
           "heading": "Connected agents will be disconnected",
           "message": {
