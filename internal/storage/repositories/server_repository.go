@@ -38,6 +38,32 @@ func (r *ServerRepository) Update(server *domain.Server) error {
 	return r.db.Omit("SystemUsersPending").Save(server).Error
 }
 
+// UpdateSelected speichert nur die genannten Felder des Datensatzes,
+// verschlüsselte wie Update. Was andere inzwischen geschrieben haben, bleibt.
+func (r *ServerRepository) UpdateSelected(server *domain.Server, fields []string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return r.db.Model(server).Select(fields).Updates(server).Error
+}
+
+// UpdateHoldingSystemUsers ist Update und verlangt im selben Zug die Freigabe
+// der System-Benutzer erneut; held meldet, ob sie bis eben erteilt war. Ein
+// früher gelesener Stand zählt nicht: Ein Admin kann sie inzwischen erteilt
+// haben. Scheitert das Speichern, bleibt sie, wie sie war.
+func (r *ServerRepository) UpdateHoldingSystemUsers(server *domain.Server) (held bool, err error) {
+	err = r.db.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&domain.Server{}).Where("id = ? AND system_users_pending = ?", server.ID, false).
+			Update("system_users_pending", true)
+		if result.Error != nil {
+			return result.Error
+		}
+		held = result.RowsAffected > 0
+		return NewServerRepository(tx).Update(server)
+	})
+	return held, err
+}
+
 // UpdateFields aktualisiert einzelne Spalten (z.B. Health-Check-Ergebnis),
 // ohne konkurrierende Änderungen anderer Felder zu überschreiben.
 func (r *ServerRepository) UpdateFields(id uint, fields map[string]any) error {

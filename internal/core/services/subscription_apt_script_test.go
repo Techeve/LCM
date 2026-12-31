@@ -324,6 +324,56 @@ func TestEnterpriseWechselRollbackStelltDeb822Wieder(t *testing.T) {
 	}
 }
 
+// TestEnterpriseFehlschlagBehaeltBisherigenZugang: läuft der Wechsel erneut und
+// scheitert die Prüfung - abgelehnt oder durch ein Signal abgebrochen -, bleibt
+// der funktionierende Enterprise-Stand, und es bleibt keine Kopie der
+// Zugangsdatei liegen.
+func TestEnterpriseFehlschlagBehaeltBisherigenZugang(t *testing.T) {
+	for _, tc := range []struct{ name, onUpdate string }{
+		{"abgelehnt", "exit 1"},
+		{"abgebrochen", "kill -TERM $PPID; exit 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := newAptSandbox(t)
+			sb.write(t, sb.paths.ComSources, deb822Community)
+			sb.stubApt(t, 0)
+			old := map[string]string{
+				sb.paths.Auth: "machine alt\n",
+				sb.paths.Ent:  "deb https://alt.example enterprise main\n",
+				sb.paths.Pref: "alte regel\n",
+			}
+			for path, content := range old {
+				sb.write(t, path, content)
+			}
+			if err := os.Chmod(sb.paths.Auth, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stub := "#!/bin/sh\n[ \"$1\" = update ] || exit 0\n" + tc.onUpdate + "\n"
+			if err := os.WriteFile(filepath.Join(sb.bin, "apt-get"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := sb.run(t, sb.enterprise())
+			if err == nil {
+				t.Fatalf("der job muss scheitern:\n%s", out)
+			}
+			for path, content := range old {
+				if got := sb.read(t, path); got != content {
+					t.Errorf("%s verändert: %q\n%s", filepath.Base(path), got, out)
+				}
+			}
+			if info, err := os.Stat(sb.paths.Auth); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("rechte der zugangsdatei: %v %v", info.Mode(), err)
+			}
+			for _, dir := range []string{"auth.conf.d", "sources.list.d"} {
+				if left, _ := filepath.Glob(filepath.Join(sb.dir, dir, "*.lcm-prev")); len(left) > 0 {
+					t.Errorf("sicherung liegen geblieben: %v", left)
+				}
+			}
+		})
+	}
+}
+
 // TestCommunityRueckweg: der Rückweg muss die Vorrang-Regel entfernen (sie
 // hielte lcm sonst weiterhin vom freien Kanal fern), Zugang und
 // Enterprise-Quelle abbauen und die Community-Quelle unversehrt lassen - auch

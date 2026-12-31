@@ -233,12 +233,13 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"host-apt-channel", "beta", "ftp://x.example"},
 		{"host-apt-channel", "beta", "https://a.example/x;rm"},
 		{"host-apt-channel", "enterprise", "https://r.example/e", "id", b64("geheim")},
-		{"package-pins", "apt", "a;b", "-"},
-		{"package-pins", "apt", "-", "x y"},
-		{"package-pins", "apt", "$(id)", "-"},
-		{"package-pins", "apt", "-nginx", "-"},
-		{"package-pins", "apt", "-o", "-"},
-		{"package-pins", "yum", "-", "-"},
+		{"package-pins", "apt", "a;b", "-", "update"},
+		{"package-pins", "apt", "-", "-", "sonstwas"},
+		{"package-pins", "apt", "-", "x y", "update"},
+		{"package-pins", "apt", "$(id)", "-", "update"},
+		{"package-pins", "apt", "-nginx", "-", "update"},
+		{"package-pins", "apt", "-o", "-", "update"},
+		{"package-pins", "yum", "-", "-", "update"},
 		{"firewall-apply", "nftables", zeilen("flush ruleset")},
 		{"firewall-apply", "nftables", zeilen("table inet lcm\ndelete table inet lcm\ntable inet lcm {\n    chain input {\n        type filter hook input priority 0; policy drop;\n        include \"/etc/shadow\"\n    }\n}")},
 		{"firewall-apply", "nftables", zeilen("table ip nat\n")},
@@ -271,7 +272,7 @@ func TestHelperLehntSchlechteParameterAb(t *testing.T) {
 		{"security-bans", "evil"},
 		// Zeilenumbrüche: grep prüft zeilenweise, eine passende Zeile darf nicht reichen.
 		{"host-apt-channel", "beta", "https://a.example/x\nevil"},
-		{"package-pins", "apt", "nginx\nDPkg::Pre-Invoke {\"x\"};", "-"},
+		{"package-pins", "apt", "nginx\nDPkg::Pre-Invoke {\"x\"};", "-", "update"},
 		{"firewall-port", "allow", "nftables", "22\n23"},
 		{"firewall-apply", "firewalld", "--add-port=22/tcp\n--direct"},
 		{"fail2ban-config", "1.2.3.4\n[sshd]\nactionban = x"},
@@ -444,7 +445,7 @@ func TestPinRuempfeSchreibenDieDateien(t *testing.T) {
 	}
 	marks := filepath.Join(dir, "apt-mark.log")
 	attrappe("apt-mark", `echo "$@" >> `+marks+`; [ "$1" = showhold ] && echo altes-paket; exit 0`)
-	attrappe("dpkg-query", `printf 'bash\nlibstdc++6\nlinux-image-6.1\nnginx\n'`)
+	attrappe("dpkg-query", `printf 'installed %s\n' bash libstdc++6 linux-image-6.1 nginx`)
 	attrappe("rpm", `printf 'bash\nkernel-core\nnginx\n'`)
 	attrappe("dnf", "exit 0")
 	// Eine Datei, auf die das Muster linux-image-* passen würde, läge es als

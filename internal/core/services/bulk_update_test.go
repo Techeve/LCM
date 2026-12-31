@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -41,8 +42,9 @@ func TestBulkUpdateAllServers(t *testing.T) {
 	}
 }
 
-// Das Sammel-Update meldet jeden Schritt als bulk.progress - nur mit Zählern,
-// denn die Meldung geht auch an Benutzer, die einen Teil der Server nicht sehen.
+// Das Sammel-Update meldet jeden Schritt als bulk.progress - nur, ob es läuft:
+// Die Meldung geht auch an Benutzer, die einen Teil der Server nicht sehen, und
+// selbst Zähler verrieten ihnen deren Zahl.
 func TestBulkUpdateMeldetFortschritt(t *testing.T) {
 	env := newTestEnv(t)
 	joinTestServer(t, env, "web01")
@@ -55,7 +57,6 @@ func TestBulkUpdateMeldetFortschritt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var last events.BulkProgressData
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
@@ -63,15 +64,19 @@ func TestBulkUpdateMeldetFortschritt(t *testing.T) {
 			if e.Type != events.TypeBulkProgress {
 				continue // Job-Ereignisse des Updates selbst
 			}
-			last = e.Data.(events.BulkProgressData)
-			if !last.Running {
-				if last.Total != 1 || last.Completed != 1 {
-					t.Errorf("Endstand: %+v", last)
-				}
+			data, err := json.Marshal(e.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch string(data) {
+			case `{"running":true}`:
+				continue
+			case `{"running":false}`:
 				return
 			}
+			t.Fatalf("ereignis verrät mehr als den laufzustand: %s", data)
 		case <-deadline:
-			t.Fatalf("kein Endstand, zuletzt %+v", last)
+			t.Fatal("kein endstand")
 		}
 	}
 }

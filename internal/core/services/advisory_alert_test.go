@@ -3,9 +3,11 @@ package services_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
+	"LCM/internal/storage"
 )
 
 // advisoryAlertEnv rüstet die Alarm-Umgebung mit einer festen Befundliste aus.
@@ -126,5 +128,104 @@ func TestAdvisoryAlertOhneVerdrahtungStill(t *testing.T) {
 	}
 	if !strings.Contains(summary, "0 alarm(e) ausgelöst") {
 		t.Errorf("ohne Verdrahtung darf nichts auslösen: %q", summary)
+	}
+}
+
+// Schadpakete haben eine eigene Sperrfrist: Ein gewöhnlicher Alarm hält sie
+// nicht zurück, und je Art kommt höchstens eine Meldung je Frist.
+func TestAdvisoryAlertMalwareHasOwnCooldown(t *testing.T) {
+	vuln := domain.AdvisoryFinding{AdvisoryID: "CVE-2026-1", Kind: domain.AdvisoryKindVulnerability, Severity: domain.SeverityCritical}
+	malware := domain.AdvisoryFinding{AdvisoryID: "MAL-2026-1", Kind: domain.AdvisoryKindMalware}
+	type step struct {
+		open  []domain.AdvisoryFinding
+		fired bool
+	}
+	cases := map[string][]step{
+		"malware after vulnerability": {
+			{[]domain.AdvisoryFinding{vuln}, true},
+			{[]domain.AdvisoryFinding{vuln, malware}, true},
+			{[]domain.AdvisoryFinding{vuln, malware}, false},
+			{[]domain.AdvisoryFinding{vuln}, false},
+		},
+		"vulnerability after malware": {
+			{[]domain.AdvisoryFinding{vuln, malware}, true},
+			{[]domain.AdvisoryFinding{vuln, malware}, false},
+			{[]domain.AdvisoryFinding{vuln}, true},
+			{[]domain.AdvisoryFinding{vuln}, false},
+		},
+	}
+	for name, steps := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newAlertEnv(t)
+			env.createServer(t, "web01", nil)
+			var open []domain.AdvisoryFinding
+			env.alerts.WithAdvisoryFindings(func(uint) ([]domain.AdvisoryFinding, error) { return open, nil })
+			advisoryCooldownRule(t, env)
+			for i, s := range steps {
+				open = s.open
+				assertFired(t, env, i, s.fired)
+			}
+		})
+	}
+}
+
+// Alarme aus dem Altbestand tragen den Regeltyp als Code. Nach dem Update darf
+// ein schon gemeldetes Schadpaket nicht noch einmal kommen, ein gewöhnlicher
+// Alt-Alarm das Schadpaket aber nicht zurückhalten.
+func TestAdvisoryAlertLegacyEventsAfterUpdate(t *testing.T) {
+	cases := map[string]struct {
+		description string
+		fired       bool
+	}{
+		"legacy malware alert":       {"1 boesartige(s) Paket(e) auf web01 gemeldet", false},
+		"legacy vulnerability alert": {`2 neue(r) Fruehwarn-Befund(e) ab Schwere "high" auf web01`, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			env, server := advisoryAlertEnv(t, domain.AdvisoryFinding{
+				AdvisoryID: "MAL-2026-1", Kind: domain.AdvisoryKindMalware,
+			})
+			advisoryCooldownRule(t, env)
+			rules, err := env.alerts.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := env.alertRepo.CreateEvent(&domain.AlertEvent{
+				CreatedAt: time.Now().Add(-time.Hour), RuleID: rules[0].ID, ServerID: &server.ID,
+				Type: domain.AlertTypeAdvisory, Code: domain.AlertTypeAdvisory, Description: c.description,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Der nächste Start nach dem Update.
+			if err := storage.Migrate(env.db); err != nil {
+				t.Fatal(err)
+			}
+			assertFired(t, env, 0, c.fired)
+		})
+	}
+}
+
+func advisoryCooldownRule(t *testing.T, env *alertEnv) {
+	t.Helper()
+	if _, err := env.alerts.Create(services.AlertRuleInput{
+		Name: "Frühwarnung", Type: domain.AlertTypeAdvisory, Enabled: true,
+		MinSeverity: domain.SeverityHigh, CooldownMinutes: 360,
+	}, "admin"); err != nil {
+		t.Fatalf("Regel anlegen: %v", err)
+	}
+}
+
+func assertFired(t *testing.T, env *alertEnv, step int, fired bool) {
+	t.Helper()
+	summary, err := env.alerts.Evaluate("test")
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	want := "0 alarm(e) ausgelöst"
+	if fired {
+		want = "1 alarm(e) ausgelöst"
+	}
+	if !strings.Contains(summary, want) {
+		t.Errorf("schritt %d: erwartet %q, bekam %q", step, want, summary)
 	}
 }

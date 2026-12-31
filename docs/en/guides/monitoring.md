@@ -481,11 +481,25 @@ Each package manager gets its own mechanism:
 | dnf / yum | `/etc/dnf/protected.d/lcm-package-pins.conf` | `versionlock` (plugin installed on demand) |
 | zypper | no dedicated mechanism - LCM skips the packages during the cleanup run and stops if the chain would take them along (same for pacman) | `zypper addlock` |
 | pacman | `HoldPkg` | `IgnorePkg` |
-| apk | not applicable (apk has no autoremove) | `apk hold`, if the apk version supports it |
+| apk | not applicable (apk has no autoremove) | no hold: updates of all packages leave frozen ones out (`apk upgrade --ignore`) |
 
 The **Apply on the server** button writes the files right away; the cleanup run
 writes them itself before removing anything. Applying is idempotent - pins
 deleted in LCM also disappear on the server.
+
+Freezes are also set on the server before every update run: all packages,
+security updates, single packages, rules and bulk update. If that fails, nothing
+is updated. After deleting a freeze, click **Apply on the server** to release it
+there. On Alpine a targeted update of another package can still pull a frozen
+package along as a dependency. Holds an admin has set by hand
+stay the admin's business before updates.
+
+If an update needs a frozen package in a new version, that update stays behind
+and all others are installed; the job names what is missing (on SUSE these are
+the affected patches). **Arch Linux** does not support partial upgrades: there
+nothing at all is updated in that case until you release the version, and the
+job says so. A frozen package can be removed unless it is also pinned as
+“never remove”.
 
 :::note[Excluded on Proxmox]
 On Proxmox VE/PBS/PMG the feature is disabled: Proxmox manages kernel retention

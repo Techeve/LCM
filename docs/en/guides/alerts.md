@@ -156,6 +156,13 @@ evaluation (every 30&nbsp;minutes) reports again. New rules start with
 **360&nbsp;minutes (6&nbsp;h)** as a visible default value. Triggered alerts land in the **alert history**
 (including delivery status); it is cleaned up after the log retention period.
 
+If delivery fails, LCM tries again with the same alert at most three times: at
+the next evaluation, then no earlier than one and four hours after the alert, and
+only as long as the condition persists and the cooldown is running. A delivery
+that is cut off by an LCM restart counts as failed and is retried the same way.
+Malicious packages reported by the early warning have a cooldown of their own per
+server.
+
 ## Interplay
 
 The alert evaluation uses the same data as the monitoring - among them the

@@ -169,7 +169,8 @@ func pkgRefreshScript(mgr string) string {
 func pkgSecurityUpgradeScript(mgr string) string {
 	switch pkgFamily(mgr) {
 	case pkgDnf:
-		return dnfBin(mgr) + " -y --refresh --security upgrade"
+		// --security steht hinter dem Befehl: dnf5 kennt es davor nicht.
+		return dnfBin(mgr) + " -y --refresh upgrade --security"
 	case pkgZypper:
 		// Erst auffrischen: Ohne das entscheidet zypper allein über seinen
 		// Autorefresh, ob es die Repos neu liest - ein gerade veröffentlichter
@@ -178,8 +179,8 @@ func pkgSecurityUpgradeScript(mgr string) string {
 		//
 		// zypper patch nutzt Sonder-Exitcodes (100 = weitere Patches, 102/103
 		// = Reboot/Restart nötig) - die werten wir als Erfolg.
-		return "zypper --non-interactive refresh >/dev/null 2>&1 || true; " +
-			"zypper --non-interactive patch --category security; rc=$?; " +
+		return "zypper --non-interactive refresh >/dev/null 2>&1 || true; " + zypperSkipStep +
+			"zypper --non-interactive patch --category security $skip; rc=$?; " +
 			"[ $rc -eq 0 -o $rc -eq 100 -o $rc -eq 101 -o $rc -eq 102 -o $rc -eq 103 ] && exit 0 || exit $rc"
 	case pkgPacman, pkgApk:
 		// Kein reiner Security-Kanal → vollständiges Update.
@@ -187,6 +188,39 @@ func pkgSecurityUpgradeScript(mgr string) string {
 	default:
 		return aptSecurityUpgradeScript()
 	}
+}
+
+// zypperSkipStep setzt $skip: Ein Patch, der ein gesperrtes Paket braucht,
+// ließe zypper sonst alle anderen Patches verwerfen.
+const zypperSkipStep = `skip=
+if grep -qs '^solvable_name' /etc/zypp/locks && zypper help patch 2>/dev/null | grep -q -e --skip-not-applicable; then
+  skip=--skip-not-applicable-patches
+  echo 'LCM: es gibt gesperrte Pakete - Patches, die sich deshalb nicht einspielen lassen, werden ausgelassen und unten genannt'
+fi
+`
+
+// zypperBlockedFunc definiert lcm_zypper_blocked: von den genannten Paketen
+// die, für die zypper eine Sperre lösen müsste. Einzeln geprüft wird nur, wenn
+// alle zusammen nicht gehen.
+const zypperBlockedFunc = `lcm_zypper_blocked() {
+  grep -qs '^solvable_name' /etc/zypp/locks || return 0
+  zypper --non-interactive update --dry-run "$@" >/dev/null 2>&1 && return 0
+  for __p in "$@"; do
+    LC_ALL=C zypper --non-interactive update --dry-run "$__p" 2>&1 | grep -q 'remove lock' && echo "$__p"
+  done
+}
+`
+
+// zypperUpgradeChosenScript aktualisiert die genannten Pakete ohne die, die an
+// einer Sperre scheitern - zypper spielte sonst gar nichts ein.
+func zypperUpgradeChosenScript(names []string) string {
+	return "zypper --non-interactive refresh >/dev/null 2>&1 || true\n" +
+		zypperBlockedFunc +
+		"pkgs=" + shellQuote(strings.Join(names, " ")) + "\n" +
+		"blocked=$(lcm_zypper_blocked $pkgs)\n" +
+		skipBlockedStep + "\n" +
+		"[ -n \"$pkgs\" ] || { echo 'LCM: nichts zu aktualisieren'; exit 0; }\n" +
+		"zypper --non-interactive update $pkgs"
 }
 
 // pkgUpgradePackagesScript aktualisiert gezielt die genannten Pakete.
@@ -200,8 +234,7 @@ func pkgUpgradePackagesScript(mgr string, names []string) string {
 		// bereitsteht.
 		return dnfBin(mgr) + " -y --refresh upgrade " + joined
 	case pkgZypper:
-		return "zypper --non-interactive refresh >/dev/null 2>&1 || true; " +
-			"zypper --non-interactive update " + joined
+		return zypperUpgradeChosenScript(names)
 	case pkgPacman:
 		// BEWUSST ohne `-y`: Auf einem Rolling Release ist `pacman -Sy <paket>`
 		// der klassische Weg in ein halb aktualisiertes System - das Paket
@@ -212,7 +245,7 @@ func pkgUpgradePackagesScript(mgr string, names []string) string {
 	case pkgApk:
 		return "apk update && apk add --upgrade " + joined
 	default:
-		return aptUpgradePackagesScript(names)
+		return aptUpgradeChosenScript(names)
 	}
 }
 

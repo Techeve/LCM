@@ -1,6 +1,7 @@
 package services
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -224,7 +225,7 @@ func TestRootLoginPlanAgentOhnePort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(plan.apply, "Port ") {
+	if regexp.MustCompile(`Port \d`).MatchString(plan.apply) {
 		t.Errorf("drop-in setzt einen port: %s", plan.apply)
 	}
 	if !strings.Contains(plan.apply, "PermitRootLogin no") {

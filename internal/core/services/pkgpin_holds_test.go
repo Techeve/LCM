@@ -70,9 +70,13 @@ func (a *holdAttrappe) attrappen() {
 		`add() { for n in "$@"; do grep -qxF -e "$n" "$H" || echo "$n" >> "$H"; done; }` + "\n" +
 		`del() { for n in "$@"; do grep -vxF -e "$n" "$H" > "$H.n"; mv "$H.n" "$H"; done; }` + "\n"
 	bestand := `printf 'admin-tool-x\nbash\nnginx\nredis\n'`
-	a.schreib("dpkg-query", "#!/bin/sh\n"+bestand+"\n", 0o755)
+	// dpkg kennt auch Entferntes mit Restkonfiguration (nginx-rc).
+	a.schreib("dpkg-query", "#!/bin/sh\ncase \"$*\" in *Status-Status*) "+bestand+` | sed 's/^/installed /'
+  echo 'config-files nginx-rc'; echo 'not-installed nginx-gone' ;;
+*) `+bestand+`; echo nginx-rc; echo nginx-gone ;; esac`+"\n", 0o755)
 	a.schreib("rpm", "#!/bin/sh\n"+bestand+"\n", 0o755)
-	a.schreib("apt-mark", kopf+`case "$1" in showhold) cat "$H" ;; hold) shift; add "$@" ;; unhold) shift; del "$@" ;; esac`+"\n", 0o755)
+	a.schreib("apt-mark", kopf+`case "$*" in *nginx-rc*|*nginx-gone*) echo "E: Can't select installed nor candidate version" >&2; exit 100 ;; esac
+case "$1" in showhold) cat "$H" ;; hold) shift; add "$@" ;; unhold) shift; del "$@" ;; esac`+"\n", 0o755)
 	// dnf4-Form der Sperrliste: name-epoch:version-release.*
 	a.schreib("dnf", kopf+`while [ "$#" -gt 0 ]; do case "$1" in -q|-y) shift ;; *) break ;; esac; done
 [ "$1" = versionlock ] || exit 0
@@ -120,7 +124,22 @@ func (a *holdAttrappe) lauf(restricted bool, mgr string, names ...string) string
 	for _, n := range names {
 		pins = append(pins, domain.PackagePin{Name: n, Hold: true})
 	}
-	cmd := exec.Command(a.sh, "-c", pinTestRedirect(pkgPinScript(restricted, mgr, pins), a.dir))
+	return a.ausfuehren(mgr, pkgPinScript(restricted, mgr, pins))
+}
+
+// vorUpdate ist der Abgleich, den ein Update-Lauf vorschaltet.
+func (a *holdAttrappe) vorUpdate(restricted bool, mgr string, names ...string) string {
+	a.t.Helper()
+	var pins []domain.PackagePin
+	for _, n := range names {
+		pins = append(pins, domain.PackagePin{Name: n, Hold: true})
+	}
+	return a.ausfuehren(mgr, holdPinsFirst(restricted, mgr, pins, ":"))
+}
+
+func (a *holdAttrappe) ausfuehren(mgr, script string) string {
+	a.t.Helper()
+	cmd := exec.Command(a.sh, "-c", pinTestRedirect(script, a.dir))
 	cmd.Env = []string{"PATH=" + a.bin + ":/usr/bin:/bin"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -200,6 +219,51 @@ func pinAbgleichSzenario(t *testing.T, restricted bool, mgr string) {
 	}
 	if mgr != pkgApk && !strings.Contains(out, "fremde Holds bleiben unberuehrt: admin-tool-x") {
 		t.Errorf("der fremde Hold sollte im Protokoll stehen:\n%s", out)
+	}
+}
+
+// TestPinAbgleichNurInstallierte: Ein entferntes Paket mit Restkonfiguration
+// lässt sich nicht halten - es darf den Lauf nicht scheitern lassen.
+func TestPinAbgleichNurInstallierte(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		a := newHoldAttrappe(t)
+		a.lauf(restricted, pkgApt, "nginx*")
+		if got := a.holds(); got != "nginx" {
+			t.Errorf("eingeschränkt=%v: Holds %q", restricted, got)
+		}
+	}
+}
+
+// TestPinAbgleichVorUpdateUebernimmtKeineHolds: Ein Update-Lauf trägt keinen
+// vorhandenen Hold als LCMs ein, auch ohne Zustandsdatei. Sonst gäbe das
+// Löschen des Pins den Hold des Admins frei und das Paket liefe mit.
+func TestPinAbgleichVorUpdateUebernimmtKeineHolds(t *testing.T) {
+	for _, restricted := range []bool{false, true} {
+		for _, mgr := range []string{pkgApt, pkgDnf, pkgZypper} {
+			a := newHoldAttrappe(t)
+			a.setHolds("admin-tool-x")
+			a.vorUpdate(restricted, mgr, "admin-tool-x", "bash")
+			if a.holds() != "admin-tool-x,bash" || a.state() != "bash" {
+				t.Errorf("%s eingeschränkt=%v: Holds %q, Zustandsdatei %q", mgr, restricted, a.holds(), a.state())
+			}
+			a.vorUpdate(restricted, mgr, "bash")
+			a.lauf(restricted, mgr, "bash")
+			if got := a.holds(); got != "admin-tool-x,bash" {
+				t.Errorf("%s eingeschränkt=%v: der Hold des Admins ist weg: %q", mgr, restricted, got)
+			}
+		}
+	}
+}
+
+// TestPinAbgleichVorUpdateLoesenHaeltNichtsAuf: Scheitert das Lösen eines
+// Holds, bleibt nur dieses Paket stehen; das Update läuft.
+func TestPinAbgleichVorUpdateLoesenHaeltNichtsAuf(t *testing.T) {
+	a := newHoldAttrappe(t)
+	a.vorUpdate(false, pkgApt, "bash", "redis")
+	a.schreib("apt-mark", "#!/bin/sh\ncase \"$1\" in showhold) cat "+filepath.Join(a.dir, "holds")+" ;; unhold) exit 100 ;; esac\n", 0o755)
+	out := a.vorUpdate(false, pkgApt, "bash")
+	if !strings.Contains(out, "Holds loesen fehlgeschlagen: redis") || a.state() != "bash,redis" {
+		t.Errorf("Zustandsdatei %q:\n%s", a.state(), out)
 	}
 }
 

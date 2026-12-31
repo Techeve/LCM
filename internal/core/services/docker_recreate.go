@@ -2,7 +2,9 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -35,20 +37,24 @@ type inspectedMount struct {
 }
 
 // inspectImageRef liefert den Image-Namen, mit dem der Container erstellt
-// wurde (Config.Image) - leer, wenn er nur eine Image-ID trägt.
-func inspectImageRef(inspectOut string) (string, error) {
+// wurde (Config.Image, leer, wenn er nur eine Image-ID trägt), und ob Docker
+// den Container beim Anhalten löscht (--rm).
+func inspectImageRef(inspectOut string) (ref string, autoRemove bool, err error) {
 	var list []struct {
 		Config struct {
 			Image string `json:"Image"`
 		} `json:"Config"`
+		HostConfig struct {
+			AutoRemove bool `json:"AutoRemove"`
+		} `json:"HostConfig"`
 	}
 	if err := json.Unmarshal([]byte(inspectOut), &list); err != nil {
-		return "", fmt.Errorf("docker inspect nicht lesbar: %w", err)
+		return "", false, fmt.Errorf("docker inspect nicht lesbar: %w", err)
 	}
 	if len(list) != 1 {
-		return "", fmt.Errorf("docker inspect lieferte %d container statt 1", len(list))
+		return "", false, fmt.Errorf("docker inspect lieferte %d container statt 1", len(list))
 	}
-	return list[0].Config.Image, nil
+	return list[0].Config.Image, list[0].HostConfig.AutoRemove, nil
 }
 
 // recreateBody baut den Create-Request (POST /containers/create) aus dem
@@ -66,7 +72,11 @@ func recreateBody(inspectOut, ref string) ([]byte, error) {
 	c := list[0]
 
 	hostConfig := c.HostConfig
-	if mounts := volumeMountsMissingFromBinds(c.HostConfig, c.Mounts); len(mounts) > 0 {
+	mounts, err := recreateMounts(hostConfig, c.Mounts)
+	if err != nil {
+		return nil, err
+	}
+	if len(mounts) > 0 {
 		raw, err := rawJSON(mounts)
 		if err != nil {
 			return nil, err
@@ -110,32 +120,63 @@ func recreateBody(inspectOut, ref string) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-// volumeMountsMissingFromBinds liefert die Volume-Mounts, deren Ziel nicht
-// schon über HostConfig.Binds (-v) abgedeckt ist. Ein Volume aus --mount oder
-// ein anonymes Volume steht nur in Mounts; ohne diese Übernahme ginge es
-// verloren.
-func volumeMountsMissingFromBinds(hostConfig map[string]json.RawMessage, mounts []inspectedMount) []map[string]any {
-	covered := map[string]bool{}
+// recreateMounts liefert HostConfig.Mounts der neuen Anfrage. Die Einträge aus
+// --mount bleiben unverändert; nur ein Volume ohne Source bekommt den
+// vorhandenen Namen, sonst legte Docker ein leeres an. Ergänzt werden die
+// Volumes, die nirgends im HostConfig stehen (anonyme aus dem Image, aus
+// --volumes-from), damit ihre Daten am Container bleiben.
+func recreateMounts(hostConfig map[string]json.RawMessage, current []inspectedMount) ([]any, error) {
+	var declared []map[string]json.RawMessage
+	var targets []struct{ Type, Source, Target string }
+	if raw, ok := hostConfig["Mounts"]; ok {
+		if err := errors.Join(json.Unmarshal(raw, &declared), json.Unmarshal(raw, &targets)); err != nil {
+			return nil, fmt.Errorf("mounts nicht lesbar: %w", err)
+		}
+	}
+	volumes := map[string]inspectedMount{}
+	for _, m := range current {
+		if m.Type == "volume" && m.Name != "" {
+			volumes[path.Clean(m.Destination)] = m
+		}
+	}
+	covered := bindAndTmpfsTargets(hostConfig)
+	var out []any
+	for i, m := range declared {
+		target := path.Clean(targets[i].Target)
+		if v, ok := volumes[target]; ok && targets[i].Type == "volume" && targets[i].Source == "" {
+			name, err := rawJSON(v.Name)
+			if err != nil {
+				return nil, err
+			}
+			m["Source"] = name
+		}
+		covered[target] = true
+		out = append(out, m)
+	}
+	for _, m := range current {
+		if m.Type == "volume" && m.Name != "" && !covered[path.Clean(m.Destination)] {
+			out = append(out, map[string]any{"Type": "volume", "Source": m.Name, "Target": m.Destination, "ReadOnly": !m.RW})
+		}
+	}
+	return out, nil
+}
+
+// bindAndTmpfsTargets sind die Ziele, die -v (Binds) und --tmpfs belegen.
+func bindAndTmpfsTargets(hostConfig map[string]json.RawMessage) map[string]bool {
 	var binds []string
-	if raw, ok := hostConfig["Binds"]; ok {
-		_ = json.Unmarshal(raw, &binds)
-	}
+	var tmpfs map[string]string
+	_ = json.Unmarshal(hostConfig["Binds"], &binds)
+	_ = json.Unmarshal(hostConfig["Tmpfs"], &tmpfs)
+	targets := map[string]bool{}
 	for _, b := range binds {
-		parts := strings.Split(b, ":")
-		if len(parts) >= 2 {
-			covered[parts[1]] = true
+		if parts := strings.Split(b, ":"); len(parts) >= 2 {
+			targets[path.Clean(parts[1])] = true
 		}
 	}
-	var out []map[string]any
-	for _, m := range mounts {
-		if m.Type != "volume" || m.Name == "" || covered[m.Destination] {
-			continue
-		}
-		out = append(out, map[string]any{
-			"Type": "volume", "Source": m.Name, "Target": m.Destination, "ReadOnly": !m.RW,
-		})
+	for target := range tmpfs {
+		targets[path.Clean(target)] = true
 	}
-	return out
+	return targets
 }
 
 // recreateScript baut den Umbau eines Containers als eine Shell-Zeile. Der

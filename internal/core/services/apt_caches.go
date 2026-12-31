@@ -3,7 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
-	"net/url"
+	"strconv"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -21,6 +21,14 @@ import (
 // konkrete Ursache steckt in der Meldung.
 var ErrAptCacheInvalid = errors.New("ungültiger apt-cache")
 
+// AptCacheInUseError: Regeln nutzen den Cache noch, er bleibt bestehen.
+type AptCacheInUseError struct{ Rules []string }
+
+func (e *AptCacheInUseError) Error() string {
+	return "der APT-Cache wird noch verwendet: " + strings.Join(e.Rules, ", ") +
+		" - stelle dort zuerst einen anderen Cache ein oder entferne die Regel"
+}
+
 // AptCacheInput sind die Formularwerte eines Caches.
 type AptCacheInput struct {
 	ID   uint   `json:"id"`
@@ -32,6 +40,36 @@ type AptCacheInput struct {
 func (s *SettingsService) WithAptCaches(repo *repositories.AptCacheRepository) *SettingsService {
 	s.aptCaches = repo
 	return s
+}
+
+// WithAptCacheUsage verdrahtet die Löschsperre für Caches, die eine Regel nutzt.
+func (s *SettingsService) WithAptCacheUsage(fn func(id uint, only bool) ([]string, error)) *SettingsService {
+	s.aptCacheUsage = fn
+	return s
+}
+
+// AptCacheUsage nennt als „Gruppe / Regel" alle Regeln, die den Cache gewählt
+// haben - oder, wenn er der einzige ist, ohne Auswahl ihn meinen.
+func AptCacheUsage(groups *repositories.GroupRepository, id uint, only bool) ([]string, error) {
+	rules, err := groups.FindAllRules(repositories.ScopeAll())
+	if err != nil {
+		return nil, err
+	}
+	var refs []string
+	for i := range rules {
+		rule := &rules[i]
+		chosen := ruleAptCacheID(rule)
+		if rule.Type == domain.RuleTypeAptProxy && (chosen == id || (chosen == 0 && only)) && rule.Group != nil {
+			refs = append(refs, rule.Group.Name+" / "+rule.Name)
+		}
+	}
+	return refs, nil
+}
+
+// ruleAptCacheID ist der in einer apt-proxy-Regel gewählte Cache; 0 = keiner.
+func ruleAptCacheID(rule *domain.Rule) uint {
+	id, _ := strconv.ParseUint(strings.TrimSpace(rule.Command), 10, 64)
+	return uint(id)
 }
 
 // ListAptCaches liefert alle Caches.
@@ -48,19 +86,9 @@ func (s *SettingsService) SelectableAptCaches(settingsAccess bool) ([]domain.Apt
 		return caches, err
 	}
 	for i := range caches {
-		caches[i].URL = withoutUserinfo(caches[i].URL)
+		caches[i].URL = domain.WithoutUserinfo(caches[i].URL)
 	}
 	return caches, nil
-}
-
-// withoutUserinfo nimmt Benutzer und Passwort aus einer Adresse.
-func withoutUserinfo(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
-	}
-	u.User = nil
-	return u.String()
 }
 
 // SaveAptCache legt einen Cache an (ID 0) oder aktualisiert ihn.
@@ -91,15 +119,23 @@ func (s *SettingsService) SaveAptCache(in AptCacheInput, actor string) (*domain.
 	if err := s.aptCaches.Save(cache); err != nil {
 		return nil, err
 	}
-	s.audit.Log(actor, "apt-cache.save", "apt_cache", cache.ID, cache.Name+" ("+withoutUserinfo(cache.URL)+")")
+	if in.ID == 0 {
+		// Der Zeitplaner hält die Regeln im Speicher, auch die eben geänderten.
+		_ = s.reload()
+	}
+	s.audit.Log(actor, "apt-cache.save", "apt_cache", cache.ID, cache.Name+" ("+domain.WithoutUserinfo(cache.URL)+")")
 	return cache, nil
 }
 
-// DeleteAptCache entfernt einen Cache aus LCM. Angebundene Server bleiben
-// angebunden - LCM verwaltet den Cache nur nicht mehr.
+// DeleteAptCache entfernt einen Cache aus LCM, den keine Regel nutzt.
+// Angebundene Server bleiben angebunden - LCM verwaltet den Cache nur nicht
+// mehr.
 func (s *SettingsService) DeleteAptCache(id uint, actor string) error {
 	cache, err := s.aptCaches.FindByID(id)
 	if err != nil {
+		return err
+	}
+	if err := s.checkAptCacheUnused(id); err != nil {
 		return err
 	}
 	if err := s.aptCaches.Delete(id); err != nil {
@@ -109,11 +145,29 @@ func (s *SettingsService) DeleteAptCache(id uint, actor string) error {
 	return nil
 }
 
+func (s *SettingsService) checkAptCacheUnused(id uint) error {
+	if s.aptCacheUsage == nil {
+		return nil
+	}
+	caches, err := s.aptCaches.List()
+	if err != nil {
+		return err
+	}
+	rules, err := s.aptCacheUsage(id, len(caches) == 1)
+	if err != nil || len(rules) == 0 {
+		return err
+	}
+	return &AptCacheInUseError{Rules: rules}
+}
+
 // AptCacheURL liefert die Adresse des gewählten Caches. id 0 nimmt den
 // einzigen, wenn es genau einen gibt - so funktionieren Regeln und
 // API-Aufrufe aus der Zeit, als es nur einen gab, unverändert weiter.
 func (s *SettingsService) AptCacheURL(id uint) (string, error) {
 	cache, err := s.resolveAptCache(id)
+	if errors.Is(err, ErrAptCacheNotChosen) {
+		return "", err
+	}
 	if err != nil {
 		return "", ErrNoAptCacheURL
 	}
@@ -128,7 +182,10 @@ func (s *SettingsService) resolveAptCache(id uint) (*domain.AptCache, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(all) != 1 {
+	if len(all) > 1 {
+		return nil, ErrAptCacheNotChosen
+	}
+	if len(all) == 0 {
 		return nil, repositories.ErrNotFound
 	}
 	return &all[0], nil

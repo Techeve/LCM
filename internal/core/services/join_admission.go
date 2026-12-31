@@ -23,6 +23,10 @@ import (
 // abgelehnte Passwort ab.
 var ErrJoinRejected = errors.New("Anmeldung nicht möglich: Benutzername oder Passwort stimmen nicht, die Passwort-Anmeldung ist nicht erlaubt oder dieser Rechner darf hier nicht aufgenommen werden - ein Administrator kann das prüfen")
 
+// ErrAddressUnverified ist die neutrale Ablehnung beim Ändern der Adresse: Sie
+// lautet für eine fremde Adresse wie für eine, unter der niemand passt.
+var ErrAddressUnverified = errors.New("die Adresse wurde nicht übernommen: dort antwortet nicht dieser Server mit seinem bisherigen Schlüssel, oder sie darf hier nicht eingetragen werden - ein Administrator kann das prüfen")
+
 // FingerprintRequiredError: Ohne bestätigten Fingerprint gingen die
 // Zugangsdaten an eine Gegenstelle, die niemand gesehen hat. Fingerprint ist
 // der vorgefundene, zum Prüfen und Bestätigen.
@@ -94,6 +98,62 @@ func (s *ServerService) checkAddress(scope repositories.AccessScope, host string
 		return false, err
 	}
 	return s.checkHolders(scope, ids)
+}
+
+// confirmNewAddress lässt jemanden ohne Admin-Rolle eine neue Adresse nur
+// eintragen, wenn dort dieser Server antwortet. Erst nach dem Versuch zählt, ob
+// sie fremd ist: So kommt dieselbe Ablehnung auch bei freien Adressen vor.
+func (s *ServerService) confirmNewAddress(scope repositories.AccessScope, server *domain.Server, host string, port int, foreign bool) error {
+	if scope.All || (host == server.Host && port == server.SSHPort) {
+		return nil
+	}
+	// Zum Agent verbindet sich LCM nicht über die Adresse: Der Port sagt nur, wo
+	// sein sshd lauscht, und eine neue Adresse ließe sich an nichts prüfen.
+	if server.IsAgent() {
+		if host != server.Host {
+			return ErrAddressUnverified
+		}
+		return nil
+	}
+	found, known, err := s.identityAt(server, host, port)
+	if err != nil || found != known || foreign {
+		return ErrAddressUnverified
+	}
+	return nil
+}
+
+// recheckAfterProbe: Die neue Adresse abzufragen dauert, und wie lange,
+// bestimmt die Gegenstelle mit. Danach muss der Aufrufer den Server noch sehen,
+// die Adresse noch frei sein und das Geprüfte noch dem Eintrag entsprechen.
+func (s *ServerService) recheckAfterProbe(scope repositories.AccessScope, before *domain.Server, host string, port int) error {
+	current, err := s.servers.FindByID(scope, before.ID)
+	if err != nil {
+		return err
+	}
+	// Ohne Abfrage gibt es nichts zu wiederholen (confirmNewAddress).
+	if scope.All || before.IsAgent() || (host == before.Host && port == before.SSHPort) {
+		return nil
+	}
+	if current.Host != before.Host || current.SSHPort != before.SSHPort ||
+		current.HostKeyFingerprint != before.HostKeyFingerprint || current.DSMCertFingerprint != before.DSMCertFingerprint {
+		return ErrAddressUnverified
+	}
+	foreign, err := s.ensureNewAddressAllowed(scope, current, host, port)
+	if err == nil && foreign {
+		return ErrAddressUnverified
+	}
+	return err
+}
+
+// identityAt liest unter der Adresse den Fingerprint, an den LCM den Server
+// bindet (found), und nennt den gemerkten (known).
+func (s *ServerService) identityAt(server *domain.Server, host string, port int) (found, known string, err error) {
+	if server.IsSynologyDSM() {
+		found, err = synology.ProbeFingerprint(host, port)
+		return found, server.DSMCertFingerprint, err
+	}
+	found, _, err = s.dialer.Probe(host, port)
+	return found, server.HostKeyFingerprint, err
 }
 
 // admitMachine erkennt einen verwalteten Rechner an seinem Host-Key, unter

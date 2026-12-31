@@ -96,6 +96,14 @@ export interface ExposureSummary {
 /** Docker meldet „alle Adressen“ als 0.0.0.0 bzw. ::. */
 const ANY_ADDRESS = new Set(['', '0.0.0.0', '::', '[::]', '*']);
 
+/** Zahl der Ports in „80/tcp“ bzw. einem Bereich „8080-8081/tcp“. */
+function portCount(port: string): number {
+  const [from, to = from] = port.split('/')[0].split('-').map(Number);
+  return to - from + 1;
+}
+
+const totalPorts = (ports: ReadonlySet<string>): number => [...ports].reduce((sum, port) => sum + portCount(port), 0);
+
 interface PortBinding {
   any: boolean;
   addresses: Set<string>;
@@ -119,8 +127,8 @@ export function summariseExposures(exposures: PortExposure[]): ExposureSummary {
     groups.set(e.container, byPort);
   }
   return {
-    count: ports.size,
-    unbound: unbound.size,
+    count: totalPorts(ports),
+    unbound: totalPorts(unbound),
     groups: [...groups].map(([container, byPort]) => ({
       container,
       ports: [...byPort].map(([port, b]) => ({ port, addresses: b.any ? [] : [...b.addresses] })),

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/storage/repositories"
@@ -181,6 +182,27 @@ func TestNeuesTokenDurchVerwalterVerlangtFreigabe(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Liegen Konten der System-Gruppe auf einem verbundenen Agent-Server, stellt
+// das neue Token nur ein Admin aus.
+func TestNeuesTokenMitSystemBenutzernNurFuerAdmins(t *testing.T) {
+	tn := newTenants(t)
+	serverID, _ := attachAgent(t, tn, tn.admin, `{"name":"laeuft"}`)
+	var user domain.User
+	tn.db.Where("username = ?", "mandant-a").First(&user)
+	addServerToGroup(t, tn.db, "Gruppe C", serverID, &user)
+	releaseToGroup(t, tn, createLinuxUser(t, tn, "sysops"), domain.SystemGroupName)
+	if err := tn.db.Model(&domain.Server{}).Where("id = ?", serverID).Update("agent_last_seen_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	resp := doRequest(t, tn.app, "POST", fmt.Sprintf("/api/v1/servers/%d/agent-token", serverID), tn.a, "")
+
+	if resp.StatusCode != 403 {
+		t.Errorf("Status %d, erwartet 403", resp.StatusCode)
+	}
+	assertErrorCode(t, resp, "server.agent_token_admin_only")
 }
 
 // Die Freigabe ist der einzige Weg: Weder die Einstellungen noch die Gruppen

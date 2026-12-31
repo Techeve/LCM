@@ -11,7 +11,7 @@ import { toast } from '../../components/lcm-toaster';
 import { baseStyles } from '../../components/shared';
 import { IP_ALLOWLISTS_URL, normalizeAllowlists, type IpAllowlist } from '../../api/groups';
 import { dockerUrl, normaliseDocker } from '../../api/server-data';
-import { normaliseServerSecurity, publishedPorts, securityApi, serverDetailUrl, splitList, type FirewallOpening, type ListeningPort, type ServerSecurity } from '../../api/servers-security';
+import { normaliseServerSecurity, portRangeText, publishedPorts, securityApi, serverDetailUrl, splitList, type FirewallOpening, type ListeningPort, type PortRange, type ServerSecurity } from '../../api/servers-security';
 import { I18nController } from '../../lib/controllers';
 import { errorText, t } from '../../lib/i18n';
 import { LiveData } from '../../lib/live-data';
@@ -127,7 +127,7 @@ export class SrvFirewall extends LitElement {
     transform: normaliseServerSecurity,
   });
   readonly #allowlists = new LiveData<IpAllowlist[]>(this, { url: () => (this.open ? IP_ALLOWLISTS_URL : null), transform: normalizeAllowlists });
-  readonly #docker = new LiveData<number[]>(this, { url: () => (this.open && this.serverId ? dockerUrl(this.serverId) : null), transform: (raw) => publishedPorts(normaliseDocker(raw).containers) });
+  readonly #docker = new LiveData<PortRange[]>(this, { url: () => (this.open && this.serverId ? dockerUrl(this.serverId) : null), transform: (raw) => publishedPorts(normaliseDocker(raw).containers) });
 
   constructor() {
     super();
@@ -236,7 +236,7 @@ export class SrvFirewall extends LitElement {
     return [
       { label: t('serverSecurity.firewall.impact.open'), value: openPortsSummary([...(this._rows ?? []), ...ownPorts(this._listening ?? security.listening, this._rows ?? []).map((l) => ruleFromListening(l))], security.sshPort) },
       { label: t('serverSecurity.firewall.impact.ssh'), value: this.#sourcesValue(this.#allowlists.data ?? []) },
-      ...(docker.length > 0 ? [{ label: t('serverSecurity.firewall.impact.docker'), value: t('serverSecurity.firewall.impact.dockerValue', { ports: docker.join(', ') }), tone: 'warn' as const }] : []),
+      ...(docker.length > 0 ? [{ label: t('serverSecurity.firewall.impact.docker'), value: t('serverSecurity.firewall.impact.dockerValue', { ports: docker.map(portRangeText).join(', ') }), tone: 'warn' as const }] : []),
       ...(sshLocksOut(this._ssh, security.lcmSourceIp) ? [{ label: t('serverSecurity.firewall.impact.lcm'), value: t('serverSecurity.firewall.impact.lcmValue', { ip: security.lcmSourceIp }), tone: 'crit' as const }] : []),
     ];
   }
@@ -276,8 +276,8 @@ export class SrvFirewall extends LitElement {
 
   // ---- Inhalt ----
 
-  #dockerPorts(security: ServerSecurity): number[] {
-    return (this.#docker.data ?? []).filter((port) => port !== security.sshPort);
+  #dockerPorts(security: ServerSecurity): PortRange[] {
+    return (this.#docker.data ?? []).filter((r) => r.from !== security.sshPort || r.to !== security.sshPort);
   }
 
   /** Unter der Tabelle: LCM-Adresse übernehmen und die Warnung, wenn LCM sich selbst aussperren würde. */
@@ -370,7 +370,7 @@ export class SrvFirewall extends LitElement {
     const ports = this.#dockerPorts(security);
     if (ports.length === 0) return nothing;
     return html`<section class="section">
-      <lcm-notice tone="warn" heading=${t('serverSecurity.firewall.docker.title', { ports: ports.join(', ') })}>${t('serverSecurity.firewall.docker.hint')}</lcm-notice>
+      <lcm-notice tone="warn" heading=${t('serverSecurity.firewall.docker.title', { ports: ports.map(portRangeText).join(', ') })}>${t('serverSecurity.firewall.docker.hint')}</lcm-notice>
     </section>`;
   }
 

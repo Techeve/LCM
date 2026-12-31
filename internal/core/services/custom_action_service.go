@@ -31,10 +31,10 @@ func NewCustomActionService(repo *repositories.CustomActionRepository, audit *Au
 // zusammen - bei mehreren als „cmd1 | cmd2 | …", insgesamt gedeckelt, damit
 // der Eintrag lesbar bleibt. Das Audit-Log ist die manipulationssichere
 // Kette; die Kommandos gehören dort hinein, nicht nur in jobs.output, das
-// der Aufbewahrungsfrist unterliegt (R2-064).
+// der Aufbewahrungsfrist unterliegt (R2-064). Geheimnisse werden wie im
+// Job-Output verdeckt, und zwar vor dem Kürzen.
 func auditCommandSummary(commands string) string {
-	cmds := parseActionCommands(commands)
-	joined := strings.Join(cmds, " | ")
+	joined := redactSecrets(strings.Join(parseActionCommands(commands), " | "))
 	const maxLen = 300
 	if len(joined) > maxLen {
 		joined = joined[:maxLen] + " …"

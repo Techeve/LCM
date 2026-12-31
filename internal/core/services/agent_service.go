@@ -212,6 +212,23 @@ func (s *ServerService) CreateAgentServer(scope repositories.AccessScope, name, 
 	return server, s.agentToken(server.AgentID, secret, browserHost), nil
 }
 
+// ensureNoSystemAccounts verweigert das neue Token, wenn auf dem Server Konten
+// der System-Gruppe liegen können: Die wieder verlangte Freigabe hielte dort
+// auch Sperren und Entzug an.
+func (s *ServerService) ensureNoSystemAccounts(server *domain.Server) error {
+	if server.SystemUsersPending || neverConnectedAgent(server) || !hasLinuxUsers(server) || s.linux == nil {
+		return nil
+	}
+	members, err := s.linux.InSystemGroup()
+	if err != nil {
+		return err
+	}
+	if len(members) > 0 {
+		return ErrAgentTokenAdminOnly
+	}
+	return nil
+}
+
 // neverConnectedAgent: ein Agent-Server, dessen Agent sich noch nie gemeldet hat.
 func neverConnectedAgent(server *domain.Server) bool {
 	return server.IsAgent() && server.AgentLastSeenAt == nil
@@ -285,8 +302,12 @@ func (s *ServerService) RegenerateAgentToken(scope repositories.AccessScope, id 
 		"agent_token_hash":   HashAgentSecret(secret),
 		"agent_token_prefix": secret[:12],
 	}
-	// Bei einem nie verbundenen Agent bestimmt erst dieses Token die Maschine.
-	if neverConnectedAgent(server) && !scope.All {
+	// Das Token bestimmt, welche Maschine sich meldet: Wer kein Admin ist, hat
+	// dort root wie bei einem neuen Server.
+	if !scope.All {
+		if err := s.ensureNoSystemAccounts(server); err != nil {
+			return "", err
+		}
 		fields["system_users_pending"] = true
 	}
 	if err := s.servers.UpdateFields(server.ID, fields); err != nil {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"testing"
 	"time"
 
 	"LCM/internal/core/domain"
@@ -22,6 +23,15 @@ func RemainingVulnsSentenceForTest(servers *repositories.ServerRepository, serve
 // CI-Container „Container" - und die Tests der LCM-Host-Aktionen (Trivy,
 // Sandbox, apt-cacher) schlügen ausgerechnet in der CI fehl.
 func (s *ServerService) SetContainerCheckForTest(f func() bool) { s.containerCheck = f }
+
+// SetOwnHostKeysForTest ersetzt die öffentlichen Host-Schlüssel des Rechners,
+// auf dem die Tests laufen.
+func SetOwnHostKeysForTest(t *testing.T, glob string) {
+	t.Helper()
+	orig := ownHostKeyGlob
+	t.Cleanup(func() { ownHostKeyGlob = orig })
+	ownHostKeyGlob = glob
+}
 
 // SelfUpdateScriptForTest macht den Update-Lauf für Black-Box-Tests lesbar.
 func SelfUpdateScriptForTest(restricted bool) string { return selfUpdateScript(restricted) }
@@ -82,3 +92,10 @@ func (s *ProvisioningService) WaitReconcilesForTest() { s.reconciles.Wait() }
 
 // Tests warten nicht echt darauf, dass ein Dienst weiterläuft.
 func init() { serviceCheckDelay = 0 }
+
+// EntryCountForTest zählt die angelegten Cron-Einträge.
+func (s *Scheduler) EntryCountForTest() int {
+	s.mu.Lock() // sonst zählte es mitten im Neuaufbau
+	defer s.mu.Unlock()
+	return len(s.cron.Entries())
+}

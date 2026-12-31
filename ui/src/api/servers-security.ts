@@ -137,14 +137,31 @@ export function normaliseServerSecurity(raw: unknown): ServerSecurity {
   };
 }
 
-/** Von laufenden Containern veröffentlichte Host-Ports („0.0.0.0:8081->80/tcp“ → 8081), aufsteigend. */
-export function publishedPorts(containers: readonly { state: string; ports: string }[]): number[] {
-  const ports = new Set<number>();
+/** Host-Ports eines Containers; ein einzelner Port hat `from === to`. */
+export interface PortRange {
+  from: number;
+  to: number;
+}
+
+/** „8080“ bzw. „8080-8081“. */
+export function portRangeText({ from, to }: PortRange): string {
+  return from === to ? `${from}` : `${from}-${to}`;
+}
+
+/**
+ * Von laufenden Containern veröffentlichte Host-Ports („0.0.0.0:8081->80/tcp“ → 8081), aufsteigend.
+ * Bereiche („8080-8081->8080-8081“) bleiben zusammen: sie können tausende Ports umfassen.
+ */
+export function publishedPorts(containers: readonly { state: string; ports: string }[]): PortRange[] {
+  const ranges = new Map<string, PortRange>();
   for (const container of containers) {
     if (container.state !== 'running') continue;
-    for (const match of container.ports.matchAll(/:(\d+)->/g)) ports.add(Number(match[1]));
+    for (const match of container.ports.matchAll(/:(\d+)(?:-(\d+))?->/g)) {
+      const range = { from: Number(match[1]), to: Number(match[2] ?? match[1]) };
+      ranges.set(portRangeText(range), range);
+    }
   }
-  return [...ports].sort((a, b) => a - b);
+  return [...ranges.values()].sort((a, b) => a.from - b.from);
 }
 
 // ---- CVE-Funde mit Quelle ----

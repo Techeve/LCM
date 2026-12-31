@@ -1,6 +1,8 @@
 package repositories
 
 import (
+	"strconv"
+
 	"gorm.io/gorm"
 
 	"LCM/internal/core/domain"
@@ -50,8 +52,27 @@ func (r *AptCacheRepository) FindByURL(url string) (*domain.AptCache, error) {
 	return &cache, nil
 }
 
+// Save legt einen Cache an oder ändert ihn. Regeln ohne Auswahl meinen den
+// einzigen Cache: Bevor ein zweiter dazukommt, wird er in sie eingetragen.
 func (r *AptCacheRepository) Save(cache *domain.AptCache) error {
-	return r.db.Save(cache).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if cache.ID == 0 {
+			if err := pinOnlyAptCache(tx); err != nil {
+				return err
+			}
+		}
+		return tx.Save(cache).Error
+	})
+}
+
+func pinOnlyAptCache(tx *gorm.DB) error {
+	var caches []domain.AptCache
+	if err := tx.Limit(2).Find(&caches).Error; err != nil || len(caches) != 1 {
+		return err
+	}
+	return tx.Model(&domain.Rule{}).
+		Where("type = ? AND TRIM(command) IN ?", domain.RuleTypeAptProxy, []string{"", "0"}).
+		Update("command", strconv.FormatUint(uint64(caches[0].ID), 10)).Error
 }
 
 func (r *AptCacheRepository) Delete(id uint) error {

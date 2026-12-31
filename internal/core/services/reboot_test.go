@@ -7,6 +7,7 @@ import (
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
+	"LCM/internal/infrastructure/sshx"
 	"LCM/internal/storage/repositories"
 )
 
@@ -191,5 +192,93 @@ func TestRebootRefusedOnAPIDevices(t *testing.T) {
 		if len(env.Dialer.Commands) != 0 {
 			t.Errorf("%s: es wurden Kommandos abgesetzt: %v", osID, env.Dialer.Commands)
 		}
+	}
+}
+
+// sameBootMarker ist die Antwort eines Systems, das nie neu startet: Die
+// Start-Kennung bleibt vor und nach dem Kommando gleich.
+var sameBootMarker = sshx.FakeResponse{Output: "0f9d3c1a-5b1e-4f43-9c2e-2a7f1d9e8b10\n" +
+	"1 (systemd) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 42 168000000 3000\n"}
+
+// TestRebootFailsWhenServerNeverRestarted: Antwortet der Server, ohne neu
+// gestartet zu haben, scheitert der Job - von Hand wie als Regel. Der Hinweis
+// „Neustart nötig" bleibt stehen.
+func TestRebootFailsWhenServerNeverRestarted(t *testing.T) {
+	cases := map[string]func(t *testing.T, env *testEnv, serverID uint){
+		"von hand": func(t *testing.T, env *testEnv, serverID uint) {
+			if _, err := env.Servers.Reboot(repositories.ScopeAll(), serverID, "admin"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"als regel": func(t *testing.T, env *testEnv, serverID uint) {
+			env.Executor.RunRule(scheduledRule(t, env, serverID, domain.RuleTypeReboot, ""), "admin")
+		},
+	}
+	for name, reboot := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			setServerFields(t, env, id, map[string]any{"reboot_required": true})
+			env.Dialer.Responses = map[string]sshx.FakeResponse{"boot_id": sameBootMarker}
+
+			reboot(t, env, id)
+
+			done := waitServerJob(t, env, id, domain.RuleTypeReboot)
+			if done.Status != domain.JobStatusFailed || !strings.Contains(done.Output, "hat aber nicht neu gestartet") {
+				t.Errorf("job: %q %q", done.Status, done.Output)
+			}
+			srv, err := repositories.NewServerRepository(env.DB()).FindByID(repositories.ScopeAll(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !srv.Reachable || srv.LastError != "" || !srv.RebootRequired {
+				t.Errorf("reachable %v, last_error %q, reboot_required %v", srv.Reachable, srv.LastError, srv.RebootRequired)
+			}
+		})
+	}
+}
+
+// TestRebootWithoutBootMarkerSaysUnproven: Gibt das System keine
+// Start-Kennung her, zählt wie bisher die Erreichbarkeit, und der Job sagt das.
+func TestRebootWithoutBootMarkerSaysUnproven(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+
+	if _, err := env.Servers.Reboot(repositories.ScopeAll(), id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := waitServerJob(t, env, id, domain.RuleTypeReboot)
+	if done.Status != domain.JobStatusSuccess || !strings.Contains(done.Output, "nicht belegt") {
+		t.Errorf("job: %q %q", done.Status, done.Output)
+	}
+}
+
+// Reißt die Verbindung beim Lesen der Start-Kennung, geht der Neustart über
+// eine neue hinaus - gerade ein überlasteter Server braucht ihn.
+func TestRebootSentWhenBootMarkerReadCutsConnection(t *testing.T) {
+	cases := map[string]func(t *testing.T, env *testEnv, serverID uint){
+		"von hand": func(t *testing.T, env *testEnv, serverID uint) {
+			if _, err := env.Servers.Reboot(repositories.ScopeAll(), serverID, "admin"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"als regel": func(t *testing.T, env *testEnv, serverID uint) {
+			env.Executor.RunRule(scheduledRule(t, env, serverID, domain.RuleTypeReboot, ""), "admin")
+		},
+	}
+	for name, reboot := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			id := joinTestServer(t, env, "web01")
+			env.Dialer.DropAt = "boot_id"
+
+			reboot(t, env, id)
+
+			done := waitServerJob(t, env, id, domain.RuleTypeReboot)
+			if done.Status != domain.JobStatusSuccess || !strings.Contains(done.Output, "nicht belegt") {
+				t.Errorf("job: %q %q", done.Status, done.Output)
+			}
+		})
 	}
 }

@@ -8,7 +8,9 @@
 # Not copied when the current binary is not known to be good: a rollback is in
 # effect (the previous binary runs, /usr/bin/lcm-agent is the failed one), or
 # the current binary has started without reaching "healthy" yet (starts > 0).
-# The way back then stays what it was.
+# Not copied either when the agent keeps the way back itself (keeps-prev): it
+# does so only once its connection has held, which starts=0 does not tell. The
+# way back then stays what it was. Without any, the binary is still kept.
 #
 # Never fails the installation. On a first install there is no binary yet and
 # nothing happens, so the script does not look at its arguments (deb: install |
@@ -24,6 +26,7 @@ PREV="$DIR/lcm-agent.prev"
 keep_previous() {
 	[ -f "$BIN" ] || return 0
 	[ ! -e "$DIR/rolled-back" ] || return 0
+	[ ! -e "$DIR/keeps-prev" ] || [ ! -f "$PREV" ] || return 0
 	_starts=$(cat "$DIR/starts" 2>/dev/null) || _starts=0
 	case "$_starts" in '' | *[!0-9]*) _starts=0 ;; esac
 	[ "$_starts" -eq 0 ] || return 0

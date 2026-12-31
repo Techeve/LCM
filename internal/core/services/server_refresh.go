@@ -159,8 +159,7 @@ func (s *ServerService) runRefreshJob(job *domain.Job, server *domain.Server, ac
 		_ = s.servers.ReplaceStorageHealth(server.ID, scan.StorageHealth)
 		_ = s.servers.ReplaceServerUsers(server.ID, scan.Users)
 		_ = s.servers.ReplaceServerUserLogins(server.ID, scan.UserLogins)
-		_ = s.servers.ReplaceDockerContainers(server.ID, scan.DockerContainers)
-		_ = s.servers.ReplaceDockerImages(server.ID, scan.DockerImages)
+		storeDockerInventory(s.servers, server.ID, scan)
 		// Speicher-Snapshot direkt festhalten (manuelle Aktion, nicht gedrosselt).
 		if fresh.DiskTotalMB > 0 {
 			now := time.Now()
@@ -170,8 +169,8 @@ func (s *ServerService) runRefreshJob(job *domain.Job, server *domain.Server, ac
 		for k, v := range readServerLiveStatus(conn, &fresh) {
 			fields[k] = v
 		}
-		fmt.Fprintf(&log, "Alles aktualisiert: %d Pakete, %d Snaps, %d Container, %d Images, Disk %d%%\n",
-			len(scan.Packages), len(scan.Snaps), len(scan.DockerContainers), len(scan.DockerImages), fresh.DiskUsagePercent())
+		fmt.Fprintf(&log, "Alles aktualisiert: %d Pakete, %d Snaps, %s, Disk %d%%\n",
+			len(scan.Packages), len(scan.Snaps), dockerCounts(scan), fresh.DiskUsagePercent())
 	} else {
 		fmt.Fprintf(&log, "Hardware aktualisiert: %s %s, CPU %s (%d Kerne), RAM %d MB, Disk %d%%\n",
 			fresh.OSName, fresh.OSVersion, fresh.CPUModel, fresh.CPUCores, fresh.MemTotalMB, fresh.DiskUsagePercent())

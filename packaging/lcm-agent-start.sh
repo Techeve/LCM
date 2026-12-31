@@ -6,7 +6,7 @@
 # Why a script: a broken new binary cannot roll itself back, it may not even
 # start. The package manager has replaced /usr/bin/lcm-agent, so the previous
 # binary lives in /var/lib/lcm-agent/update/lcm-agent.prev (copied by the
-# preinst script of the new package and by every healthy agent).
+# preinst script of the new package and by every agent that proved itself).
 #
 # State below /var/lib/lcm-agent/update (plain files, also written by the agent):
 #   bin-id        identity (inode:size:mtime) of /usr/bin/lcm-agent the state belongs to
@@ -16,6 +16,7 @@
 #   cycles        how often both binaries failed one after the other (for the backoff)
 #   fail-reason   set by the agent when it gave up itself (not-ready)
 #   rolled-back   from= to= reason= at= - present while the previous binary runs
+#   keeps-prev    set by the agent, for preinst only: it keeps lcm-agent.prev itself
 #
 # Rules:
 #   - A different /usr/bin/lcm-agent (new package) starts over: normal mode, no history

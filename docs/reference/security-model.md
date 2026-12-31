@@ -275,11 +275,13 @@ Geheimnissen.
 
 **Server entfernen** wirkt für jede Gruppe, in der der Server liegt - samt Historie und, mit Bereinigung, deren Konten. Ein Manager darf das deshalb nur, wenn er alle Gruppen des Servers verwaltet (die System-Gruppe zählt nicht); sonst bleibt es einem Administrator vorbehalten.
 
-**Linux-Benutzer der System-Gruppe** kommen auf einen Server, den jemand ohne Admin-Rolle angebunden hat, erst nach der Freigabe durch einen Admin: Diese Person hat dort root und könnte Passwörter und Schlüssel abgreifen. Die Regeln der System-Gruppe gelten sofort (siehe [Freigabe für die System-Gruppe](/guides/linux-users/#freigabe-für-die-system-gruppe)).
+**Linux-Benutzer der System-Gruppe** kommen auf einen Server, den jemand ohne Admin-Rolle angebunden hat, erst nach der Freigabe durch einen Admin: Diese Person hat dort root und könnte Passwörter und Schlüssel abgreifen. Das gilt erneut beim neu Verbinden mit anderem Host-Key. Ein neues Agent-Token für einen Server mit solchen Konten stellt nur ein Admin aus. Die Regeln der System-Gruppe gelten sofort (siehe [Freigabe für die System-Gruppe](/guides/linux-users/#freigabe-für-die-system-gruppe)).
 
 **Das Recht `system:endpoints`** verwaltet die Endpunkte von LCM: erlaubte Netzbereiche je Dienst und Zertifikate (Hochladen, Entfernen, Neuladen, Let's Encrypt). Es liegt **allein bei `admin`** und gehört weder zu `settings:manage` noch zu den Rechten des Managers: Wer das ändert, bestimmt, wer LCM erreicht und wem Browser und Agenten LCM abnehmen.
 
 **Nur `admin`, obwohl `servers:write` sonst reicht:** die Anmeldung mit dem System-SSH-Schlüssel beim Aufnehmen und Neuverbinden. Er öffnet jeden dafür vorbereiteten Server, und die Zieladresse ist frei wählbar. Ebenso eine Adresse, die auf den LCM-Server selbst zeigt (`localhost`, `127.0.0.1`, `::1` und gleichbedeutende Schreibweisen): Der Eintrag auf Port 22 gilt als LCM-Host und bekommt Aufgaben, die für die ganze Instanz wirken. Zeigen mehrere Einträge darauf, führt LCM keine davon aus, bis nur noch einer übrig ist.
+
+**Adresse ändern:** Ohne Admin-Rolle übernimmt LCM eine neue Adresse in den Server-Einstellungen nur, wenn dort derselbe Server mit seinem bisherigen Schlüssel antwortet. Die Ablehnung sagt nicht, ob die Adresse schon woanders angelegt ist. Bei Agent-Servern trägt nur ein Admin eine Adresse ein, den SSH-Port auch ein Gruppenverwalter.
 
 **Neue Permission einführen:**
 
@@ -674,6 +676,8 @@ Großvolumige Konsolen-Ausgaben (Job-/SSH-Output) sowie der Server-Host/-Name la
 Werte ab 512 Byte komprimiert der Serializer **vor** dem Verschlüsseln mit zstd - verschlüsselte Daten lassen sich hinterher nicht mehr komprimieren, und Konsolen-Ausgaben schrumpfen dabei auf etwa ein Sechstel. Der Preis: Die Länge eines Werts verrät etwas über seinen Inhalt. Ausnutzbar ist das nach dem Muster von CRIME/BREACH nur, wenn ein Angreifer eigenen Text neben ein Geheimnis in **dasselbe** Feld bringt und die Länge wiederholt beobachten kann. Konsolen-Ausgaben werden vor dem Speichern redigiert und liegen at rest; ein solcher Beobachtungskanal besteht nicht.
 
 **Rotation:** Das Unterkommando `lcm rotate-db-key` erzeugt einen neuen Master-Key und verschlüsselt alle registrierten Felder in **einer** Transaktion neu - die DB bleibt nie in einem gemischten Zustand. Der Blindindex des Servernamens wird dabei mit dem neuen Schlüssel neu berechnet. Neu eingeführte verschlüsselte Spalten müssen in `encryptedColumns` (bzw. `serializerColumns`) registriert werden, damit die Rotation sie erfasst.
+
+Vor dem Umschreiben legt das Kommando den neuen Schlüssel als `lcm.key.new` in das Datenverzeichnis (0600, Eigentümer wie `lcm.key`) und benennt ihn danach in `lcm.key` um. Bricht es dazwischen ab, liegt der Schlüssel zur Datenbank immer auf der Platte: Passt `lcm.key` nicht mehr, nennt die Meldung beim Start die `lcm.key.new` und ob sie passt - dann benennst du sie in `lcm.key` um.
 
 Das Kommando läuft nur, wenn kein Dienst auf dem Datenverzeichnis läuft (Sperre auf dem Verzeichnis, `flock`): Ein laufender Dienst schriebe sonst mit dem alten Schlüssel weiter. Während der Rotation startet der Dienst nicht. Kommt der Schlüssel aus `LCM_ENCRYPTION_KEY`, bricht das Kommando ab, ohne etwas zu ändern - die Variable hätte Vorrang vor dem neuen Schlüssel in `lcm.key`.
 

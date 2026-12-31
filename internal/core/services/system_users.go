@@ -13,6 +13,10 @@ import (
 // Server zu lassen, entscheidet allein ein Admin.
 var ErrSystemUsersAdminOnly = errors.New("die freigabe der system-benutzer ist administratoren vorbehalten")
 
+// ErrAgentTokenAdminOnly: Ein neues Token würde die Maschine hinter Konten der
+// System-Gruppe wechseln lassen.
+var ErrAgentTokenAdminOnly = errors.New("auf diesem server liegen benutzer der system-gruppe, ein neues agent-token stellt deshalb ein administrator aus")
+
 // WaitingSystemUsers meldet, ob die Linux-Benutzer der System-Gruppe auf diesem
 // Server auf die Freigabe warten, und nennt die Konten, die erst mit ihr auf
 // den Server kommen.

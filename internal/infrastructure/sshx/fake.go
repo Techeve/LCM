@@ -36,6 +36,9 @@ type FakeDialer struct {
 	// für den Portwechsel-Test: die Verifikation auf dem neuen Port schlägt
 	// fehl, die bestehende Verbindung auf dem alten Port bleibt möglich.
 	FailKeyPort int
+	// OnProbe läuft beim Auslesen des Host-Keys - für Tests, in denen sich
+	// währenddessen etwas anderes ändert.
+	OnProbe func()
 	// DropAt reißt die Verbindung bei dem Kommando ab, das diesen Text enthält:
 	// Es und alle folgenden derselben Verbindung scheitern. Leer = nie.
 	DropAt string
@@ -78,6 +81,9 @@ func NewFakeDialer() *FakeDialer {
 }
 
 func (d *FakeDialer) Probe(host string, port int) (string, string, error) {
+	if d.OnProbe != nil {
+		d.OnProbe()
+	}
 	if d.FailProbe != nil {
 		return "", "", d.FailProbe
 	}

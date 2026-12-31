@@ -29,6 +29,7 @@ import { packageManagers } from '../../api/server-detail';
 import type { ConfigPreviewAction, ConfigPreviewParams } from '../../api/servers-previews';
 import { errorText, t } from '../../lib/i18n';
 import { LiveData } from '../../lib/live-data';
+import { cacheNameFor } from '../settings/packages/apt-cache-model';
 import './set-action';
 import { tabStyles } from './srv-styles';
 import { SrvTab } from './srv-tab';
@@ -479,7 +480,7 @@ export class SrvRepositories extends SrvTab {
     const caches = this.#caches.data ?? [];
     const name = this.server.name;
     if (state.aptProxyActive) {
-      const cache = caches.find((c) => c.url === state.aptProxyUrl)?.name ?? state.aptProxyUrl;
+      const cache = cacheNameFor(caches, state.aptProxyUrl);
       return html`<div class="line center">
         <lcm-badge tone="info">${cache ? t('serverPackages.repos.cache.activeAt', { cache }) : t('serverPackages.repos.cache.active')}</lcm-badge>
         ${this.#action({

@@ -31,7 +31,7 @@ export function connectedServers(servers: ServerLink[]): ServerLink[] {
   return servers.filter((server) => server.apt_proxy_active);
 }
 
-/** Wie viele Server über diesen Cache laufen (Abgleich über die Adresse, wie im Backend). */
+/** Wie viele Server über diesen Cache laufen (Abgleich über die Adresse). */
 export function connectedCount(servers: ServerLink[], cache: AptCache): number {
   return connectedServers(servers).filter((server) => sameUrl(server.apt_proxy_url, cache.url)).length;
 }
@@ -40,8 +40,13 @@ export function cacheNameFor(caches: AptCache[], url: string): string {
   return caches.find((cache) => sameUrl(cache.url, url))?.name ?? url;
 }
 
+/** Am Server steht die Adresse immer ohne Zugangsdaten, am Cache für Verwalter mit. */
 function sameUrl(a: string, b: string): boolean {
-  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+  return bareUrl(a) === bareUrl(b);
+}
+
+function bareUrl(url: string): string {
+  return url.replace(/^(https?:\/\/)[^/]*@/, '$1').replace(/\/+$/, '');
 }
 
 /** Der Cache, dessen Statistik gezeigt wird: der aus der Adresse, sonst der erste. */

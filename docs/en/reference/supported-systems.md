@@ -186,9 +186,9 @@ arm64 packages are built and published.
   remove the lock: `zypper rl lcm-agent`.
 - **Alpine:** `lcm-agent=<version>` in `/etc/apk/world` holds the version. When
   installing by hand, use `apk add lcm-agent=<version>`.
-  When managed over SSH, package pinning has no effect because `apk` has no
-  "hold". LCM writes this to the job log, the job still ends successfully, and the
-  update also raises `apk-tools`.
+  When managed over SSH, `apk` has no "hold": updates of all packages leave
+  frozen packages out, a targeted update of another package can still pull them
+  along as a dependency.
 - **Arch Linux in containers:** if the kernel lacks Landlock, pacman 7 cannot use
   its download sandbox. From LCM 2.4 the agent update retries the download once
   without the sandbox; `setup.sh` does the same.

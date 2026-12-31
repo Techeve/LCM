@@ -66,6 +66,8 @@ func parseDeepScanTools(out string) (haveNeedrestart, haveLynis, measured bool) 
 const needrestartBatchCmd = "needrestart -b 2>/dev/null"
 
 type needrestartResult struct {
+	// Ran: Die Kopfzeile NEEDRESTART-VER ist da, needrestart ist also gelaufen.
+	Ran      bool
 	KSTA     int // 0 unbekannt, 1 kein Upgrade, 2 ABI-kompatibel ausstehend, 3 Versions-Upgrade ausstehend
 	KCur     string
 	KExp     string
@@ -83,6 +85,8 @@ func parseNeedrestart(out string) needrestartResult {
 		}
 		val = strings.TrimSpace(val)
 		switch strings.TrimSpace(key) {
+		case "NEEDRESTART-VER":
+			res.Ran = true
 		case "NEEDRESTART-KSTA":
 			res.KSTA, _ = strconv.Atoi(val)
 		case "NEEDRESTART-KCUR":
@@ -104,8 +108,10 @@ func (r needrestartResult) kernelRebootPending() bool { return r.KSTA == 2 || r.
 // ---- Lynis ------------------------------------------------------------------
 
 // lynisRunCmd führt das Audit aus (stdout unterdrückt) und gibt danach die
-// maschinenlesbare Report-Datei aus. Braucht root für die volle Abdeckung.
-const lynisRunCmd = "lynis audit system --quiet --no-colors >/dev/null 2>&1; cat /var/log/lynis-report.dat 2>/dev/null"
+// maschinenlesbare Report-Datei aus. Braucht root für die volle Abdeckung. Der
+// alte Bericht wird vorher entfernt, sonst gälte er nach einem gescheiterten
+// Lauf als neu.
+const lynisRunCmd = "rm -f /var/log/lynis-report.dat; lynis audit system --quiet --no-colors >/dev/null 2>&1; cat /var/log/lynis-report.dat 2>/dev/null"
 
 type lynisResult struct {
 	HardeningIndex *int
@@ -212,107 +218,185 @@ func isKernelPackage(name string) bool {
 
 // ---- Orchestrierung auf dem Ziel (Executor) --------------------------------
 
-// performDeepScan führt den Deep Scan über die bereits aufgebaute (aufgezeichnete)
-// Verbindung aus, speichert Befunde + Kennzahlen und liefert eine Job-Zusammenfassung.
-func (e *Executor) performDeepScan(server *domain.Server, conn sshx.Conn) (string, error) {
+// deepScanMeasurement ist, was die Prüfschritte auf dem Ziel ergeben haben.
+type deepScanMeasurement struct {
+	tools               []string
+	findings            []domain.DeepScanFinding
+	hardening           *int
+	kernelRebootPending bool
+}
+
+// deepScanRunner führt einen Prüfschritt aus. Ein Fehler heißt, dass die
+// Verbindung dabei nicht gehalten hat.
+type deepScanRunner func(part, cmd string) (string, int, error)
+
+func newDeepScanRunner(server *domain.Server, conn sshx.Conn) deepScanRunner {
 	// Im eingeschränkten Modus laufen die vier Leseschritte über den
 	// validierenden Helper. Vorher gingen sie als unprivilegierter
 	// Dienstbenutzer durch - `sshd -T`, /etc/shadow, needrestart und lynis
 	// brauchen aber root. Das Ergebnis war leer, und leer wurde als „nichts
 	// gefunden" verbucht: der Bericht meldete volle Werkzeug-Abdeckung und
 	// null Befunde, ohne dass irgendetwas geprüft worden wäre (B16).
-	run := func(part, cmd string) string {
+	return func(part, cmd string) (string, int, error) {
 		if server.RestrictedSudo {
 			cmd = helperCmd("deep-scan", part)
 		}
-		out, _, err := conn.Run(privRun(server, cmd))
+		out, code, err := conn.Run(privRun(server, cmd))
 		if err != nil {
-			slog.Warn("deep scan step failed", "server", server.Name, "step", part, "error", err)
-			return ""
+			return "", code, fmt.Errorf("der Deep Scan ist beim Schritt „%s“ abgebrochen, der bisherige Bericht bleibt: %w", part, err)
 		}
-		return out
+		return out, code, nil
 	}
+}
 
-	haveNr, haveLynis, measured := parseDeepScanTools(run("tools", deepScanToolsScript()))
-	// Ohne belastbare Messung wird kein Bericht geschrieben: ein Sicherheits-
-	// Audit, das „sauber" meldet, obwohl es nicht laufen konnte, ist
-	// schädlicher als ein ehrlicher Fehlschlag (dieselbe Regel wie bei der
-	// SSH-Härtung, R2-014).
-	if !measured {
-		msg := "Deep Scan nicht durchführbar: die Werkzeug-Erhebung auf dem Server lieferte kein Ergebnis"
-		if server.RestrictedSudo {
-			msg += " - im eingeschränkten Modus läuft der Deep Scan über den LCM-Helper. " +
-				"Ist er veraltet, kennt er das Unterkommando `deep-scan` noch nicht; " +
-				"über „Neu verbinden“ (Admin-Login) wird er erneuert"
-		}
-		_ = e.servers.UpdateFields(server.ID, map[string]any{"deep_scan_error": msg})
-		return "", errors.New(msg)
+// deepScanStepFailed meldet einen Schritt, der nicht belegt, dass er lief.
+func deepScanStepFailed(part string, code int) error {
+	return fmt.Errorf("der Deep Scan ist nicht abgeschlossen: der Schritt „%s“ lieferte kein vollständiges Ergebnis (Exit-Code %d), der bisherige Bericht bleibt", part, code)
+}
+
+// measureDeepScan liefert nur dann ein Ergebnis, wenn jeder Schritt belegt,
+// dass er lief: Ein Sicherheits-Audit, das „sauber" meldet, obwohl es nicht
+// laufen konnte, ist schädlicher als ein ehrlicher Fehlschlag (dieselbe Regel
+// wie bei der SSH-Härtung, R2-014).
+func measureDeepScan(server *domain.Server, conn sshx.Conn) (*deepScanMeasurement, error) {
+	run := newDeepScanRunner(server, conn)
+	out, _, err := run("tools", deepScanToolsScript())
+	if err != nil {
+		return nil, err
 	}
+	haveNr, haveLynis, measured := parseDeepScanTools(out)
+	if !measured {
+		return nil, deepScanUnmeasured(server)
+	}
+	m := &deepScanMeasurement{}
 	// Welche Werkzeuge diesen Lauf getragen haben, gehört in den Bericht:
 	// ein Lauf ohne Lynis deckt deutlich weniger ab, und beim Vergleich zweier
 	// Läufe erklärt das sonst unerklärliche Sprünge in der Befundzahl.
-	var usedTools []string
 	if haveNr {
-		usedTools = append(usedTools, "needrestart")
+		m.tools = append(m.tools, "needrestart")
 	}
 	if haveLynis {
-		usedTools = append(usedTools, "lynis")
+		m.tools = append(m.tools, "lynis")
 	}
-	if len(usedTools) == 0 {
-		usedTools = append(usedTools, "lcm")
+	if len(m.tools) == 0 {
+		m.tools = append(m.tools, "lcm")
 	}
-	var findings []domain.DeepScanFinding
-	kernelRebootPending := false
 
 	// 1. Kernel-/Restart-Lücke.
-	if haveNr {
-		nr := parseNeedrestart(run("needrestart", needrestartBatchCmd))
-		kernelRebootPending = nr.kernelRebootPending()
-		if kernelRebootPending {
-			findings = append(findings, domain.DeepScanFinding{
-				Category: domain.DeepScanKernel, Severity: domain.DeepScanWarning, Tool: "needrestart",
-				Title:  fmt.Sprintf("Laufender Kernel %s älter als installierter %s - Neustart nötig", nr.KCur, nr.KExp),
-				Detail: "Kernel-Sicherheitsfixes wirken erst nach einem Neustart.",
-			})
-		}
-		for _, svc := range nr.Services {
-			findings = append(findings, domain.DeepScanFinding{
-				Category: domain.DeepScanRestart, Severity: domain.DeepScanWarning, Tool: "needrestart",
-				Title:  "Dienst nutzt veraltete Bibliotheken: " + svc,
-				Detail: "Neu starten, damit aktualisierte (ggf. sicherheitsrelevante) Bibliotheken geladen werden.",
-			})
-		}
-	} else {
-		findings = append(findings, domain.DeepScanFinding{
+	if err := m.checkRestartGap(run, haveNr); err != nil {
+		return nil, err
+	}
+	// 2. Fehlkonfiguration.
+	check := m.checkCurated
+	if haveLynis {
+		check = m.checkLynis
+	}
+	if err := check(run); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func deepScanUnmeasured(server *domain.Server) error {
+	msg := "Deep Scan nicht durchführbar: die Werkzeug-Erhebung auf dem Server lieferte kein Ergebnis"
+	if server.RestrictedSudo {
+		msg += " - im eingeschränkten Modus läuft der Deep Scan über den LCM-Helper. " +
+			"Ist er veraltet, kennt er das Unterkommando `deep-scan` noch nicht; " +
+			"über „Neu verbinden“ (Admin-Login) wird er erneuert"
+	}
+	return errors.New(msg)
+}
+
+func (m *deepScanMeasurement) checkRestartGap(run deepScanRunner, haveNeedrestart bool) error {
+	if !haveNeedrestart {
+		m.findings = append(m.findings, domain.DeepScanFinding{
 			Category: domain.DeepScanRestart, Severity: domain.DeepScanInfo, Tool: "lcm",
 			Title:  "needrestart nicht installiert - Kernel-/Dienst-Neustartlücke nicht geprüft",
 			Detail: "Über den Knopf Tools installieren nachrüsten für den vollständigen Deep Scan.",
 		})
+		return nil
 	}
-
-	// 2. Fehlkonfiguration.
-	var hardening *int
-	if haveLynis {
-		ly := parseLynisReport(run("lynis", lynisRunCmd))
-		hardening = ly.HardeningIndex
-		for _, w := range ly.Warnings {
-			findings = append(findings, domain.DeepScanFinding{
-				Category: domain.DeepScanMisconfig, Severity: domain.DeepScanWarning, Tool: "lynis", Title: w,
-			})
-		}
-		for _, s := range ly.Suggestions {
-			findings = append(findings, domain.DeepScanFinding{
-				Category: domain.DeepScanMisconfig, Severity: domain.DeepScanInfo, Tool: "lynis", Title: s,
-			})
-		}
-	} else {
-		findings = append(findings, domain.DeepScanFinding{
-			Category: domain.DeepScanMisconfig, Severity: domain.DeepScanInfo, Tool: "lcm",
-			Title:  "Lynis nicht installiert - kuratierte LCM-Prüfungen verwendet (geringere Abdeckung)",
-			Detail: "Über den Knopf Tools installieren Lynis nachrüsten für das vollständige Härtungs-Audit.",
+	out, code, err := run("needrestart", needrestartBatchCmd)
+	if err != nil {
+		return err
+	}
+	nr := parseNeedrestart(out)
+	// Die Kopfzeile kommt vor der Prozesssuche; dass er bis zum Ende lief, sagt
+	// erst der Exit-Code (0 auch bei ausstehendem Neustart).
+	if !nr.Ran || code != 0 {
+		return deepScanStepFailed("needrestart", code)
+	}
+	m.kernelRebootPending = nr.kernelRebootPending()
+	if m.kernelRebootPending {
+		m.findings = append(m.findings, domain.DeepScanFinding{
+			Category: domain.DeepScanKernel, Severity: domain.DeepScanWarning, Tool: "needrestart",
+			Title:  fmt.Sprintf("Laufender Kernel %s älter als installierter %s - Neustart nötig", nr.KCur, nr.KExp),
+			Detail: "Kernel-Sicherheitsfixes wirken erst nach einem Neustart.",
 		})
-		findings = append(findings, parseCuratedChecks(run("curated", curatedChecksScript()))...)
 	}
+	for _, svc := range nr.Services {
+		m.findings = append(m.findings, domain.DeepScanFinding{
+			Category: domain.DeepScanRestart, Severity: domain.DeepScanWarning, Tool: "needrestart",
+			Title:  "Dienst nutzt veraltete Bibliotheken: " + svc,
+			Detail: "Neu starten, damit aktualisierte (ggf. sicherheitsrelevante) Bibliotheken geladen werden.",
+		})
+	}
+	return nil
+}
+
+// checkLynis erkennt den vollständigen Lauf am Härtungs-Index, den Lynis erst
+// am Ende schreibt. Der Exit-Code taugt nicht: Er ist auch bei bloßen
+// Warnungen ungleich 0.
+func (m *deepScanMeasurement) checkLynis(run deepScanRunner) error {
+	out, code, err := run("lynis", lynisRunCmd)
+	if err != nil {
+		return err
+	}
+	ly := parseLynisReport(out)
+	if ly.HardeningIndex == nil {
+		return deepScanStepFailed("lynis", code)
+	}
+	m.hardening = ly.HardeningIndex
+	for _, w := range ly.Warnings {
+		m.findings = append(m.findings, domain.DeepScanFinding{
+			Category: domain.DeepScanMisconfig, Severity: domain.DeepScanWarning, Tool: "lynis", Title: w,
+		})
+	}
+	for _, s := range ly.Suggestions {
+		m.findings = append(m.findings, domain.DeepScanFinding{
+			Category: domain.DeepScanMisconfig, Severity: domain.DeepScanInfo, Tool: "lynis", Title: s,
+		})
+	}
+	return nil
+}
+
+func (m *deepScanMeasurement) checkCurated(run deepScanRunner) error {
+	out, code, err := run("curated", curatedChecksScript())
+	if err != nil {
+		return err
+	}
+	// Das eigene Skript endet nur dann mit 0, wenn es bis zum Ende lief.
+	if code != 0 {
+		return deepScanStepFailed("curated", code)
+	}
+	m.findings = append(m.findings, domain.DeepScanFinding{
+		Category: domain.DeepScanMisconfig, Severity: domain.DeepScanInfo, Tool: "lcm",
+		Title:  "Lynis nicht installiert - kuratierte LCM-Prüfungen verwendet (geringere Abdeckung)",
+		Detail: "Über den Knopf Tools installieren Lynis nachrüsten für das vollständige Härtungs-Audit.",
+	})
+	m.findings = append(m.findings, parseCuratedChecks(out)...)
+	return nil
+}
+
+// performDeepScan führt den Deep Scan über die bereits aufgebaute (aufgezeichnete)
+// Verbindung aus, speichert Befunde + Kennzahlen und liefert eine Job-Zusammenfassung.
+func (e *Executor) performDeepScan(server *domain.Server, conn sshx.Conn) (string, error) {
+	measured, err := measureDeepScan(server, conn)
+	if err != nil {
+		_ = e.servers.UpdateFields(server.ID, map[string]any{"deep_scan_error": err.Error()})
+		return "", err
+	}
+	findings, hardening, kernelRebootPending := measured.findings, measured.hardening, measured.kernelRebootPending
 
 	// 3. Kernel-CVEs frisch halten (zentraler Trivy-Lauf; berührt das Ziel nicht).
 	if e.scanner != nil && e.scanner.Available() {
@@ -332,7 +416,7 @@ func (e *Executor) performDeepScan(server *domain.Server, conn sshx.Conn) (strin
 		ServerID:            server.ID,
 		HardeningIndex:      hardening,
 		KernelRebootPending: kernelRebootPending,
-		Tools:               strings.Join(usedTools, ","),
+		Tools:               strings.Join(measured.tools, ","),
 	}
 	// SaveDeepScanReport bestimmt dabei neu/behoben gegenüber dem Vorlauf und
 	// setzt die Zählungen - der Aufrufer muss dafür nichts wissen.

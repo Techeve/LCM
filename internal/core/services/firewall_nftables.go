@@ -175,11 +175,3 @@ func nftablesAllowPortCmd(port int) string {
 
 // nftablesAllowPortBody erwartet $PORT (Helper: firewall-port).
 const nftablesAllowPortBody = `command -v nft >/dev/null 2>&1 && nft list table inet lcm >/dev/null 2>&1 && nft insert rule inet lcm input tcp dport "$PORT" accept || true`
-
-// nftablesRemovePortCmd: bewusster No-Op - das Entfernen einzelner Regeln
-// bräuchte Handle-Arithmetik; der SSH-Portwechsel endet ohnehin mit einer
-// vollständigen Neu-Anwendung des Regelsatzes.
-func nftablesRemovePortCmd(port int) string {
-	_ = port
-	return "true"
-}

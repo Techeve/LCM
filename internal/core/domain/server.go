@@ -128,6 +128,11 @@ type Server struct {
 	PrivateKeyEnc      string `gorm:"not null" json:"-"`                    // AES-GCM-verschlüsselter PEM
 	PublicKey          string `json:"public_key"`                           // authorized_keys-Zeile
 
+	// OwnHost: Der Host-Key des Eintrags ist als der des Rechners erkannt, auf
+	// dem LCM läuft. Damit gilt er auch unter einem anderen SSH-Port als 22 als
+	// LCM-Host (IsLcmHost).
+	OwnHost bool `gorm:"default:false" json:"-"`
+
 	// RestrictedSudo: Der Management-Benutzer (ServiceUser) wurde mit
 	// EINGESCHRÄNKTEN sudo-Rechten angelegt - er darf per sudoers-Whitelist
 	// nur eine feste Auswahl an Binaries (Paketverwaltung, Docker, ufw) plus
@@ -488,7 +493,7 @@ type Server struct {
 	// AptProxyURL ist die Cache-Adresse, auf die das Drop-in zeigt (beim
 	// Anbinden gesetzt, beim Scan aus dem Drop-in gelesen) - daran erkennt
 	// die Oberfläche, an welchem der APT-Caches der Server hängt.
-	AptProxyURL string `json:"apt_proxy_url"`
+	AptProxyURL CredentialURL `json:"apt_proxy_url"`
 	// RHSMStatus ist der Registrierungsstand bei Red Hats Subscription
 	// Management - leer auf allem, was kein subscription-manager kennt
 	// (Rocky, AlmaLinux, CentOS und die ganze Debian-Welt).
@@ -718,11 +723,12 @@ func (s *Server) IsLcmHost() bool {
 	if s.IsAgent() {
 		return false
 	}
-	// Nur Loopback UND Standard-SSH-Port zählen als LCM-Host: über
+	// Loopback allein zählt nur mit dem Standard-SSH-Port: über
 	// 127.0.0.1:<hoher Port> gejointe Systeme sind typischerweise
 	// Port-Forwards auf ANDERE Maschinen (NAT, Container) - die dürfen die
 	// LCM-Host-Sonderbehandlung (Trivy/apt-cacher/LAPI-Karte) nicht bekommen.
-	if s.SSHPort != 0 && s.SSHPort != 22 {
+	// Unter einem anderen Port braucht es den Nachweis über den Host-Key.
+	if s.SSHPort != 0 && s.SSHPort != 22 && !s.OwnHost {
 		return false
 	}
 	return IsLoopbackHost(s.Host)

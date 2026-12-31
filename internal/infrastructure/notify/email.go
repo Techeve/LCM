@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -98,7 +99,12 @@ func NewEmailProvider(cfg EmailConfig, password string) *EmailProvider {
 // smtpTimeout begrenzt Verbindungsaufbau UND Gesamtsitzung - ein
 // unerreichbarer SMTP-Host darf den Aufrufer nicht minutenlang halten
 // (R2-033; der Versand selbst läuft zusätzlich asynchron).
-const smtpTimeout = 15 * time.Second
+var smtpTimeout = 15 * time.Second // in Tests verkürzbar
+
+// smtpAcceptTimeout ist die Frist für die Antwort auf die Nachricht selbst.
+// Manche Server prüfen erst den Inhalt und stellen dann trotzdem zu; ein zu
+// frühes Aufgeben verschickte dieselbe Meldung beim Nachholen noch einmal.
+const smtpAcceptTimeout = time.Minute
 
 // errKeinSTARTTLS: Der Modus STARTTLS verlangt Verschlüsselung, der Server
 // bietet sie aber nicht an.
@@ -173,10 +179,17 @@ func sendMail(addr, security string, auth smtp.Auth, from string, to []string, m
 	if _, err := w.Write(msg); err != nil {
 		return err
 	}
+	_ = conn.SetDeadline(time.Now().Add(smtpAcceptTimeout))
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// Ab hier ist die Nachricht angenommen: Ein Fehler beim Verabschieden ist
+	// kein Zustellfehler mehr.
+	_ = conn.SetDeadline(time.Now().Add(smtpTimeout))
+	if err := c.Quit(); err != nil {
+		slog.Debug("smtp quit failed after accepted message", "error", err)
+	}
+	return nil
 }
 
 // heloName liefert den EHLO-Namen: der eigene Hostname, Rückfall "lcm".

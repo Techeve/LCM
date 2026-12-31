@@ -13,6 +13,11 @@ func TestGuardRichtetEigeneDateien(t *testing.T) {
 	if err := os.WriteFile(key, []byte("k"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Liegt nach einem abgebrochenen Schlüsselwechsel daneben.
+	pending := filepath.Join(dir, "lcm.key.new")
+	if err := os.WriteFile(pending, []byte("k"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	cert := filepath.Join(dir, "lcm-cert.pem")
 	if err := os.WriteFile(cert, []byte("c"), 0o646); err != nil {
 		t.Fatal(err)
@@ -24,22 +29,22 @@ func TestGuardRichtetEigeneDateien(t *testing.T) {
 		t.Fatal(err)
 	}
 	// umask hat mitgeredet - die Ausgangslage ausdrücklich setzen.
-	for path, mode := range map[string]os.FileMode{key: 0o644, cert: 0o646, conf: 0o664} {
+	for path, mode := range map[string]os.FileMode{key: 0o644, pending: 0o640, cert: 0o646, conf: 0o664} {
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	findings := New(dir, conf).Check()
-	if len(findings) != 4 {
-		t.Fatalf("erwartet 4 Abweichungen, bekam %d: %v", len(findings), findings)
+	if len(findings) != 5 {
+		t.Fatalf("erwartet 5 Abweichungen, bekam %d: %v", len(findings), findings)
 	}
 	for _, f := range findings {
 		if !f.Fixed {
 			t.Errorf("eigene Datei nicht gerichtet: %s", f)
 		}
 	}
-	for path, want := range map[string]os.FileMode{dir: 0o700, key: 0o600, cert: 0o640, conf: 0o660} {
+	for path, want := range map[string]os.FileMode{dir: 0o700, key: 0o600, pending: 0o600, cert: 0o640, conf: 0o660} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)

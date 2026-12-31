@@ -260,7 +260,9 @@ public part of the same server.
 
 If the access is rejected - the subscription has expired or the key is invalid -
 the switch undoes every change and restores the community channel, so a machine
-is never left without a package source. The way back stays open later, too: in
+is never left without a package source. If enterprise was already set up and you
+switch to it again, a failed check keeps the previous credentials and source
+instead. The way back stays open later, too: in
 LCM, choose the community channel under *Package channel of the LCM host*. That
 removes the credentials, the enterprise source, the preference rule and any beta
 source.
@@ -285,7 +287,7 @@ The subscription is managed directly in the LCM interface. For that, LCM asks th
    switching runs as a job on the LCM host (which uses apt). For the enterprise channel:
    credentials into `/etc/apt/auth.conf.d/` (0600), dedicated source, channel
    separation, verification against the new source only - with a full rollback
-   on failure. The way back ("community channel") aborts rather than leaving a
+   on failure (working enterprise access is kept). The way back ("community channel") aborts rather than leaving a
    machine without a package source.
 
 Key and access key are stored AES-GCM encrypted. When the channel is switched,

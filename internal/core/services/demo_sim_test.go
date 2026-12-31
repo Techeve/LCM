@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"LCM/internal/core/domain"
+	"LCM/internal/infrastructure/trivy"
 	"LCM/internal/storage/repositories"
 )
 
@@ -125,5 +126,57 @@ func TestDemoRuleOutput(t *testing.T) {
 		if got := demoRuleOutput(repo, server, rule); !strings.Contains(got, tt.want) {
 			t.Errorf("demoRuleOutput(%s) = %q, erwartet Teilstring %q", tt.ruleType, got, tt.want)
 		}
+	}
+}
+
+// TestDemoScanner: Die öffentliche Demo meldet überall einen eingerichteten
+// Scanner mit frischer Datenbank, auch wenn auf ihrem Rechner kein Trivy liegt.
+func TestDemoScanner(t *testing.T) {
+	svc, id := containerTestService(t, false)
+	svc.WithScanner(NewDemoScanner(&trivy.Fake{IsAvailable: false}))
+
+	if !svc.ScannerAvailable() {
+		t.Error("Scanner der Demo sollte verfügbar sein")
+	}
+	status := svc.ScannerStatus()
+	if !status.Available || status.Version != demoTrivyVersion || status.Freshness != domain.CVEDBFresh || !status.Sandboxed {
+		t.Errorf("Scanner-Stand der Demo unerwartet: %+v", status)
+	}
+
+	if err := svc.servers.UpdateFields(id, map[string]any{"is_demo": true}); err != nil {
+		t.Fatal(err)
+	}
+	host, err := svc.LcmHostStatus(repositories.ScopeAll(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.Scanner == nil || host.Scanner.Version != status.Version || host.Scanner.Freshness != status.Freshness {
+		t.Errorf("LCM-Host und Sicherheitsseite widersprechen sich: %+v / %+v", host.Scanner, status)
+	}
+}
+
+// TestDemoCVEScanBehaeltFunde: Der CVE-Scan eines Demo-Servers endet ohne den
+// Hinweis auf fehlendes Trivy und lässt die Beispiel-Funde stehen.
+func TestDemoCVEScanBehaeltFunde(t *testing.T) {
+	db, repo := demoSimDB(t)
+	server := &domain.Server{Name: "web01", Host: "10.0.0.1", IsDemo: true}
+	if err := db.Create(server).Error; err != nil {
+		t.Fatal(err)
+	}
+	ref := repositories.ServerRef(server.ID)
+	db.Create(&[]domain.Vulnerability{
+		{ServerRef: ref, CVEID: "CVE-1", PackageName: "openssl", Severity: domain.SeverityCritical, Source: domain.VulnSourceOS},
+		{ServerRef: ref, CVEID: "CVE-2", PackageName: "nginx", Severity: domain.SeverityHigh, Source: domain.VulnSourceOS},
+	})
+
+	output, err := demoCVEScan(repo, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output, "Trivy") || !strings.Contains(output, "1 kritische") {
+		t.Errorf("Ausgabe unerwartet: %q", output)
+	}
+	if vulns, err := repo.FindVulnerabilities(server.ID); err != nil || len(vulns) != 2 {
+		t.Errorf("Funde sollten stehen bleiben: %d, %v", len(vulns), err)
 	}
 }

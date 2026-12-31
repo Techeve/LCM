@@ -97,6 +97,10 @@ const (
 	// Quellen fuehren fuer sie meist keine Schwere, und ein Volltreffer
 	// duerfte nicht daran vorbeirutschen, dass ein Feld leer ist.
 	AlertTypeAdvisory = "advisory"
+	// AlertCodeAdvisoryMalware ist der Ereignis-Code der Schadpakete. Er gibt
+	// ihnen eine eigene Sperrfrist: Ein gewöhnlicher Frühwarn-Alarm darf den
+	// Fund von Schadcode nicht zurückhalten.
+	AlertCodeAdvisoryMalware = AlertTypeAdvisory + ":malware"
 	// AlertTypeActionFailed: LCM kann auf einem Server nicht mehr handeln -
 	// Updates scheitern, die Verbindung ist weg, Regeln oder der CVE-Scan
 	// schlagen fehl, oder die Paketläufe sind stillschweigend ausgeblieben
@@ -269,6 +273,10 @@ type AlertEvent struct {
 	// NotifyError hält andernfalls den Fehlertext.
 	Notified    bool   `json:"notified"`
 	NotifyError string `json:"notify_error"`
+	// NotifyRetries zählt die Nachhol-Versuche, sie sind begrenzt.
+	// NotifyPending ist gesetzt, solange ein Versand läuft.
+	NotifyRetries int  `gorm:"not null;default:0" json:"-"`
+	NotifyPending bool `gorm:"not null;default:false" json:"-"`
 }
 
 // BeforeCreate vergibt eine UUID, falls noch keine gesetzt ist.

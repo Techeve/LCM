@@ -138,3 +138,34 @@ func TestExternallyReachableContainersCountForCVEs(t *testing.T) {
 		t.Errorf("erwartet genau 1 gewerteter Fund (nur der erreichbare Container), bekam: %q", cve)
 	}
 }
+
+// Die Meldung zählt Ports, nicht Einträge: Ein Bereich steht für viele.
+func TestDockerPortRangeCountsEveryPort(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	repo := repositories.NewServerRepository(env.DB())
+
+	if err := repo.UpdateFields(id, map[string]any{"firewall_active": true, "has_docker": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReplaceDockerContainers(id, []domain.DockerContainer{
+		{ContainerID: "a1", Name: "pbx", Image: "pbx:1", State: "running",
+			Ports: "0.0.0.0:10000-10099->10000-10099/udp, [::]:10000-10099->10000-10099/udp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, insights, _, err := env.Servers.Status(repositories.ScopeAll(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range insights {
+		if in.Key == "dockerPortsExposed" {
+			if in.Params["count"] != "100" || in.Params["ports"] != "10000-10099/udp (pbx)" {
+				t.Errorf("parameter: %v", in.Params)
+			}
+			return
+		}
+	}
+	t.Fatalf("kein Hinweis auf offene Docker-Ports: %+v", insights)
+}

@@ -150,14 +150,11 @@ func (s *ServerService) runBulkUpdate(targets []domain.Server, actor string) {
 	}
 }
 
-// publishBulk meldet den Stand des Sammel-Updates. Nur Zähler, keine Namen:
-// Das Update läuft über alle Server, die Meldung geht aber auch an Benutzer,
-// die nur einen Teil davon sehen dürfen.
+// publishBulk meldet, dass sich am Sammel-Update etwas getan hat. Weder Namen
+// noch Zähler: Die Meldung geht auch an Benutzer, die nur einen Teil der Server
+// sehen dürfen. Den Stand holen sie per REST, dort gilt ihr Sichtbereich.
 func (s *ServerService) publishBulk() {
-	st := s.bulk.snapshot()
-	s.bus.Publish(events.BulkProgress(events.BulkProgressData{
-		Running: st.Running, Total: st.Total, Completed: st.Completed, Failed: st.Failed,
-	}))
+	s.bus.Publish(events.BulkProgress(events.BulkProgressData{Running: s.bulk.snapshot().Running}))
 }
 
 // waitJobTerminal wartet, bis ein Job einen Endzustand erreicht, und meldet,

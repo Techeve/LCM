@@ -101,6 +101,10 @@ const advisoryEnrichCron = "45 4 * * *"
 // der Lauf selbst anhand der Einstellung.
 const advisoryMirrorCron = "15 4 * * *"
 
+// ScheduleReloadRetry ist der Abstand bis zum nächsten Versuch, wenn das
+// Neuladen die Datenbank nicht lesen konnte (Variable für Tests).
+var ScheduleReloadRetry = time.Minute
+
 // Kind-Konstanten der Schedule-Übersicht. Der Docker-Check ist KEIN
 // eigener System-Schedule mehr - er läuft als Rule des System-Sync.
 const (
@@ -153,6 +157,10 @@ type Scheduler struct {
 	// sonst erzeugte z.B. eine fehlende Backup-Passphrase alle paar Minuten
 	// einen weiteren fehlschlagenden Job. Zugriff unter mu.
 	lastBackupCatchup time.Time
+	// retry ist der anstehende neue Versuch eines gescheiterten Reloads;
+	// stopped verhindert nach Stop weitere. Beides unter mu.
+	retry   *time.Timer
+	stopped bool
 }
 
 // WithUpdateCheck verdrahtet die periodische Update-Prüfung. Optional -
@@ -201,15 +209,72 @@ func (s *Scheduler) Start() error {
 
 // Stop hält den Scheduler an (Graceful Shutdown).
 func (s *Scheduler) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.cancelRetry()
+	// Vor cron.Stop freigeben: Es wartet auf Läufe, die mu selbst brauchen.
+	s.mu.Unlock()
 	s.cron.Stop()
 }
 
 // Reload synchronisiert die registrierten Cron-Einträge mit dem aktuellen
 // Stand der aktiven Rules und der globalen Einstellungen. Nach Änderungen
 // an Rules/Schedules ODER an den Backup-/Retention-Einstellungen aufrufen.
+//
+// Erst wird alles gelesen, dann getauscht: Scheitert das Lesen, laufen die
+// bisherigen Einträge weiter. Weil darunter auch inzwischen gelöschte oder
+// abgeschaltete sind, wird das Neuladen nachgeholt.
 func (s *Scheduler) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cancelRetry()
+	state, err := s.load()
+	if err != nil {
+		slog.Error("scheduler reload failed - previous schedules stay active", "error", err)
+		if !s.stopped {
+			s.retry = time.AfterFunc(ScheduleReloadRetry, s.retryReload)
+		}
+		return err
+	}
+	s.replaceEntries(state)
+	return nil
+}
+
+func (s *Scheduler) retryReload() {
+	defer safego.Recover("scheduler-reload-retry", nil)
+	_ = s.Reload() // protokolliert selbst und plant den nächsten Versuch
+}
+
+// cancelRetry erwartet den gehaltenen Mutex.
+func (s *Scheduler) cancelRetry() {
+	if s.retry != nil {
+		s.retry.Stop()
+		s.retry = nil
+	}
+}
+
+// scheduleState ist alles, was Reload aus der Datenbank braucht.
+type scheduleState struct {
+	schedules []domain.Schedule
+	windows   []domain.AgentUpdatePolicy
+	settings  *domain.GlobalSettings
+}
+
+func (s *Scheduler) load() (state scheduleState, err error) {
+	if state.schedules, err = s.groups.FindAllSchedules(); err != nil {
+		return state, err
+	}
+	if s.agentUpdates != nil && s.runAgentUpdate != nil {
+		if state.windows, err = s.agentUpdates(); err != nil {
+			return state, err
+		}
+	}
+	state.settings, err = s.settings.Get()
+	return state, err
+}
+
+// replaceEntries tauscht alle Cron-Einträge aus. Erwartet den gehaltenen Mutex.
+func (s *Scheduler) replaceEntries(state scheduleState) {
 	// Kompletter Neuaufbau (einfach, robust - überschaubare Anzahl).
 	for _, e := range s.cron.Entries() {
 		s.cron.Remove(e.ID)
@@ -218,12 +283,8 @@ func (s *Scheduler) Reload() error {
 	s.system = map[string]cron.EntryID{}
 
 	// 1. Gruppen-Schedules (mit ihren Rules).
-	schedules, err := s.groups.FindAllSchedules()
-	if err != nil {
-		return err
-	}
-	for i := range schedules {
-		sched := schedules[i] // Kopie für die Closure
+	for i := range state.schedules {
+		sched := state.schedules[i] // Kopie für die Closure
 		if !sched.Enabled {
 			continue
 		}
@@ -243,17 +304,10 @@ func (s *Scheduler) Reload() error {
 	// 1b. Fenster der Agent-Update-Regeln. Der Lauf dauert so lang wie das
 	// Fenster; er hängt deshalb nicht am Cron-Eintrag (dessen Stop auf laufende
 	// Läufe wartet), sondern in einer eigenen Goroutine.
-	if s.agentUpdates != nil && s.runAgentUpdate != nil {
-		if err := s.addAgentUpdateWindows(); err != nil {
-			return err
-		}
-	}
+	s.addAgentUpdateWindows(state.windows)
 
 	// 2. System-Schedules aus den Einstellungen (Backup + Cleanup).
-	settings, err := s.settings.Get()
-	if err != nil {
-		return err
-	}
+	settings := state.settings
 	if settings.BackupEnabled && settings.BackupIntervalHours > 0 {
 		s.addSystem(KindBackup, backupCron(settings.BackupIntervalHours, settings.BackupTimeOrDefault()), func() {
 			s.executor.RunBackup("scheduler")
@@ -292,16 +346,11 @@ func (s *Scheduler) Reload() error {
 	if s.subscriptionCheck != nil {
 		s.addSystem("subscription-check", subscriptionCheckCron, s.subscriptionCheck)
 	}
-	return nil
 }
 
 // addAgentUpdateWindows legt für jede eingeschaltete Agent-Update-Regel den
 // Beginn ihres Fensters an. Erwartet den gehaltenen Mutex (läuft aus Reload).
-func (s *Scheduler) addAgentUpdateWindows() error {
-	policies, err := s.agentUpdates()
-	if err != nil {
-		return err
-	}
+func (s *Scheduler) addAgentUpdateWindows(policies []domain.AgentUpdatePolicy) {
 	for i := range policies {
 		groupID, expr := policies[i].GroupID, policies[i].CronExpr
 		_, err := s.add(expr, func() {
@@ -312,7 +361,6 @@ func (s *Scheduler) addAgentUpdateWindows() error {
 				"group_id", groupID, "expr", expr, "error", err)
 		}
 	}
-	return nil
 }
 
 // add registriert run unter einem gespeicherten Ausdruck (siehe

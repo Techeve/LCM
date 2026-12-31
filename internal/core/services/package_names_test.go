@@ -158,11 +158,11 @@ func TestPackagesRuleSkipsUnknownAndHeld(t *testing.T) {
 	env.Executor.RunRule(rule, "admin")
 
 	lines := strings.Split(strings.Join(env.Dialer.Commands, "\n"), "\n")
-	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "--only-upgrade") })
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "pkgs=") })
 	if i < 0 {
 		t.Fatalf("keine Aktualisierung: %v", env.Dialer.Commands)
 	}
-	if !strings.Contains(lines[i], "--only-upgrade -y openssl;") {
+	if !strings.Contains(lines[i], "openssl") || strings.Contains(lines[i], "nginx") {
 		t.Errorf("nur openssl erwartet: %s", lines[i])
 	}
 }

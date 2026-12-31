@@ -265,6 +265,8 @@ nie an den öffentlichen Teil desselben Servers.
 Wird der Zugang nicht akzeptiert - Subscription abgelaufen oder Schlüssel
 ungültig -, macht die Umstellung alle Änderungen rückgängig und stellt den
 Community-Kanal wieder her. Eine Maschine bleibt so nie ohne Paketquelle zurück.
+War Enterprise schon eingerichtet und du richtest es erneut ein, behält eine
+gescheiterte Prüfung stattdessen den bisherigen Zugang und die bisherige Quelle.
 Der Rückweg steht auch später offen: in LCM unter *Paketkanal des LCM-Hosts* den
 Community-Kanal wählen. Das entfernt Zugangsdaten, Enterprise-Quelle,
 Vorrang-Regel und eine eventuelle Beta-Quelle.
@@ -290,7 +292,7 @@ Die Subscription wird direkt in der LCM-Oberfläche verwaltet. Dazu fragt LCM de
    die Umstellung läuft als Job auf dem LCM-Host (der apt nutzt). Beim Enterprise-Kanal:
    Zugangsdaten nach `/etc/apt/auth.conf.d/` (0600), eigene Quelle,
    Kanaltrennung, Prüfung nur gegen die neue Quelle - bei Fehlschlag
-   vollständiger Rückbau. Der Rückweg („Community-Kanal") bricht ab, statt
+   vollständiger Rückbau (ein laufender Enterprise-Zugang bleibt). Der Rückweg („Community-Kanal") bricht ab, statt
    eine Maschine ohne Paketquelle zurückzulassen.
 
 Key und Zugangsschlüssel liegen AES-GCM-verschlüsselt in der Datenbank. Beim

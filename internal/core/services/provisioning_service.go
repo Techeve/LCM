@@ -156,10 +156,12 @@ func (s *ProvisioningService) SyncServer(server *domain.Server, ctx SessionConte
 	_ = s.servers.ReplaceStorageHealth(server.ID, scan.StorageHealth)
 	_ = s.servers.ReplaceServerUsers(server.ID, scan.Users)
 	_ = s.servers.ReplaceServerUserLogins(server.ID, scan.UserLogins)
-	_ = s.servers.ReplaceDockerContainers(server.ID, scan.DockerContainers)
-	_ = s.servers.ReplaceDockerImages(server.ID, scan.DockerImages)
-	log.WriteString(fmt.Sprintf("Hardware-Sync: %d Pakete, %d Snaps, %d Container, %d Images, Disk %d%%\n",
-		len(scan.Packages), len(scan.Snaps), len(scan.DockerContainers), len(scan.DockerImages), fresh.DiskUsagePercent()))
+	storeDockerInventory(s.servers, server.ID, scan)
+	fmt.Fprintf(&log, "Hardware-Sync: %d Pakete, %d Snaps, %s, Disk %d%%\n",
+		len(scan.Packages), len(scan.Snaps), dockerCounts(scan), fresh.DiskUsagePercent())
+	if scan.DockerUnreadable {
+		log.WriteString(dockerWarning(errDockerUnreadable))
+	}
 
 	// 2. Linux-Benutzer verteilen.
 	out, err := s.distributeUsers(conn, server)

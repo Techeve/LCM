@@ -707,7 +707,7 @@ export const serversApi = {
   deepScan: (id: number) => api.post(`${SERVERS_URL}/${id}/deep-scan`),
   secureRepositories: (id: number) => api.post(`${SERVERS_URL}/${id}/repositories/secure`),
   restrictSudo: (id: number) => api.post(`${SERVERS_URL}/${id}/restrict-sudo`),
-  decommission: (id: number, purge: boolean) => api.post(`${SERVERS_URL}/${id}/decommission`, { purge }),
+  decommission: (id: number, purge: boolean) => api.post<{ kept_accounts?: string[] | null }>(`${SERVERS_URL}/${id}/decommission`, { purge }),
   updateSettings: (id: number, patch: Record<string, unknown>) => api.patch(`${SERVERS_URL}/${id}/settings`, patch),
   terminalTicket: (id: number) => api.post<{ ticket: string }>(`${SERVERS_URL}/${id}/terminal/ticket`, {}),
 };

@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -25,8 +26,9 @@ const (
 	// bei config_files (selbst kommagetrennt!) nicht sicher parsebar,
 	// daher der Umweg über inspect mit festem Template. `index` toleriert
 	// fehlende Labels (leerer String statt Fehler), xargs -r toleriert
-	// null Container.
-	dockerInspectCmd = `docker ps -aq | xargs -r docker inspect --format '{{.Id}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.service"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project.config_files"}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}' 2>/dev/null`
+	// null Container. "|| true": Verschwindet ein Container zwischen den beiden
+	// Befehlen, endet inspect mit 1, die übrigen Zeilen stimmen trotzdem.
+	dockerInspectCmd = `docker ps -aq | xargs -r docker inspect --format '{{.Id}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.service"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project.working_dir"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.project.config_files"}}{{"\t"}}{{.Image}}{{"\t"}}{{.Config.Image}}' 2>/dev/null || true`
 	// dockerImagesCmd listet Images mit Manifest-Digest - die
 	// Vergleichsbasis für den zentralen Registry-Update-Check.
 	dockerImagesCmd = `docker images --no-trunc --digests --format '{{json .}}' 2>/dev/null`
@@ -37,28 +39,69 @@ const (
 	// Tag in `docker images` - oder fehlt dort ganz (Docker 29 mit containerd-
 	// Image-Speicher); der Dangling-Filter kennt es immer. `range` statt `join`:
 	// Docker liefert dort []interface{}.
-	dockerUntaggedCmd = `docker images -qf dangling=true --no-trunc | xargs -r docker image inspect --format '{{.Id}}{{"\t"}}{{.Size}}{{"\t"}}{{range .RepoDigests}}{{.}} {{end}}' 2>/dev/null`
+	dockerUntaggedCmd = `docker images -qf dangling=true --no-trunc | xargs -r docker image inspect --format '{{.Id}}{{"\t"}}{{.Size}}{{"\t"}}{{range .RepoDigests}}{{.}} {{end}}' 2>/dev/null || true`
 )
+
+// errDockerNoAnswer: Die Listen eines gestoppten Dienstes sind leer und sähen
+// aus wie ein Server ohne Container und ohne Sicherheitslücken.
+var errDockerNoAnswer = errors.New("docker ließ sich nicht auslesen (läuft der docker-dienst?)")
+
+var errDockerUnreadable = fmt.Errorf("%w, der bisherige stand bleibt", errDockerNoAnswer)
+
+// dockerWarning ist die Protokollzeile zu einem Bestand, der nicht neu
+// eingelesen werden konnte; ohne Fehler ist sie leer.
+func dockerWarning(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "Warnung: " + err.Error() + "\n"
+}
 
 // scanDocker erfasst das Docker-Inventar (Container + Images) über eine
 // bestehende SSH-Verbindung. Docker-Kommandos brauchen root - sie laufen
 // via wrapSudo unter dem Login-User. Fehlt Docker, bleibt alles leer;
-// einzelne fehlschlagende Kommandos brechen den Scan nicht ab (run liefert
-// dann "" - wie beim übrigen System-Scan).
-func scanDocker(res *scanResult, loginUser string, restricted bool, run func(label, cmd string) string) {
-	res.HasDocker = firstLine(run("has-docker", "command -v docker 2>/dev/null || true")) != ""
+// einzelne fehlschlagende Kommandos brechen den Scan nicht ab, markieren den
+// Bestand aber als unlesbar (res.DockerUnreadable). Ist Docker dabei auf Dauer
+// weg, zählt es als nicht vorhanden (res.DockerGone).
+func scanDocker(res *scanResult, loginUser string, restricted bool, run func(label, cmd string) (string, bool)) {
+	read := func(label, cmd string) string {
+		out, ok := run(label, cmd)
+		res.DockerUnreadable = res.DockerUnreadable || !ok
+		return out
+	}
+	res.HasDocker = firstLine(read("has-docker", "command -v docker 2>/dev/null || true")) != ""
 	if !res.HasDocker {
 		return
 	}
 	sudo := func(cmd string) string { return wrapSudo(loginUser, restricted, cmd) }
 	// Compose v2 ist ein CLI-Plugin ("docker compose"); v1 (docker-compose)
 	// ist EOL und außen vor - ohne Plugin gibt es keine Projekt-Updates.
-	res.HasCompose = strings.TrimSpace(run("compose", sudo("docker compose version --short 2>/dev/null || true"))) != ""
-	res.DockerContainers = parseDockerPS(run("docker-ps", sudo(dockerPSCmd)))
-	applyComposeLabels(res.DockerContainers, run("docker-inspect", sudo(dockerInspectCmd)))
-	untagged := parseUntaggedImages(run("docker-untagged", sudo(dockerUntaggedCmd)))
-	res.DockerImages = parseDockerImages(run("docker-images", sudo(dockerImagesCmd)), untagged)
+	res.HasCompose = strings.TrimSpace(read("compose", sudo("docker compose version --short 2>/dev/null || true"))) != ""
+	res.DockerContainers = parseDockerPS(read("docker-ps", sudo(dockerPSCmd)))
+	applyComposeLabels(res.DockerContainers, read("docker-inspect", sudo(dockerInspectCmd)))
+	listed := len(res.DockerContainers)
+	res.DockerContainers = slices.DeleteFunc(res.DockerContainers, vanishedContainer)
+	if listed > 0 && len(res.DockerContainers) == 0 {
+		res.DockerUnreadable = true // keine einzige Antwort: der Dienst ist weg
+	}
+	untagged := parseUntaggedImages(read("docker-untagged", sudo(dockerUntaggedCmd)))
+	res.DockerImages = parseDockerImages(read("docker-images", sudo(dockerImagesCmd)), untagged)
 	markImagesInUse(res.DockerImages, res.DockerContainers)
+	if res.DockerUnreadable {
+		dropGoneDocker(res, run)
+	}
+}
+
+// dropGoneDocker behandelt auf Dauer entferntes Docker wie deinstalliertes:
+// Ein übrig gebliebener Client allein ist kein Docker mehr.
+func dropGoneDocker(res *scanResult, run func(label, cmd string) (string, bool)) {
+	out, ok := run("docker-gone", dockerGoneCmd)
+	if !ok || firstLine(out) != dockerGone {
+		return
+	}
+	res.DockerGone, res.DockerUnreadable = true, false
+	res.HasDocker, res.HasCompose = false, false
+	res.DockerContainers, res.DockerImages = nil, nil
 }
 
 // parseDockerPS parst die JSON-Zeilen von `docker ps -a --format '{{json .}}'`.
@@ -123,6 +166,11 @@ func applyComposeLabels(containers []domain.DockerContainer, out string) {
 		}
 	}
 }
+
+// vanishedContainer meldet einen Container, den inspect nicht mehr kannte: Er
+// verschwand während des Auslesens. Ohne seine Labels sähe ein Compose-Container
+// wie ein einzelner aus.
+func vanishedContainer(c domain.DockerContainer) bool { return c.ImageID == "" }
 
 // cleanTemplateValue normalisiert eine Go-Template-Ausgabe: Container ganz
 // OHNE Labels haben eine nil-Map, und `index` auf nil liefert den String
@@ -302,21 +350,64 @@ func withDefaultTag(ref string) string {
 	return ref + ":latest"
 }
 
+// storeDockerInventory ersetzt Container und Images durch das Ergebnis eines
+// Scans. Ließ sich Docker nicht auslesen, bleibt der Bestand stehen; ohne
+// Docker gehen auch die CVE-Funde.
+func storeDockerInventory(servers *repositories.ServerRepository, serverID uint, scan *scanResult) {
+	if scan.DockerUnreadable {
+		return
+	}
+	replaceDockerInventory(servers, serverID, scan)
+	if !scan.HasDocker {
+		_ = servers.DeleteDockerVulnerabilitiesExcept(serverID, nil)
+	}
+}
+
+func replaceDockerInventory(servers *repositories.ServerRepository, serverID uint, scan *scanResult) {
+	_ = servers.ReplaceDockerContainers(serverID, scan.DockerContainers)
+	_ = servers.ReplaceDockerImages(serverID, scan.DockerImages)
+}
+
+// storeReconnectDocker übernimmt den Bestand nach dem Neuverbinden und liefert
+// die Zeile dazu. Hinter einem neuen Host-Key steht eine andere Maschine: Dann
+// bleibt vom alten Bestand samt Funden nichts, auch wenn Docker dort schweigt.
+func storeReconnectDocker(servers *repositories.ServerRepository, serverID uint, scan *scanResult, otherMachine bool) string {
+	if otherMachine {
+		replaceDockerInventory(servers, serverID, scan)
+		_ = servers.DeleteDockerVulnerabilitiesExcept(serverID, nil)
+		return ""
+	}
+	storeDockerInventory(servers, serverID, scan)
+	if scan.DockerUnreadable {
+		return dockerWarning(errDockerUnreadable)
+	}
+	return ""
+}
+
+// dockerCounts nennt den Docker-Bestand für die Zusammenfassung eines Scans.
+func dockerCounts(scan *scanResult) string {
+	if scan.DockerUnreadable {
+		return "Docker nicht lesbar (bisheriger Stand bleibt)"
+	}
+	return fmt.Sprintf("%d Container, %d Images", len(scan.DockerContainers), len(scan.DockerImages))
+}
+
 // rescanDockerInto liest das Docker-Inventar eines Servers über eine
 // bestehende Verbindung neu ein und ersetzt Container + Images in der DB
-// (best effort, nach Docker-Aktionen - Pendant zu rescanPackagesInto).
-func rescanDockerInto(servers *repositories.ServerRepository, conn sshx.Conn, server *domain.Server) {
+// (nach Docker-Aktionen - Pendant zu rescanPackagesInto). Bei einem Fehler
+// bleiben Bestand und CVE-Funde, wie sie sind.
+func rescanDockerInto(servers *repositories.ServerRepository, conn sshx.Conn, server *domain.Server) error {
 	res := &scanResult{}
-	run := func(_, cmd string) string {
-		out, _, err := conn.Run(cmd)
+	run := func(_, cmd string) (string, bool) {
+		out, code, err := conn.Run(cmd)
 		if err != nil {
 			res.Err = err
 		}
-		return out
+		return out, err == nil && code == 0
 	}
 	scanDocker(res, server.ServiceUser, server.RestrictedSudo, run)
 	if res.Err != nil {
-		return // unvollständig, der bisherige Stand bleibt
+		return scanInterrupted(res.Err)
 	}
 	// has_docker/has_compose IMMER mitschreiben - auch wenn Docker gerade
 	// nicht (mehr) vorhanden ist. Der dedizierte Docker-Refresh ließ die
@@ -325,11 +416,11 @@ func rescanDockerInto(servers *repositories.ServerRepository, conn sshx.Conn, se
 	_ = servers.UpdateFields(server.ID, map[string]any{
 		"has_docker": res.HasDocker, "has_compose": res.HasCompose,
 	})
-	if !res.HasDocker {
-		return
+	server.HasDocker = res.HasDocker
+	if res.DockerUnreadable {
+		return errDockerUnreadable
 	}
-	_ = servers.ReplaceDockerContainers(server.ID, res.DockerContainers)
-	_ = servers.ReplaceDockerImages(server.ID, res.DockerImages)
+	storeDockerInventory(servers, server.ID, res)
 	// CVE-Funde von Images, die der Scan nicht mehr prüft (ersetzt, entfernt,
 	// Container gestoppt), sofort abräumen - nicht erst beim nächsten
 	// täglichen Docker-Check.
@@ -338,4 +429,5 @@ func rescanDockerInto(servers *repositories.ServerRepository, conn sshx.Conn, se
 		scanned = append(scanned, img.VulnRef())
 	}
 	_ = servers.DeleteDockerVulnerabilitiesExcept(server.ID, scanned)
+	return nil
 }

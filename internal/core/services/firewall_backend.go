@@ -25,6 +25,8 @@ type firewallBackend struct {
 	activeFrom    func(output string) bool
 	inSync        func(statusOutput string, ssh domain.FirewallRule, rules []domain.FirewallRule) bool
 	allowPortCmd  func(port int) string
+	// removePortCmd nimmt allowPortCmd zurück. nil bei nftables: Dort setzt
+	// LCM seine Tabelle neu, statt eine einzelne Regel zu suchen.
 	removePortCmd func(port int) string
 	// applyArgs sind die Parameter, die der Helper statt des Skripts bekommt
 	// (firewall-apply). nil bei ufw: das steht selbst auf der sudo-Whitelist.
@@ -49,7 +51,9 @@ func firewallBackendOf(server *domain.Server, name string) firewallBackend {
 	be.disableScript = func() string { return helperCmd("firewall-disable", tool) }
 	be.statusCmd = helperCmd("firewall-status", tool)
 	be.allowPortCmd = func(port int) string { return helperCmd("firewall-port", "allow", tool, strconv.Itoa(port)) }
-	be.removePortCmd = func(port int) string { return helperCmd("firewall-port", "remove", tool, strconv.Itoa(port)) }
+	if be.removePortCmd != nil {
+		be.removePortCmd = func(port int) string { return helperCmd("firewall-port", "remove", tool, strconv.Itoa(port)) }
+	}
 	return be
 }
 
@@ -79,7 +83,6 @@ func firewallBackendByName(name string) firewallBackend {
 			activeFrom:    nftablesActiveFromOutput,
 			inSync:        nftablesInSync,
 			allowPortCmd:  nftablesAllowPortCmd,
-			removePortCmd: nftablesRemovePortCmd,
 			applyArgs: func(ssh domain.FirewallRule, rules []domain.FirewallRule) []string {
 				return []string{nftablesApplyArg(ssh, rules)}
 			},

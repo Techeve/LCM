@@ -20,6 +20,11 @@ Der System-Sync erfasst pro Server:
 Die Server-Flags `has_docker` / `has_compose` zeigen an, ob Docker bzw. Compose
 vorhanden ist. Podman und Compose v1 sind außerhalb des Funktionsumfangs.
 
+Lässt sich Docker nicht auslesen, etwa weil der Dienst steht, behält LCM den
+bisherigen Bestand samt CVE-Funden. Das Job-Protokoll meldet das als Warnung.
+Ist der Dienst entfernt oder abgeschaltet, verschwinden Container, Images und
+ihre CVE-Funde beim nächsten Einlesen.
+
 ## Zentraler Update-Check
 
 Der **Docker-Check** ist Teil des täglichen System-Sync (siehe
@@ -116,6 +121,9 @@ Beim Container-Update wird der alte Container zuerst nur umbenannt
 (`NAME.lcm-old`). Scheitern das Umbenennen, das Erstellen oder der Start, läuft
 er unter altem Namen wieder. Gelöscht wird er erst, wenn der neue läuft. Gibt es
 schon einen Container `NAME.lcm-old`, bricht LCM ab, ohne etwas anzuhalten.
+Container, die mit `--rm` gestartet wurden, lässt LCM unberührt und nennt das im
+Job: Docker löscht sie schon beim Anhalten. Lege sie ohne `--rm` neu an, wenn
+LCM sie aktualisieren soll.
 
 - Die Auswahl (Command) ist optional: leer = alle betroffenen Projekte bzw.
   Container der Gruppe, ein Name schränkt auf dieses eine ein.

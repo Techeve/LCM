@@ -1179,6 +1179,8 @@ paths:
 
         Server → Client: `{"type":"hello","version","build"}` after connecting; `{"type":"subscribed","topics":[...]}` in response to subscribe/unsubscribe; `{"type":"event","event":"server.busy|server.status|job.progress|job.finished|alert.fired|bulk.progress|system.build","topic":"...","data":{...}}`; `{"type":"resync"}` if events were lost (reload everything); `{"type":"ping"}` every 30 seconds (in addition to the WebSocket ping); `{"type":"error","code","error","topic"}` for invalid messages.
 
+        `bulk.progress` carries only `{"running"}`, that is whether a bulk update is running. `GET /security/update-all` returns its state within your own scope.
+
         Every event is filtered by the user's permissions and server groups.
       responses:
         '101':
@@ -3505,6 +3507,8 @@ paths:
       responses:
         '200':
           description: Successful.
+        '422':
+          description: Rule type that does not exist for groups (`group.invalid_rule_type`); `backup` and `cleanup` only run as system schedules.
         '401':
           description: Not signed in.
         '403':
@@ -4259,7 +4263,9 @@ paths:
         '401':
           description: Not signed in.
         '403':
-          description: No permission.
+          description: No permission, or without the admin role `server.agent_token_admin_only`
+            - the server holds Linux users of the System group, so an admin issues the new
+            token.
         '409':
           description: The server is not an agent server.
   /api/v1/servers/{id}/apps:
@@ -4830,7 +4836,7 @@ paths:
       summary: Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion.
       operationId: serverCtrl_Decommission
       description: |-
-        Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion. Without purge, the server is only removed from LCM. Callers who do not manage all groups of the server (other than the System group) get 403 `server.shared_groups`.
+        Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion. On agent servers, purge removes the distributed accounts and profiles through the agent, which must be connected for that; the agent itself stays installed. Without purge, the server is only removed from LCM. Callers who do not manage all groups of the server (other than the System group) get 403 `server.shared_groups`.
 
         Required permission: `servers:write`.
       parameters:
@@ -4853,11 +4859,15 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
-          description: Successful.
+          description: Successful. `kept_accounts` lists accounts left on the server because they carry no
+            trace of LCM (otherwise `null`).
         '401':
           description: Not signed in.
         '403':
           description: No permission.
+        '502':
+          description: The cleanup failed (`server.action_failed`), for example because
+            the agent is not connected. The server stays in LCM.
   /api/v1/servers/{id}/harden-suggestions:
     get:
       tags:
@@ -6067,7 +6077,8 @@ paths:
         '202':
           description: Job started ({status, job_id, job_name}).
         '400':
-          description: Invalid rules.
+          description: Invalid rules, or `firewall.ssh_sources_empty` - the SSH access
+            restriction contains no address. Nothing changes on the server.
         '401':
           description: Not signed in.
         '403':
@@ -6558,7 +6569,7 @@ paths:
       description: |-
         Creates a pin. A pin protects a package from cleanup (autoremove) and from targeted removal (no_remove) and/or freezes its version (hold). A trailing `*` in the name acts as a prefix pattern (`linux-image-*`). If the same name already exists in the same scope, its effects are updated.
 
-        The pin takes effect on the target once it is applied (separate endpoint) or the next cleanup run happens - the latter writes the protection files itself before removing anything.
+        The pin takes effect on the target once it is applied (separate endpoint) or the next cleanup run happens - the latter writes the protection files itself before removing anything. LCM also applies a frozen version (hold) on the target before every update run.
 
         Required permission: `servers:write`.
       parameters:
@@ -6628,7 +6639,7 @@ paths:
       summary: Pin package pins on the server.
       operationId: serverCtrl_ApplyPackagePins
       description: |-
-        Writes the effective pins (global + server-specific) to the target - per package manager with its own means (APT::NeverAutoRemove/apt-mark, dnf protected.d/versionlock, zypper addlock, pacman HoldPkg/IgnorePkg, apk hold). Idempotent: pins deleted in LCM also disappear on the server. Asynchronous job (202 {status, job_id, job_name}).
+        Writes the effective pins (global + server-specific) to the target - per package manager with its own means (APT::NeverAutoRemove/apt-mark, dnf protected.d/versionlock, zypper addlock, pacman HoldPkg/IgnorePkg; apk has no hold, there updates of all packages leave frozen ones out). Idempotent: pins deleted in LCM also disappear on the server. Asynchronous job (202 {status, job_id, job_name}).
 
         In restricted mode the LCM helper writes the protection files.
 
@@ -6929,7 +6940,7 @@ paths:
       summary: Restarts the server.
       operationId: serverCtrl_Reboot
       description: |-
-        Restarts the server. Needs full root access (blocked in restricted sudo mode).
+        Restarts the server. Needs full root access (blocked in restricted sudo mode). The job only ends once the server answers again after restarting; it fails if the server does not come back or answers without having restarted.
 
         Required permission: `servers:write`.
       parameters:
@@ -7528,7 +7539,10 @@ paths:
         '200':
           description: Successful.
         '409':
-          description: Name or host/port already taken.
+          description: Name or host/port already taken. Without the admin role also
+            `server.address_unverified` - this server does not answer at the new address with
+            its known key, or the address must not be used (on agent servers only the port can
+            be changed).
         '401':
           description: Not signed in.
         '403':
@@ -8360,6 +8374,9 @@ paths:
           description: Successful.
         '404':
           description: Not found.
+        '409':
+          description: Group rules still use the cache (`apt_cache.in_use`, the rules are
+            listed in `params.rules`).
   /api/v1/settings/apt-caches/{id}/status:
     get:
       tags:
@@ -8975,6 +8992,9 @@ paths:
           description: Successful.
         '400':
           description: Invalid input.
+        '409':
+          description: The list restricts SSH access and must not become empty
+            (`allowlist.restricts_ssh`, the servers are listed in `params.servers`).
         '401':
           description: Not signed in.
         '403':

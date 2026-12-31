@@ -16,7 +16,8 @@ import (
 // Protokoll, Job-Verknüpfung und Sperre wie jede andere Server-Aktion.
 //
 // Das Vorgehen: Zugangsdaten in apt auth.conf.d, eigene Quelle, Prüfung NUR
-// gegen die neue Quelle, Rückbau bei Fehlschlag; die Community-Quelle bleibt,
+// gegen die neue Quelle, Rückbau bei Fehlschlag (ein laufender
+// Enterprise-Zugang bleibt); die Community-Quelle bleibt,
 // LCM-Pakete daraus sperrt eine Vorrang-Regel nach Suite. Die Zugangsdaten
 // sind hier der instanzgebundene Zugangsschlüssel, nicht der Subscription-Key.
 //
@@ -239,6 +240,25 @@ func enterpriseChannelStep(host *domain.Server, repoURL, login string) string {
 	return helperCurrentStep(true) + "\n" + pipeSecret(helperCmd("host-apt-channel", "enterprise", repoURL, login))
 }
 
+// keepEnterpriseSnippet sichert einen laufenden Enterprise-Zugang: Scheitert ein
+// erneuter Wechsel, kommt er zurück, statt abgebaut zu werden. apt liest die
+// Sicherungen wegen der Endung nicht, „cp -p" behält die Rechte der
+// Zugangsdatei, und jeder Ausgang, auch ein Signal, räumt sie weg. Erst wenn
+// beide vollständig sind, ersetzt die Rücknahme das Wegräumen.
+const keepEnterpriseSnippet = "PREV=\n" +
+	"if [ -f \"$AUTH\" ] && [ -f \"$ENT\" ]; then\n" +
+	"  PREV=1\n" +
+	"  trap 'rm -f \"$AUTH.lcm-prev\" \"$ENT.lcm-prev\"' EXIT\n" +
+	"  trap 'exit 1' HUP INT PIPE TERM\n" +
+	"  cp -p \"$AUTH\" \"$AUTH.lcm-prev\"\n" +
+	"  cp -p \"$ENT\" \"$ENT.lcm-prev\"\n" +
+	"  trap 'mv -f \"$AUTH.lcm-prev\" \"$AUTH\"; mv -f \"$ENT.lcm-prev\" \"$ENT\"' EXIT\n" +
+	"fi\n"
+
+// dropEnterpriseBackupSnippet verwirft die Sicherung nach bestandener Prüfung.
+const dropEnterpriseBackupSnippet = "trap - EXIT HUP INT PIPE TERM\n" +
+	"rm -f \"$AUTH.lcm-prev\" \"$ENT.lcm-prev\"\n"
+
 // enterpriseChannelBody erwartet $REPO, $LOGIN und in $LCM_LINE den
 // Zugangsschlüssel.
 func enterpriseChannelBody(p aptChannelPaths) string {
@@ -248,6 +268,7 @@ func enterpriseChannelBody(p aptChannelPaths) string {
 		keyringSnippet(p.KeyringGlobs) +
 		"umask 077\n" +
 		"mkdir -p \"$(dirname \"$AUTH\")\"\n" +
+		keepEnterpriseSnippet +
 		"printf 'machine %s\\nlogin %s\\npassword %s\\n' \"$REPO\" \"$LOGIN\" \"$LCM_LINE\" > \"$AUTH\"\n" +
 		"chmod 0600 \"$AUTH\"\n" +
 		"printf 'deb [signed-by=%s] %s " + subAptSuiteEnterprise + " main\\n' \"$KEYRING\" \"$REPO\" > \"$ENT\"\n" +
@@ -255,11 +276,16 @@ func enterpriseChannelBody(p aptChannelPaths) string {
 		// laut scheitern und rückgebaut werden, nicht im Rauschen eines
 		// vollen apt-get update untergehen.
 		"if ! apt-get update -qq -o Dir::Etc::sourcelist=\"sources.list.d/$(basename \"$ENT\")\" -o Dir::Etc::sourceparts=\"-\" -o APT::Get::List-Cleanup=\"0\"; then\n" +
+		"  if [ -n \"$PREV\" ]; then\n" +
+		"    echo 'Die Prüfung ist fehlgeschlagen (Zugang abgelehnt oder Server nicht erreichbar) - dein bisheriger Enterprise-Zugang bleibt bestehen.'\n" +
+		"    exit 1\n" +
+		"  fi\n" +
 		"  rm -f \"$AUTH\" \"$ENT\" \"$PREF\"\n" +
 		comEnableSnippet +
 		"  echo 'Enterprise-Kanal NICHT eingerichtet - Zugang abgelehnt; Community-Quelle wiederhergestellt.'\n" +
 		"  exit 1\n" +
 		"fi\n" +
+		dropEnterpriseBackupSnippet +
 		// Eine Beta-Quelle von früher muss weg: sie ist offen und läge
 		// versionsmäßig vor dem abgehangenen Kanal - der Enterprise-Wechsel
 		// wäre damit hinfällig. Erst nach der bestandenen Prüfung, damit der

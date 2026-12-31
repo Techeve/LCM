@@ -78,6 +78,7 @@ func dockerFirewallInsight(exposures []DockerPortExposure, firewallActive bool) 
 	}
 	seen := map[string]bool{}
 	var ports []string
+	count := 0
 	for _, e := range exposures {
 		label := e.HostPort + "/" + e.Proto + " (" + e.Container + ")"
 		if seen[label] {
@@ -85,15 +86,16 @@ func dockerFirewallInsight(exposures []DockerPortExposure, firewallActive bool) 
 		}
 		seen[label] = true
 		ports = append(ports, label)
+		count += domain.PortCount(e.HostPort)
 	}
 	list := strings.Join(ports, ", ")
 	return &domain.StatusInsight{
 		Severity: "info",
 		Key:      "dockerPortsExposed",
-		Params:   map[string]string{"count": strconv.Itoa(len(ports)), "ports": list},
+		Params:   map[string]string{"count": strconv.Itoa(count), "ports": list},
 		Message: fmt.Sprintf("Firewall aktiv, aber %d Docker-%s an ihr vorbei erreichbar: %s. "+
 			"Docker veröffentlicht Ports vor der ufw-Kette - das ist so vorgesehen und wird von LCM nicht verändert.",
-			len(ports), plural(len(ports), "Port ist", "Ports sind"), list),
+			count, plural(count, "Port ist", "Ports sind"), list),
 	}
 }
 

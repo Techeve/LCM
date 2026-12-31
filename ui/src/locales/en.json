@@ -2218,7 +2218,8 @@
     "allowlist": {
       "in_use": "The IP allowlist is still in use",
       "invalid_input": "Invalid allowlist: {detail}",
-      "not_found": "Allowlist not found"
+      "not_found": "Allowlist not found",
+      "restricts_ssh": "The list must not be empty, it still restricts SSH access to: {servers}. Change the SSH access there first"
     },
     "apikey": {
       "invalid_expiry": "“expires_in_days” must be positive – omit the field for a key without expiry",
@@ -2243,6 +2244,8 @@
       "slug_taken": "An application with this technical name already exists"
     },
     "apt_cache": {
+      "ambiguous": "There are several APT caches – choose one in the rule or action",
+      "in_use": "The APT cache is still in use: {rules} (group / rule). Choose another cache there or remove the rule first",
       "invalid_input": "Invalid APT cache: {detail}",
       "not_found": "APT cache not found",
       "not_selected": "No APT cache is selected or configured – create one in the settings"
@@ -2371,6 +2374,7 @@
     },
     "firewall": {
       "invalid_rules": "Invalid firewall rules",
+      "ssh_sources_empty": "The SSH access restriction contains no address, you would lock yourself out of the server. Add an address again or remove the restriction. Nothing was changed on the server",
       "invalid_opening": "This opening does not exist on the server or LCM cannot remove it",
       "ssh_forward": "This forward covers the SSH port. LCM may reach the server through it, so LCM does not remove it"
     },
@@ -2510,8 +2514,10 @@
     },
     "server": {
       "action_failed": "The action failed on the target system: {detail}",
+      "address_unverified": "Address not changed: LCM does not reach this server there with its known key, or the address must not be used here. An administrator can check this.",
       "agent_offline": "The agent is not connected",
       "agent_pending": "An agent server with this name already exists but has never connected",
+      "agent_token_admin_only": "This server holds users of the System group, so an admin issues a new agent token",
       "agent_unsupported": "Not available for agent servers – they are managed through the lcm-agent",
       "busy": "A job is already running on this server – the action is blocked",
       "capability_not_failed": "This category has not failed – there is nothing to retry",
@@ -3978,6 +3984,7 @@
         "demo_server": "This is a demo server: nothing is executed.",
         "restricted_sudo": "Sudo is restricted on this server, only approved commands run.",
         "no_security_channel": "This server has no security channel of its own, so there are no security-only updates.",
+        "frozen_skipped": "Frozen and therefore not included: {packages}.",
         "nothing_pending": "Nothing to do: no pending updates.",
         "exact_version": "Exactly version {version} is installed, even if it is older.",
         "removal_checked": "Before removing anything, LCM checks what would be removed along with it. If that includes a protected package or one pinned as “do not remove”, nothing is removed.",
@@ -4043,8 +4050,12 @@
       "done": "{name} was removed",
       "purge": {
         "label": "Also delete the LCM access on the server",
-        "on": "On: LCM's user, keys and agent are also removed from the server.",
-        "off": "Off: The server is only deleted from LCM, the access stays on it."
+        "on": "On: LCM's access and the distributed Linux accounts are also removed from the server.",
+        "off": "Off: The server is only deleted from LCM. LCM's access and the distributed accounts with their keys, passwords and sudo rights stay on it.",
+        "agentLabel": "Also delete the distributed accounts on the server",
+        "agentOn": "On: Distributed accounts and profiles are removed through the agent, which has to be connected. The agent stays, remove it there with “lcm-agent uninstall”.",
+        "agentOff": "Off: The server is only deleted from LCM. The distributed accounts with their keys, passwords and sudo rights stay on it, and so does the agent.",
+        "kept": "These accounts stayed on the server, LCM finds no trace of itself there"
       }
     },
     "tabs": {
@@ -6334,7 +6345,7 @@
       "apply": {
         "label": "Apply on the server",
         "heading": "Apply pins on {name}?",
-        "help": "Writes the pins to the server: protection files against cleanup and frozen versions. Until then new pins only take effect at the next cleanup. Runs as a job.",
+        "help": "Writes the pins to the server: protection files against cleanup and frozen versions. LCM also applies frozen versions before every update, the protection files only at the next cleanup. Runs as a job.",
         "pins": "Pins",
         "pinsValue": {
           "one": "1 pin",

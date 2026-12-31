@@ -84,10 +84,6 @@ func (s *ServerService) planFirewall(server *domain.Server, enable bool, rulesSp
 			return nil, fmt.Errorf("%w: %s", ErrInvalidFirewallRules, strings.Join(warnings, " · "))
 		}
 	}
-	// Quell-Einschränkung der SSH-Freigabe: dieselbe Prüfung wie bei jeder
-	// anderen Regel. Wichtig ist die Auflösung - löst die Einschränkung zu
-	// KEINER Adresse auf, spräche das Ergebnis eine Aussperrung aus, und die
-	// Regel würde vom Zielsystem verschwinden.
 	cleanSources, err := normalizeSourceIPs(sshSources.SourceIPs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: SSH-Quellen: %v", ErrInvalidFirewallRules, err)
@@ -95,16 +91,8 @@ func (s *ServerService) planFirewall(server *domain.Server, enable bool, rulesSp
 	sshSources.SourceIPs = cleanSources
 	server.FirewallSSHSources = sshSourcesJSON(sshSources)
 	if enable {
-		sshRule := serverSSHRule(server)
-		if len(sshRule.AllowlistIDs) > 0 || len(sshRule.SourceIPs) > 0 {
-			expanded, warnings, verr := expandRuleAllowlists([]domain.FirewallRule{sshRule}, s.ipAllowlistExpand)
-			if verr != nil {
-				return nil, fmt.Errorf("%w: SSH-Quellen: %v", ErrInvalidFirewallRules, verr)
-			}
-			if len(warnings) > 0 || len(expanded) == 0 || len(expanded[0].Sources) == 0 {
-				return nil, fmt.Errorf("%w: die Quell-Einschränkung der SSH-Freigabe löst zu keiner Adresse auf - "+
-					"das würde dich vom Server aussperren", ErrInvalidFirewallRules)
-			}
+		if _, err := expandSSHRule(serverSSHRule(server), s.ipAllowlistExpand); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidFirewallRules, err)
 		}
 	}
 	return rules, nil

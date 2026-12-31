@@ -137,7 +137,7 @@ func TestAptProxyRuleUsesChosenCache(t *testing.T) {
 		t.Errorf("nicht an den gewählten cache gebunden:\n%s", all)
 	}
 	server, _ := env.Servers.Get(repositories.ScopeAll(), serverID)
-	if server.AptProxyURL != berlin.URL {
+	if string(server.AptProxyURL) != berlin.URL {
 		t.Errorf("apt_proxy_url %q, erwartet %q", server.AptProxyURL, berlin.URL)
 	}
 }

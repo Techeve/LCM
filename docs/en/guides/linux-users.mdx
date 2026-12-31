@@ -41,9 +41,18 @@ The notice appears on the server's **Users** tab as soon as the System group has
 Linux users. Only an admin can **approve**; the confirmation names the accounts
 that will reach the server. The approval is recorded in the audit log.
 
-This applies to every way of connecting a server, for agents also to the account
-that creates a new token for an agent that has never connected. Servers connected
-by an admin, and all servers that existed before this change, need no approval.
+This applies to every way of connecting a server. If someone without the admin
+role **reconnects** a server and its host key is a different one, it counts as a
+different machine and needs approval again.
+
+A new **agent token** can connect a different machine as well. Without the admin
+role a token for a connected, approved server is therefore only issued while the
+System group has no Linux users; approval is needed again afterwards. If it has
+some, an admin issues the token. LCM distributes no accounts on Proxmox, the
+token is always available there.
+
+Servers connected by an admin, and all servers that existed before this change,
+otherwise need no approval.
 
 ## Privilege profiles
 
@@ -533,6 +542,20 @@ If anything is left over, the job does not count as done: LCM reports the error
 and tries again. System accounts (UID below `UID_MIN`) are neither deleted nor
 expired. If a server is removed with clean-up and a distributed account cannot
 be removed, the server and LCM's access stay in place.
+
+The clean-up is also available for **agent servers**: LCM removes the
+distributed accounts, their sudoers files and the profiles through the agent,
+which has to be connected for this. The agent itself stays, remove it on the
+server with `lcm-agent uninstall`. Without the clean-up the distributed accounts
+with their keys, passwords and sudo rights stay on the server.
+
+The clean-up only removes accounts LCM has distributed there. On servers where
+it distributes none (Proxmox, MikroTik RouterOS, Synology DSM), the assigned
+accounts stay. If user sync is switched off for a server, LCM only removes
+accounts that carry a trace of it: the key block in `authorized_keys`,
+`/etc/sudoers.d/lcm-<name>` or a profile group. The others stay, and LCM names
+them after the removal. This includes locked accounts, locking has already
+removed their traces.
 
 ## Typical workflow
 

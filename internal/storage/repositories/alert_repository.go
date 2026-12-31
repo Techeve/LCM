@@ -102,15 +102,38 @@ func (r *AlertRepository) CreateEvent(e *domain.AlertEvent) error {
 	return r.db.Create(e).Error
 }
 
-// FindEvents liefert die jüngsten Alarm-Events (neueste zuerst).
 // UpdateEventNotify trägt das Versand-Ergebnis eines Alarm-Events nach -
 // der Versand läuft seit R2-033 asynchron, das Event existiert zu diesem
 // Zeitpunkt bereits.
 func (r *AlertRepository) UpdateEventNotify(id string, notified bool, notifyErr string) error {
 	return r.db.Model(&domain.AlertEvent{}).Where("id = ?", id).
-		Updates(map[string]any{"notified": notified, "notify_error": notifyErr}).Error
+		Updates(map[string]any{"notified": notified, "notify_error": notifyErr, "notify_pending": false}).Error
 }
 
+// ClaimFailedNotification übernimmt den erneuten Versand eines gescheiterten
+// Events und zählt ihn. notify_pending sperrt es für andere, bis das Ergebnis
+// nachgetragen ist - ein laufender Versand geht so nicht doppelt raus. Der
+// gelesene Zählerstand muss noch gelten, der alte Fehler bleibt sichtbar.
+func (r *AlertRepository) ClaimFailedNotification(e domain.AlertEvent) (bool, error) {
+	res := r.db.Model(&domain.AlertEvent{}).
+		Where("id = ? AND notified = ? AND notify_pending = ? AND notify_error <> ? AND notify_retries = ?",
+			e.ID, false, false, "", e.NotifyRetries).
+		Updates(map[string]any{"notify_pending": true, "notify_retries": e.NotifyRetries + 1})
+	return res.RowsAffected == 1, res.Error
+}
+
+// ReleaseInterruptedNotifications gibt alle als laufend vermerkten Versände
+// frei. Ohne älteren Fehler kommt reason in die Historie - an einem Fehlertext
+// erkennt das Nachholen ein offenes Event.
+func (r *AlertRepository) ReleaseInterruptedNotifications(reason string) error {
+	return r.db.Model(&domain.AlertEvent{}).Where("notify_pending = ?", true).
+		Updates(map[string]any{
+			"notify_pending": false,
+			"notify_error":   gorm.Expr("CASE WHEN notify_error = '' THEN ? ELSE notify_error END", reason),
+		}).Error
+}
+
+// FindEvents liefert die jüngsten Alarm-Events (neueste zuerst).
 func (r *AlertRepository) FindEvents(limit int) ([]domain.AlertEvent, error) {
 	if limit <= 0 {
 		limit = 100
@@ -175,16 +198,16 @@ func (r *AlertRepository) FindEventsFiltered(scope AccessScope, f AlertEventFilt
 	return events, total, err
 }
 
-// LastEventAt liefert den Zeitpunkt des jüngsten Events für (Regel, Server) -
-// Grundlage der Cooldown-Entprellung. serverID darf nil sein (nicht
-// serverbezogene Alarme). Nullzeit, wenn noch kein Event existiert.
+// LastEvent liefert das jüngste Event für (Regel, Server) - Grundlage der
+// Cooldown-Entprellung. serverID darf nil sein (nicht serverbezogene Alarme).
+// nil, wenn noch kein Event existiert.
 //
 // code "" zählt Events beliebigen Codes. Mit Code zählen nur Events genau dieses
 // Codes: Alarme, die je Server mehrere unabhängige Zustände melden
 // (action_failed: eine Kategorie je Code), entprellen jeden für sich - sonst
 // unterdrückte die Meldung der einen Kategorie die der anderen. Der Index über
 // (Regel, Server) grenzt vor; der Code filtert nur noch die wenigen Treffer.
-func (r *AlertRepository) LastEventAt(ruleID uint, serverID *uint, code string) (time.Time, error) {
+func (r *AlertRepository) LastEvent(ruleID uint, serverID *uint, code string) (*domain.AlertEvent, error) {
 	var e domain.AlertEvent
 	q := r.db.Where("rule_id = ?", ruleID)
 	if serverID == nil {
@@ -197,12 +220,12 @@ func (r *AlertRepository) LastEventAt(ruleID uint, serverID *uint, code string) 
 	}
 	err := q.Order("created_at DESC").First(&e).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return time.Time{}, nil
+		return nil, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
-	return e.CreatedAt, nil
+	return &e, nil
 }
 
 // DeleteEventsOlderThan entfernt Alarm-Events vor dem Stichtag (Retention).

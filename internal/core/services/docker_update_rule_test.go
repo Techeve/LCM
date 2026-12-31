@@ -223,6 +223,45 @@ func TestDockerContainerUpdateRuleFailureIsReported(t *testing.T) {
 	}
 }
 
+// TestDockerContainerUpdateRuleLeavesUntouched: Einen Container mit --rm
+// löschte schon das Anhalten, einer ohne Image-Namen lässt sich nicht ziehen.
+// Beide bleiben unberührt, und der Lauf zählt als übersprungen.
+func TestDockerContainerUpdateRuleLeavesUntouched(t *testing.T) {
+	cases := map[string]struct{ old, new, note string }{
+		"mit --rm":         {`"HostConfig":{`, `"HostConfig":{"AutoRemove":true,`, "--rm"},
+		"ohne image-namen": {`"Image":"nginx:1.25"`, `"Image":"sha256:img-nginx"`, "ohne Image-Namen"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			resp := standaloneResponses()
+			resp[standaloneID] = sshx.FakeResponse{Output: strings.Replace(standaloneInspect, tc.old, tc.new, 1)}
+			id := joinDockerServerWith(t, env, "docker01", resp)
+			updateNginx(t, env, id)
+			rule := scheduledRule(t, env, id, domain.RuleTypeDockerContainerUpdate, "")
+			skipped := make(chan bool, 1)
+			env.Jobs.OnOutcome(func(o services.JobOutcome) { skipped <- o.Skipped })
+			env.Dialer.Commands = nil
+
+			env.Executor.RunRule(rule, "admin")
+
+			all := strings.Join(env.Dialer.Commands, "\n")
+			for _, forbidden := range []string{"docker stop", "docker pull", "docker rename", "--unix-socket"} {
+				if strings.Contains(all, forbidden) {
+					t.Errorf("%q darf nicht laufen:\n%s", forbidden, all)
+				}
+			}
+			job := latestJob(t, env, id, domain.RuleTypeDockerContainerUpdate)
+			if !strings.Contains(job.Output, "übersprungen: edge") || !strings.Contains(job.Output, tc.note) {
+				t.Errorf("job nennt den grund nicht: %q", job.Output)
+			}
+			if !<-skipped {
+				t.Error("ohne aktualisierten container ist der lauf kein erfolg, sondern übersprungen")
+			}
+		})
+	}
+}
+
 // restrictDockerServer legt den Server im eingeschränkten Modus an und räumt die
 // Befehlsliste, damit nur der folgende Lauf darin steht.
 func restrictDockerServer(t *testing.T, env *testEnv, id uint) {

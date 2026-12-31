@@ -526,9 +526,10 @@ key (variant 1). LCM then installs `sudo` itself.
 ### Alpine (3.22 to 3.24) - partly tested
 
 **Status:** Alpine 3.23 tested on 2026-11-26 with root password login, in both modes:
-onboarding, scan, update and firewall worked. **Package pinning has no effect**:
-`apk` has no "hold". LCM reports this in the job log, the job still ends
-successfully. Alpine 3.22 and 3.24 are not tested.
+onboarding, scan, update and firewall worked. On package pinning: `apk` has no
+"hold". Updates of all packages through LCM leave frozen ones out, but a targeted
+update of another package can still pull a frozen one in as a dependency.
+Alpine 3.22 and 3.24 are not tested.
 
 **Starting point:** BusyBox and OpenRC. The SSH service is not necessarily part of
 the installation (`apk add openssh`, `rc-update add sshd`,

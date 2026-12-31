@@ -17,7 +17,7 @@ import (
 // womöglich nicht einmal. Deshalb liegt der Rückfall im Startskript des Dienstes
 // (packaging/lcm-agent-start.sh): Es zählt die Starts, die nicht „gesund"
 // wurden, und startet nach drei davon das vorige Binary. Der Agent liefert dem
-// Skript zwei Dinge: Er meldet sich gesund (healthy: bereit und stabil, Zähler
+// Skript zwei Dinge: Er meldet sich gesund (healthy: bereit und weitergelaufen, Zähler
 // auf 0) und sagt von sich aus „nicht bereit" (failed: Zähler auf die Grenze,
 // das Skript rollt beim nächsten Start sofort zurück). Beide teilen sich ein
 // Verzeichnis mit einfachen Dateien:
@@ -29,10 +29,11 @@ import (
 //	fail-reason     Grund, den der Agent beim Aufgeben nennt
 //	rolled-back     from= to= reason= at= - solange das vorige Binary läuft
 //	bin-id          nur das Skript: welches /usr/bin/lcm-agent der Stand meint
+//	keeps-prev      der Agent pflegt lcm-agent.prev selbst - preinst kopiert nicht
 //
-// Das vorige Binary legt zuerst das preinst-Skript des neuen Pakets ab (nur es
-// sieht das alte, bevor der Paketmanager es ersetzt; ein alter Agent kann sich
-// nicht selbst sichern), danach jeder gesunde Agent von sich aus.
+// Das vorige Binary legt jeder bewährte Agent von sich aus ab (health.go). Ein
+// alter Agent kann das nicht; für ihn macht es das preinst-Skript des neuen
+// Pakets, das als Einziges das alte Binary sieht, bevor es ersetzt wird.
 
 // UpdateDir ist das Verzeichnis dieses Zustands. Eine Variable, damit Tests es
 // umlenken.
@@ -43,6 +44,7 @@ const UpdateDirDefault = "/var/lib/lcm-agent/update"
 
 const (
 	prevBinaryName = "lcm-agent.prev"
+	keepsPrevName  = "keeps-prev"
 	// maxStarts muss zu MAX_STARTS im Startskript passen: So viele ungesunde
 	// Starts in Folge sind erlaubt, der nächste rollt zurück.
 	maxStarts = 3
@@ -112,7 +114,7 @@ func (s updateState) write(name, content string) error {
 	return os.Rename(tmp, s.path(name))
 }
 
-// healthy trägt ein, dass dieser Agent bereit und stabil war: kein ungesunder
+// healthy trägt ein, dass dieser Agent bereit war und weiterlief: kein ungesunder
 // Start mehr, keine Wartezeit mehr. Ein Agent, der nicht das vorige Binary ist,
 // ist außerdem der „normale": Ein alter Rückfall gilt nicht mehr.
 func (s updateState) healthy(asPrev bool) error {

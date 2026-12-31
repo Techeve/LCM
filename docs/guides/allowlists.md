@@ -20,7 +20,8 @@ oder komma-/leerzeichengetrennt). Beim Speichern werden die Einträge validiert,
 
 Löschen lässt sich eine Liste erst, wenn nichts mehr auf sie verweist: weder
 eine Firewall-Regel eines Servers oder einer Gruppe noch die SSH-Freigabe eines
-Servers.
+Servers. Eine Liste, die eine SSH-Freigabe beschränkt, lässt sich auch nicht
+leeren.
 
 Beispiel - eine gemischte v4/v6-Liste `Admins` beim Eintippen:
 
@@ -87,6 +88,10 @@ Referenziert eine Firewall-Regel nur Allowlists, die leer sind oder gelöscht
 wurden, gibt LCM den Port **nicht** frei (er bleibt zu) - nie versehentlich
 „von überall". Bei fail2ban/CrowdSec tragen leere Listen schlicht keine
 zusätzlichen IPs bei.
+
+Beim SSH-Zugang ist das anders: Bleibt von seiner Einschränkung keine Adresse
+übrig, wendet LCM den Regelsatz gar nicht an und stellt auch den SSH-Port nicht
+um. Die bisherige Firewall bleibt bestehen, der Job meldet den Fehler.
 :::
 
 ## Best Practice

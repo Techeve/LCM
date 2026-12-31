@@ -31,8 +31,10 @@ func databasePath(cfg *config.Config, dataDir string) string {
 // das richtige Credential.
 func openDatabase(dbPath, dataDir string, cipher *crypto.Cipher, source crypto.KeySource) (*gorm.DB, error) {
 	db, err := storage.Open(dbPath)
+	var pendingHint string
 	if err == nil {
 		if err = storage.CheckMasterKey(db, cipher); err != nil {
+			pendingHint = pendingKeyHint(db, dataDir)
 			closeDatabase(db)
 		}
 	}
@@ -45,7 +47,7 @@ func openDatabase(dbPath, dataDir string, cipher *crypto.Cipher, source crypto.K
 		}
 	}
 	if errors.Is(err, storage.ErrMasterKeyMismatch) {
-		return nil, keyMismatchError(dbPath, dataDir, source, err)
+		return nil, fmt.Errorf("%w%s", keyMismatchError(dbPath, dataDir, source, err), pendingHint)
 	}
 	return nil, err
 }
@@ -75,6 +77,41 @@ func closeDatabase(db *gorm.DB) {
 	}
 	if err != nil {
 		slog.Warn("database could not be closed", "error", err)
+	}
+}
+
+// pendingKeyHint ergänzt die Meldung um eine lcm.key.new aus einem
+// abgebrochenen Schlüsselwechsel: ob sie zur Datenbank passt, leer ohne Datei.
+func pendingKeyHint(db *gorm.DB, dataDir string) string {
+	path := filepath.Join(dataDir, crypto.PendingKeyFileName)
+	content, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err == nil && keyFileReads(db, string(content)) {
+		keyPath := filepath.Join(dataDir, crypto.KeyFileName)
+		return "\n" + i18n.Tf("%[1]s from an interrupted key rotation matches the database: rename it to %[2]s",
+			"%[1]s aus einem abgebrochenen Schlüsselwechsel passt zur Datenbank: Benenne sie in %[2]s um", path, keyPath)
+	}
+	return "\n" + i18n.Tf("%s from an interrupted key rotation does not match either - keep it until the database is readable again",
+		"%s aus einem abgebrochenen Schlüsselwechsel passt ebenfalls nicht - behalte sie, bis die Datenbank wieder lesbar ist", path)
+}
+
+func keyFileReads(db *gorm.DB, content string) bool {
+	key, err := crypto.DecodeKeyFile(content)
+	if err != nil {
+		return false
+	}
+	cipher, err := crypto.NewCipher(key)
+	return err == nil && storage.CheckMasterKey(db, cipher) == nil
+}
+
+// warnLeftoverKey meldet eine lcm.key.new, die nach dem Start mit passendem
+// Schlüssel übrig ist: Sie gehört zu keiner Datenbank.
+func warnLeftoverKey(dataDir string) {
+	path := filepath.Join(dataDir, crypto.PendingKeyFileName)
+	if _, err := os.Stat(path); err == nil {
+		slog.Warn("left over from an interrupted key rotation - the current master key matches the database, the file can be deleted", "file", path)
 	}
 }
 

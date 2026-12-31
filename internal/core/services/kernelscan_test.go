@@ -18,8 +18,8 @@ func TestKernelListCommandProxmox(t *testing.T) {
 			t.Errorf("Proxmox-Kommando erfasst %q nicht:\n%s", want, pve)
 		}
 	}
-	// Nur installierte Pakete: dpkg-Status "ii" (das `grep ^ii` von Hand).
-	if !strings.Contains(pve, "ii") {
+	// Nur installierte Pakete: dpkg-Status "ii" oder gehalten "hi".
+	if !strings.Contains(pve, "$1 ~ /^[hi]i/") {
 		t.Errorf("Proxmox-Kommando filtert nicht auf installierte Pakete:\n%s", pve)
 	}
 

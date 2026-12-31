@@ -61,7 +61,7 @@ func TestAptCachesSeveralAndChoice(t *testing.T) {
 		t.Errorf("einziger cache nicht genommen: %q", url)
 	}
 	b := addAptCache(t, env, "Standort B", "http://10.0.0.2:3142")
-	if _, err := env.Settings.AptCacheURL(0); !errors.Is(err, services.ErrNoAptCacheURL) {
+	if _, err := env.Settings.AptCacheURL(0); !errors.Is(err, services.ErrAptCacheNotChosen) {
 		t.Errorf("bei zwei caches wurde geraten: %v", err)
 	}
 	if url, _ := env.Settings.AptCacheURL(b.ID); url != b.URL {

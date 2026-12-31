@@ -38,7 +38,7 @@ func (r *healthRig) connectTo(t *testing.T, url string) {
 	t.Helper()
 	r.c.cfg.URL, r.c.cfg.AgentID, r.c.cfg.Secret = url, "00000000-0000-4000-8000-00000000b007", "egal"
 	r.c.timing = Timing{
-		HealthWait: 400 * time.Millisecond, StableAfter: 20 * time.Millisecond,
+		HealthWait: 400 * time.Millisecond, StableAfter: r.c.timing.StableAfter,
 		ConnectTimeout: 200 * time.Millisecond, SubscribeWait: 200 * time.Millisecond,
 		BackoffMin: 20 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 	}.withDefaults()
@@ -153,6 +153,37 @@ func TestBereitIstBewaehrt(t *testing.T) {
 	if _, ok := r.exited(100 * time.Millisecond); ok {
 		t.Error("ein gesunder Agent beendet sich nicht")
 	}
+}
+
+// Reißt die Verbindung immer wieder ab, läuft der Agent zwar (der Zähler des
+// Startskripts beginnt neu), das Binary wird aber erst zum Rückfall, wenn eine
+// Verbindung am Stück gehalten hat.
+func TestDroppingConnectionKeepsPreviousBinary(t *testing.T) {
+	r := newHealthRig(t)
+	writeFile(t, r.c.update.prevPath(), "binary-A")
+	writeFile(t, r.c.update.path("starts"), "2\n")
+	r.c.timing.StableAfter = 500 * time.Millisecond
+	broker, addr := startHelperBroker(t)
+	prev := func() string {
+		b, _ := os.ReadFile(r.c.update.prevPath())
+		return string(b)
+	}
+
+	r.connectTo(t, "http://"+addr)
+	go r.c.watchHealth()
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		for _, client := range broker.Clients.GetAll() {
+			client.Stop(errors.New("leitung weg"))
+		}
+	}
+	if r.c.update.starts() != 0 {
+		t.Errorf("starts = %d, ein laufender Agent ist nicht abgestürzt", r.c.update.starts())
+	}
+	if got := prev(); got != "binary-A" {
+		t.Errorf("rückfall = %q trotz ständiger abrisse", got)
+	}
+
+	waitState(t, "Kopie", func() bool { return prev() == "binary-B" })
 }
 
 // TestAbweisungEndetMitDerNaechstenVerbindung: Die Abweisung gilt nur bis zum

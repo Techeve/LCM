@@ -306,9 +306,10 @@ func (p *ActionPreview) add(script string, root bool, secret string) {
 	}
 }
 
-// previewHidden sind die Funktionsdefinitionen, die jedes apt-Skript
-// vorangestellt bekommt. Sie sind Mechanik (Sperren abwarten), keine Aktion.
-var previewHidden = []string{aptPrelude, aptHeldBackFunc + aptHeldBackReport}
+// previewHidden sind die Funktionsdefinitionen, die die Paket-Skripte
+// voranstellen. Sie sind Mechanik (Sperren abwarten, Muster abgleichen), keine
+// Aktion.
+var previewHidden = []string{aptPrelude, aptHeldBackFunc, aptBlockedFunc, aptHeldBackReport, pinMatchFunc, zypperBlockedFunc, pacmanWhyFunc}
 
 // displayScript entfernt die Funktionsdefinitionen aus dem Skript. Der zweite
 // Rückgabewert sagt, ob der apt-Vorspann dabei war - dann stehen im Rest die
@@ -316,7 +317,7 @@ var previewHidden = []string{aptPrelude, aptHeldBackFunc + aptHeldBackReport}
 func displayScript(script string) (string, bool) {
 	wrapped := strings.Contains(script, aptPrelude)
 	for _, h := range previewHidden {
-		script = strings.Replace(script, h, "", 1)
+		script = strings.ReplaceAll(script, h, "")
 	}
 	return strings.TrimSpace(script), wrapped
 }
@@ -413,6 +414,10 @@ func (s *ServerService) previewUpgrade(server *domain.Server, action string, pla
 	} else if securityOnly {
 		pending = onlySecurity(pending)
 	}
+	pending, frozen := splitFrozen(pending, s.effectivePins(server))
+	if len(frozen) > 0 {
+		p.note("preview.frozen_skipped", "packages", strings.Join(frozen, ", "))
+	}
 	p.Packages = upgradePreviewPackages(pending)
 	p.Reboot = rebootForPackages(p.Packages)
 	p.Duration = roughDuration(20, 2, 120, 30, len(pending))
@@ -438,6 +443,19 @@ func onlySecurity(pkgs []domain.Package) []domain.Package {
 		}
 	}
 	return out
+}
+
+// splitFrozen trennt von den anstehenden Updates die ab, deren Version ein Pin
+// einfriert.
+func splitFrozen(pending []domain.Package, pins []domain.PackagePin) (open []domain.Package, frozen []string) {
+	for _, pkg := range pending {
+		if _, held := holdPin(pins, pkg.Name); held {
+			frozen = append(frozen, pkg.Name)
+		} else {
+			open = append(open, pkg)
+		}
+	}
+	return open, frozen
 }
 
 // installedPackages liefert die genannten Pakete aus dem gespeicherten Bestand

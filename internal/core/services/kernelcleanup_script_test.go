@@ -30,15 +30,21 @@ func tryKernelScript(t *testing.T, script, running string, installed []string, c
 	}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "apt-get.log")
-	var list strings.Builder
+	var list, held strings.Builder
 	for _, name := range installed {
-		list.WriteString("ii  " + name + "\n")
+		if rest, ok := strings.CutPrefix(name, "hi  "); ok {
+			held.WriteString(rest + "\n")
+		} else {
+			name = "ii  " + name
+		}
+		list.WriteString(name + "\n")
 	}
 	fakes := map[string]string{
 		"uname":      "echo '" + running + "'",
 		"dpkg-query": "cat <<'LIST'\n" + list.String() + "LIST",
+		"apt-mark":   "printf '%s' '" + held.String() + "'",
 		"apt-get": "if [ \"$1 $2\" = '-s purge' ]; then shift 2; for p in \"$@\" " + cascade + "; do echo \"Purg $p [1.0]\"; done; exit 0; fi\n" +
-			`echo "$@" >> ` + log,
+			`echo "$@" | tee -a ` + log,
 		"dpkg": "exit 0",
 		"df":   "exit 0",
 	}
@@ -131,7 +137,7 @@ func TestRemoveKernelsScriptHitsOnlyTheRelease(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, out := runKernelScript(t, removeKernelsScript(c.releases, nil), c.running, c.installed)
+			got, out := runKernelScript(t, removeKernelsScript(c.releases, nil, nil), c.running, c.installed)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("entfernt %v\nerwartet %v\n%s", got, c.want, out)
 			}
@@ -144,7 +150,7 @@ func TestRemoveKernelsScriptHitsOnlyTheRelease(t *testing.T) {
 func TestRemoveKernelsScriptKeepsPinned(t *testing.T) {
 	releases := []string{"6.8.0-40-generic-64k", "6.8.0-40-generic"}
 
-	got, out := runKernelScript(t, removeKernelsScript(releases, []string{"linux-modules-extra-*"}), "6.8.0-41-generic", ubuntuKernels)
+	got, out := runKernelScript(t, removeKernelsScript(releases, []string{"linux-modules-extra-*"}, nil), "6.8.0-41-generic", ubuntuKernels)
 	want := []string{
 		"linux-headers-6.8.0-40-generic-64k", "linux-image-6.8.0-40-generic-64k",
 		"linux-modules-6.8.0-40-generic-64k", "linux-tools-6.8.0-40-generic-64k",
@@ -156,7 +162,7 @@ func TestRemoveKernelsScriptKeepsPinned(t *testing.T) {
 		t.Errorf("Begründung fehlt:\n%s", out)
 	}
 
-	got, out = runKernelScript(t, removeKernelsScript(releases, []string{"Linux-Headers-*", "Linux-Image-*"}), "6.8.0-41-generic", ubuntuKernels)
+	got, out = runKernelScript(t, removeKernelsScript(releases, []string{"Linux-Headers-*", "Linux-Image-*"}, nil), "6.8.0-41-generic", ubuntuKernels)
 	if len(got) != 0 || !strings.Contains(out, "Nichts zu entfernen.") {
 		t.Errorf("alles gepinnt, entfernt wurde %v\n%s", got, out)
 	}
@@ -166,7 +172,7 @@ func TestRemoveKernelsScriptKeepsPinned(t *testing.T) {
 // ein angepinntes oder fest geschütztes Paket, bleibt alles stehen. Die
 // Kernel-Präfixe zählen nicht - sonst ginge kein Kernel mehr weg.
 func TestRemoveKernelsScriptPrueftDieKette(t *testing.T) {
-	script := removeKernelsScript([]string{"6.8.0-40-generic"}, []string{"My-Driver*"})
+	script := removeKernelsScript([]string{"6.8.0-40-generic"}, []string{"My-Driver*"}, nil)
 	cases := []struct{ name, cascade, refused string }{
 		{"angepinnt", "my-driver-dkms", "my-driver-dkms"},
 		{"geschützt", "sudo", "sudo"},
@@ -185,6 +191,32 @@ func TestRemoveKernelsScriptPrueftDieKette(t *testing.T) {
 			want := "geschützte oder angepinnte Pakete: " + c.refused
 			if err == nil || len(purged) != 0 || !strings.Contains(out, want) {
 				t.Errorf("sollte ablehnen: %v, %v, erwartet %q\n%s", err, purged, want, out)
+			}
+		})
+	}
+}
+
+// TestKernelAufraeumenGehalteneKernel: Ein gehaltener Kernel ist installiert.
+// Hat LCM ihn eingefroren, geht er mit weg; hält ihn ein Admin, bleibt seine
+// Fassung und das Protokoll nennt den Grund.
+func TestKernelAufraeumenGehalteneKernel(t *testing.T) {
+	installed := []string{"hi  linux-image-6.8.0-39-generic", "linux-image-6.8.0-40-generic", "linux-image-6.8.0-41-generic"}
+	releases := []string{"6.8.0-39-generic", "6.8.0-40-generic"}
+	for _, tc := range []struct {
+		name   string
+		frozen []string
+		want   []string
+	}{
+		{"von lcm eingefroren", []string{"linux-image-*"}, []string{"linux-image-6.8.0-39-generic", "linux-image-6.8.0-40-generic"}},
+		{"vom admin gehalten", nil, []string{"linux-image-6.8.0-40-generic"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, out := runKernelScript(t, removeKernelsScript(releases, nil, tc.frozen), "6.8.0-41-generic", installed)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("entfernt %v:\n%s", got, out)
+			}
+			if tc.frozen == nil && !strings.Contains(out, "per apt-mark hold gesperrt") {
+				t.Errorf("grund fehlt:\n%s", out)
 			}
 		})
 	}

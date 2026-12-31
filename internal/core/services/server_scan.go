@@ -101,6 +101,11 @@ type scanResult struct {
 	HasCompose       bool
 	DockerContainers []domain.DockerContainer
 	DockerImages     []domain.DockerImage
+	// DockerUnreadable: Docker ließ sich nicht auslesen, die Listen oben sind
+	// dann kein Bestand.
+	DockerUnreadable bool
+	// DockerGone: nur noch Reste von Docker, der Bestand wird entfernt.
+	DockerGone bool
 	// Users: anmeldefähige Linux-Konten (siehe users_scan.go). Leer, wenn der
 	// Scan sie nicht erheben konnte - dann bleibt der alte Bestand stehen.
 	Users []domain.ServerUser
@@ -150,7 +155,7 @@ func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResu
 	var log strings.Builder
 	var last error // Transportfehler des letzten Kommandos
 
-	run := func(label, cmd string) string {
+	probe := func(label, cmd string) (string, bool) {
 		out, code, err := conn.Run(cmd)
 		last = err
 		log.WriteString("$ " + cmd + "\n")
@@ -159,17 +164,21 @@ func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResu
 				res.Err = err
 			}
 			log.WriteString("(transportfehler: " + err.Error() + ")\n")
-			return ""
+			return "", false
 		}
 		if code != 0 {
 			log.WriteString(out + "(exit " + strconv.Itoa(code) + ")\n")
-			return ""
+			return "", false
 		}
 		if label != "packages" { // Paketliste ist zu lang fürs Protokoll
 			log.WriteString(out)
 		} else {
 			log.WriteString("(" + strconv.Itoa(strings.Count(out, "\n")) + " pakete)\n")
 		}
+		return out, true
+	}
+	run := func(label, cmd string) string {
+		out, _ := probe(label, cmd)
 		return out
 	}
 
@@ -233,7 +242,14 @@ func scanServerMode(conn sshx.Conn, loginUser string, restricted bool) *scanResu
 	res.Snaps = scanSnaps(run)
 
 	// Docker-Inventar: Container + Images (siehe docker_scan.go).
-	scanDocker(res, loginUser, restricted, run)
+	scanDocker(res, loginUser, restricted, probe)
+	if res.DockerUnreadable {
+		// Ob ein alter Bestand bleibt, weiß erst der Aufrufer.
+		log.WriteString(dockerWarning(errDockerNoAnswer))
+	}
+	if res.DockerGone {
+		log.WriteString("Docker-Dienst fehlt oder ist abgeschaltet, Container und Images werden entfernt\n")
+	}
 
 	// Anmeldefähige Linux-Konten (braucht root für /etc/shadow; im
 	// eingeschränkten Modus über das Helper-Unterkommando users-scan -

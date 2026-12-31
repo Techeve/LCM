@@ -166,6 +166,7 @@ func TestGesundMeldetSichUndSichertDasBinary(t *testing.T) {
 
 	go r.c.watchHealth()
 	r.c.health.markReady()
+	r.c.health.markStable()
 	waitState(t, "starts = 0", func() bool { return r.c.update.starts() == 0 && r.c.update.read("starts") != "" })
 	waitState(t, "Kopie", func() bool {
 		b, _ := os.ReadFile(r.c.update.prevPath())
@@ -177,6 +178,21 @@ func TestGesundMeldetSichUndSichertDasBinary(t *testing.T) {
 	if _, ok := r.exited(100 * time.Millisecond); ok {
 		t.Error("ein gesunder Agent beendet sich nicht")
 	}
+}
+
+// Der Agent vermerkt schon vor jeder Verbindung, dass er den Rückfall selbst
+// pflegt: Das preinst-Skript des nächsten Pakets kopiert dann ein Binary nicht,
+// das sich nie bewährt hat.
+func TestPackagedAgentSaysItKeepsThePreviousBinary(t *testing.T) {
+	r := newHealthRig(t)
+	writeFile(t, r.c.update.prevPath(), "binary-A")
+
+	go r.c.watchHealth()
+
+	waitState(t, "Vermerk", func() bool {
+		_, err := os.Stat(r.c.update.path(keepsPrevName))
+		return err == nil
+	})
 }
 
 // TestGesundVorStabilitaetNichtEingetragen: Hält der Agent nach dem Bereitwerden
@@ -267,6 +283,7 @@ func TestRueckfallBinaerGibtNichtAufUndSichertSichNicht(t *testing.T) {
 		t.Fatal("der Rückfall beendet sich, wenn LCM nicht antwortet")
 	}
 	r.c.health.markReady()
+	r.c.health.markStable()
 	waitState(t, "starts = 0", func() bool { return r.c.update.starts() == 0 })
 	if r.c.update.rolledBack() == nil {
 		t.Error("Rückfall-Vermerk verschwunden, solange das vorige Binary läuft")

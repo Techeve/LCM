@@ -50,6 +50,9 @@ gemeldet).
 
 Der Deep Scan ist rein lesend und läuft daher auch im eingeschränkten Sudo-Modus.
 
+Scheitert ein Prüfschritt, entsteht kein neuer Bericht: Der Job schlägt fehl und
+nennt den Schritt, die bisherigen Befunde bleiben.
+
 ## Ergebnis
 
 Der Reiter **Deep-Scan** zeigt den Härtungs-Index, die kernel-bezogenen CVEs und

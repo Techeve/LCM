@@ -403,8 +403,10 @@ func (t *tally) add(o tally) {
 }
 
 // fire wickelt den Weg vom Befund zum Ereignis ab: Sperrfrist prüfen,
-// protokollieren, benachrichtigen. server darf nil sein - dann gilt der Befund
-// LCM selbst und nicht einem verwalteten Server (domain.IsSelfAlert).
+// protokollieren, benachrichtigen. Innerhalb der Sperrfrist entsteht kein neues
+// Ereignis, nur eine gescheiterte Zustellung wird nachgeholt. server darf nil
+// sein - dann gilt der Befund LCM selbst und nicht einem verwalteten Server
+// (domain.IsSelfAlert).
 func (s *AlertService) fire(rule *domain.AlertRule, server *domain.Server, f finding) tally {
 	if !f.fired {
 		return tally{}
@@ -413,7 +415,10 @@ func (s *AlertService) fire(rule *domain.AlertRule, server *domain.Server, f fin
 	if server != nil {
 		serverID = &server.ID
 	}
-	if s.inCooldown(rule, serverID, f.code) {
+	if last := s.eventInCooldown(rule, serverID, f.code); last != nil {
+		if s.retryNotify(rule, *last, f.details) {
+			return tally{notified: 1}
+		}
 		// Der Zustand verletzt die Regel, die Benachrichtigung ist nur durch
 		// die Sperrfrist unterdrückt - das gehört ins Lagebild, sonst wirkt
 		// „0 Alarme" wie „alles in Ordnung" (R2-063).
@@ -544,13 +549,17 @@ func (s *AlertService) evalAdvisory(rule *domain.AlertRule, server *domain.Serve
 	if malware > 0 {
 		return finding{
 			fired:       true,
+			code:        domain.AlertCodeAdvisoryMalware,
 			description: fmt.Sprintf("%d boesartige(s) Paket(e) auf %s gemeldet", malware, server.Name),
 			details: "Die Fruehwarnung meldet Schadpakete (MAL-Kennung). Das ist kein Update-Thema: " +
 				"das Paket gehoert vom Server - entfernen oder auf eine unbelastete Version zuruecksetzen.",
 		}
 	}
 	return finding{
-		fired:       true,
+		fired: true,
+		// Ausdrücklich gesetzt: Ohne Code zählten auch die Schadpaket-Alarme zur
+		// Sperrfrist.
+		code:        domain.AlertTypeAdvisory,
 		description: fmt.Sprintf("%d neue(r) Fruehwarn-Befund(e) ab Schwere %q auf %s", relevant, minSeverity, server.Name),
 		details:     "Gemeldet von der Online-Quelle, bevor der taegliche CVE-Scan sie kennt. Details unter Sicherheit → Fruehwarnung.",
 	}
@@ -853,20 +862,43 @@ func (s *AlertService) evalHeartbeat(rule *domain.AlertRule, server *domain.Serv
 	return finding{}
 }
 
-// inCooldown meldet, ob für (Regel, Server) innerhalb des Cooldown-Fensters
-// bereits ein Event existiert. serverID nil = Selbstbeobachtung; die Sperre
-// gilt dann für die Regel als Ganzes. Mit code zählen nur Events dieses Codes
-// (action_failed entprellt jede Kategorie für sich).
-func (s *AlertService) inCooldown(rule *domain.AlertRule, serverID *uint, code string) bool {
+// eventInCooldown liefert das Event, das für (Regel, Server) innerhalb des
+// Cooldown-Fensters bereits existiert, sonst nil. serverID nil =
+// Selbstbeobachtung; die Sperre gilt dann für die Regel als Ganzes. Mit code
+// zählen nur Events dieses Codes (action_failed entprellt jede Kategorie für
+// sich).
+func (s *AlertService) eventInCooldown(rule *domain.AlertRule, serverID *uint, code string) *domain.AlertEvent {
 	cd := rule.Cooldown()
 	if cd <= 0 {
-		return false // 0 = keine Sperre (R2-063)
+		return nil // 0 = keine Sperre (R2-063)
 	}
-	last, err := s.rules.LastEventAt(rule.ID, serverID, code)
-	if err != nil || last.IsZero() {
+	last, err := s.rules.LastEvent(rule.ID, serverID, code)
+	if err != nil || last == nil || s.now().Sub(last.CreatedAt) >= cd {
+		return nil
+	}
+	return last
+}
+
+// retryDelays ist je Nachhol-Versuch der Mindestabstand zur Auslösung. Die Zahl
+// ist klein, weil ein Kanal einen Fehler melden und die Nachricht trotzdem
+// verarbeiten kann - ohne Grenze wäre das eine Dauermeldung.
+var retryDelays = []time.Duration{0, time.Hour, 4 * time.Hour}
+
+// retryNotify versendet ein nicht zugestelltes Event erneut. Nach Ablauf der
+// Sperrfrist entsteht ohnehin ein neues Event.
+func (s *AlertService) retryNotify(rule *domain.AlertRule, event domain.AlertEvent, details string) bool {
+	// Der Typ einer Regel lässt sich ändern - ein altes Event passt dann nicht.
+	if rule.ChannelID == nil || s.notifier == nil || event.NotifyError == "" || event.Type != rule.Type {
 		return false
 	}
-	return s.now().Sub(last) < cd
+	if event.NotifyRetries >= len(retryDelays) || s.now().Sub(event.CreatedAt) < retryDelays[event.NotifyRetries] {
+		return false
+	}
+	claimed, err := s.rules.ClaimFailedNotification(event)
+	if err != nil {
+		slog.Warn("alert notification retry failed", "rule", rule.Name, "error", err)
+	}
+	return claimed && s.notify(*rule.ChannelID, event, details)
 }
 
 // recordAndNotify protokolliert den Alarm und versendet - sofern ein Kanal
@@ -905,6 +937,8 @@ func (s *AlertService) recordAndNotify(rule *domain.AlertRule, server *domain.Se
 		Severity:    severity,
 		Code:        code,
 		Description: f.description,
+
+		NotifyPending: rule.ChannelID != nil && s.notifier != nil,
 	}
 
 	// Das Event wird ZUERST gespeichert, der Versand danach asynchron
@@ -922,35 +956,47 @@ func (s *AlertService) recordAndNotify(rule *domain.AlertRule, server *domain.Se
 	s.bus.Publish(events.AlertFired(events.AlertFiredData{
 		ID: event.ID, Type: event.Type, ServerID: serverID, Severity: event.Severity, Code: event.Code,
 	}))
-	if rule.ChannelID == nil || s.notifier == nil {
-		return false
-	}
-	channel, err := s.notifier.Get(*rule.ChannelID)
+	return event.NotifyPending && s.notify(*rule.ChannelID, event, f.details)
+}
+
+// notify stößt den Versand eines gespeicherten Events an und trägt das Ergebnis
+// nach. Rückgabe: angestoßen ja/nein.
+func (s *AlertService) notify(channelID uint, event domain.AlertEvent, details string) bool {
+	channel, err := s.notifier.Get(channelID)
 	if err != nil {
 		_ = s.rules.UpdateEventNotify(event.ID, false, err.Error())
 		return false
 	}
-	notifyEvent := domain.NotificationEvent{
+	notification := domain.NotificationEvent{
 		Timestamp:   event.CreatedAt,
-		Severity:    severity,
-		ServerGroup: groupName,
-		ServerName:  serverName,
-		Code:        code,
-		Description: f.description,
-		Details:     f.details,
+		Severity:    event.Severity,
+		ServerGroup: event.GroupName,
+		ServerName:  event.ServerName,
+		Code:        event.Code,
+		Description: event.Description,
+		Details:     details,
 	}
-	eventID, ruleName := event.ID, rule.Name
 	s.notifyWG.Add(1)
 	safego.Go("alert:notify", func() {
 		defer s.notifyWG.Done()
-		if err := s.notifier.Send(channel, notifyEvent); err != nil {
-			slog.Warn("alert notification failed", "rule", ruleName, "server", serverName, "error", err)
-			_ = s.rules.UpdateEventNotify(eventID, false, err.Error())
+		if err := s.notifier.Send(channel, notification); err != nil {
+			slog.Warn("alert notification failed", "rule", event.RuleName, "server", event.ServerName, "error", err)
+			_ = s.rules.UpdateEventNotify(event.ID, false, err.Error())
 			return
 		}
-		_ = s.rules.UpdateEventNotify(eventID, true, "")
+		_ = s.rules.UpdateEventNotify(event.ID, true, "")
 	})
 	return true
+}
+
+// ReleaseInterruptedNotifications macht die Versände wieder nachholbar, die ein
+// früherer Prozess begonnen und nicht beendet hat. Nur beim Start aufrufen,
+// bevor etwas versendet.
+func (s *AlertService) ReleaseInterruptedNotifications() {
+	err := s.rules.ReleaseInterruptedNotifications("versand abgebrochen, lcm wurde währenddessen beendet")
+	if err != nil {
+		slog.Warn("interrupted alert notifications not released", "error", err)
+	}
 }
 
 // WaitForNotifications blockiert, bis alle angestoßenen Zustellungen

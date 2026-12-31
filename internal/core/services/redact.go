@@ -25,7 +25,15 @@ var (
 
 	// Generische Schlüssel=Wert-Geheimnisse. Verlangt einen '='/':'-Trenner,
 	// damit z.B. "PasswordAuthentication no" NICHT fälschlich getroffen wird.
-	reKeyValueSecret = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
+	// Steht der Name selbst in Anführungszeichen (JSON, auch maskiert), wird nur
+	// die Zeichenkette dahinter verdeckt. Ein Muster für beides, weil jedes über
+	// die ganze Ausgabe läuft.
+	reKeyValueSecret = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token)(?:` +
+		`(\s*[=:]\s*)(?:` +
+		// Zuerst Werte in Anführungszeichen über mehrere Zeilen.
+		`"[^"\n]*\n[^"]*"|'[^'\n]*\n[^']*'|` + domain.SecretValue + `|\S+)` +
+		`|((?:'\\''|\\*["'])\s*:\s*)(?:` +
+		`'\\''.*?'\\''|\\"(?:\\\\\\"|\\[^"\n]|[^"\\\n])*\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))`)
 
 	// Basic-Auth in URLs: https://user:pass@host -> pass unkenntlich.
 	reURLBasicAuth = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:)([^@/\s]+)(@)`)
@@ -53,7 +61,8 @@ func redactSecrets(s string) string {
 	s = domain.RedactLapiPassword(s)
 	// Vor dem Schlüssel=Wert-Muster, das sonst nur einen Teil des Werts träfe.
 	s = domain.RedactCommandSecrets(s)
-	s = reKeyValueSecret.ReplaceAllString(s, "${1}${2}"+redactPlaceholder)
+	// Je Fundstelle ist nur eine der Gruppen 2 und 3 belegt.
+	s = reKeyValueSecret.ReplaceAllString(s, "${1}${2}${3}"+redactPlaceholder)
 	s = reURLBasicAuth.ReplaceAllString(s, "${1}"+redactPlaceholder+"${3}")
 	return s
 }

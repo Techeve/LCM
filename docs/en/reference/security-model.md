@@ -265,11 +265,13 @@ the commands of custom actions are masked.
 
 **Removing a server** affects every group the server belongs to - including its history and, with cleanup, their accounts. A manager may therefore only do this when they manage all groups of the server (the System group does not count); otherwise it is reserved for an administrator.
 
-**Linux users of the System group** reach a server that was connected by someone without the admin role only after an admin approves them: that person has root there and could capture passwords and keys. The rules of the System group apply right away (see [Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group)).
+**Linux users of the System group** reach a server that was connected by someone without the admin role only after an admin approves them: that person has root there and could capture passwords and keys. The same applies again on reconnect with a different host key. Only an admin issues a new agent token for a server that holds such accounts. The rules of the System group apply right away (see [Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group)).
 
 **The right `system:endpoints`** manages LCM's endpoints: allowed networks per service and certificates (upload, removal, reload, Let's Encrypt). It belongs to **`admin` alone** and is part of neither `settings:manage` nor the manager's rights: whoever changes it decides who can reach LCM and whom browsers and agents accept LCM from.
 
 **`admin` only, although `servers:write` is enough otherwise:** signing in with the system SSH key when adding or reconnecting a server. It opens every server prepared for it, and the target address can be chosen freely. The same applies to an address that points to the LCM host itself (`localhost`, `127.0.0.1`, `::1` and equivalent spellings): that entry on port 22 counts as the LCM host and gets tasks that affect the whole instance. If several entries point there, LCM runs none of these tasks until only one is left.
+
+**Changing an address:** without the admin role LCM accepts a new address in the server settings only if the same server answers there with its known key. The rejection does not tell whether the address is already registered elsewhere. For agent servers only an admin enters an address; a group manager may still set the SSH port.
 
 **Introducing a new permission:**
 
@@ -646,6 +648,8 @@ Large console output (job/SSH output) as well as the server host/name go through
 Values of 512 bytes and more are compressed with zstd **before** encryption - encrypted data cannot be compressed afterwards, and console output shrinks to about a sixth. The price: the length of a value reveals something about its content. Following the CRIME/BREACH pattern, this is only exploitable if an attacker can place their own text next to a secret in the **same** field and observe the length repeatedly. Console output is redacted before storage and kept at rest; no such observation channel exists.
 
 **Rotation:** the subcommand `lcm rotate-db-key` generates a new master key and re-encrypts all registered fields in **one** transaction - the DB never ends up in a mixed state. The server-name blind index is recomputed with the new key. Newly introduced encrypted columns must be registered in `encryptedColumns` (or `serializerColumns`) so that rotation picks them up.
+
+Before rewriting, the command stores the new key as `lcm.key.new` in the data directory (0600, same owner as `lcm.key`) and renames it to `lcm.key` afterwards. If it is interrupted in between, the key that belongs to the database is always on disk: if `lcm.key` no longer matches, the message at start names `lcm.key.new` and says whether it matches - then rename it to `lcm.key`.
 
 The command only runs while no service is running on the data directory (a lock on the directory, `flock`): a running service would keep writing with the old key. The service does not start while a rotation is in progress. If the key comes from `LCM_ENCRYPTION_KEY`, the command aborts without changing anything - the variable would take precedence over the new key in `lcm.key`.
 

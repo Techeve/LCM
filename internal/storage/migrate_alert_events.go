@@ -52,6 +52,20 @@ func migrateAlertEventsToUUID(db *gorm.DB) error {
 	})
 }
 
+// migrateAdvisoryMalwareCode gibt den Schadpaket-Alarmen aus dem Altbestand
+// ihren eigenen Code (bisher der Regeltyp, erkennbar nur am Meldetext). Ohne ihn
+// zählten sie nicht zur Sperrfrist und kämen nach dem Update ein zweites Mal.
+// Idempotent, läuft bei jedem Start.
+func migrateAdvisoryMalwareCode(db *gorm.DB) error {
+	err := db.Model(&domain.AlertEvent{}).
+		Where("code = ? AND description LIKE ?", domain.AlertTypeAdvisory, "%boesartige(s) Paket(e)%").
+		Update("code", domain.AlertCodeAdvisoryMalware).Error
+	if err != nil {
+		return fmt.Errorf("code der schadpaket-alarme nachziehen: %w", err)
+	}
+	return nil
+}
+
 // legacyAlertEvent ist das Alt-Schema (Ganzzahl-ID) nur zum Einlesen.
 type legacyAlertEvent struct {
 	ID          int64

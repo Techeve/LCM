@@ -14,7 +14,7 @@ func TestSSHPortwechselOhneAllowlistsBautKeinenRegelsatz(t *testing.T) {
 	plan := sshPortPlan{oldPort: 22, newPort: 2222, firewallActive: true}
 	broken := errors.New("datenbank gesperrt")
 
-	script, _, err := plan.firewallNarrow(server, func([]uint) ([]string, error) { return nil, broken })
+	script, _, err := plan.firewallNarrow(server, func([]uint) ([]string, error) { return nil, broken }, nil)
 	if !errors.Is(err, broken) || script != "" {
 		t.Errorf("skript %q, fehler %v", script, err)
 	}

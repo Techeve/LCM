@@ -167,7 +167,9 @@ Im Domain-Modell und in der OpenAPI-Referenz tauchen weitere Typen auf -
 **ausschließlich als System-Zeitpläne** mit festem Intervall und lassen sich
 nicht als Gruppenregel anlegen; ein entsprechender Versuch wird mit
 „ungültiger rule-typ" abgelehnt. Die obige Liste ist also abschließend für
-das, was unter *Gruppe → Regeln* wählbar ist.
+das, was unter *Gruppe → Regeln* wählbar ist. Regeln für Sicherung oder
+Bereinigung aus früheren Versionen führen nichts aus und melden das beim Lauf
+als Fehler - schalte sie ab oder lösche sie.
 :::
 
 **Beispiel:** Eine Gruppe „Webserver“ mit Schedule „Nächtlich“
@@ -225,6 +227,12 @@ Kernel, die Betriebszeit und ein zuvor angefordertes „Neustart erforderlich"
 **Kommt er nicht zurück**, scheitert der Job nach 10 Minuten mit genau dieser
 Aussage samt letztem Verbindungsfehler. Ein Server, der nach einem Neustart
 nicht wiederkommt, steht damit als Vorfall da und nicht als erledigte Aktion.
+
+**Antwortet er, ohne neu gestartet zu haben**, scheitert der Job am Ende des
+Zeitfensters. LCM erkennt den Neustart an der Start-Kennung des Servers
+(`boot_id` und Startzeit des ersten Prozesses). Lässt sie sich nicht lesen,
+zählt schon die Antwort, und der Job vermerkt, dass der Neustart nicht belegt
+ist.
 
 Solange die Überwachung läuft, bleibt der Job offen und hält die Server-Sperre
 - während eines Neustarts soll ohnehin nichts anderes auf dem Server laufen.

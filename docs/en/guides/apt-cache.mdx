@@ -101,12 +101,17 @@ import { Steps } from '@astrojs/starlight/components';
 
 3. **Bind an entire group.** Group rule "**Use APT cache**" (on the
    schedule or as a baseline rule); the rule chooses the
-   cache (without a choice the only one applies, if there is exactly one). The
+   cache (without a choice the only one applies, if there is exactly one; when a
+   second one is added, LCM writes the previous one into these rules). The
    baseline rule checks on every connection whether the drop-in points to that
    cache's URL, and rewrites it on deviation - so a URL changed later also
    takes effect automatically on all servers.
 
 </Steps>
+
+If the chosen cache does not exist, or several caches exist and none is chosen,
+the rule reports an error. A cache that a group rule uses cannot be deleted:
+choose another one there or remove the rule first.
 
 The binding status is visible in the *Repositories* tab ("Via the APT cache
 *name*") and is read live from the drop-in during **"Refresh

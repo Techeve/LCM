@@ -468,6 +468,30 @@ func TestTokenWiderrufLaesstWartendeScheitern(t *testing.T) {
 	}
 }
 
+// Eine vor dem Widerruf geöffnete Verbindung darf die Maschine nicht erreichen,
+// die sich danach unter derselben Agent-ID meldet.
+func TestAlteVerbindungErreichtNachDemWiderrufNiemanden(t *testing.T) {
+	hub, server, _ := newTestHub(t)
+	newJobsAgent(t, hub, server.AgentID, true)
+	conn, err := hub.Conn(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	hub.Disconnect(server.AgentID)
+	newJobsAgent(t, hub, server.AgentID, true)
+
+	select {
+	case r := <-runAsync(conn, "useradd sysops"):
+		if !errors.Is(r.err, ErrAgentOffline) {
+			t.Fatalf("erwartet ErrAgentOffline, erhalten %v", r.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("das Kommando ging an die neu verbundene Maschine")
+	}
+}
+
 // syncBuffer ist ein Puffer, den der Logger und der Test gleichzeitig benutzen.
 type syncBuffer struct {
 	mu  sync.Mutex

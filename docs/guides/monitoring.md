@@ -497,11 +497,26 @@ Umgesetzt wird der Pin je Paketverwaltung mit deren eigenem Mittel:
 | dnf / yum | `/etc/dnf/protected.d/lcm-package-pins.conf` | `versionlock` (Plugin wird bei Bedarf nachinstalliert) |
 | zypper | kein eigenes Mittel - LCM spart die Pakete beim Aufräum-Lauf aus und bricht ab, wenn die Kette sie mitnähme (ebenso bei pacman) | `zypper addlock` |
 | pacman | `HoldPkg` | `IgnorePkg` |
-| apk | entfällt (apk kennt kein Autoremove) | `apk hold`, sofern die apk-Version es kann |
+| apk | entfällt (apk kennt kein Autoremove) | kein hold: Updates aller Pakete lassen eingefrorene aus (`apk upgrade --ignore`) |
 
 Die Schaltfläche **Auf dem Server anwenden** schreibt die Dateien sofort; der
 Aufräum-Lauf schreibt sie ohnehin selbst, bevor er entfernt. Das Anwenden ist
 idempotent - in LCM gelöschte Pins verschwinden dabei auch auf dem Server.
+
+Eingefrorene Versionen setzt LCM außerdem vor jedem Update-Lauf auf dem Server:
+alle Pakete, Security-Updates, einzelne Pakete, Regeln und Sammel-Update.
+Gelingt das nicht, wird nichts aktualisiert. Hast du ein Einfrieren gelöscht,
+hebt **Auf dem Server anwenden** es auch dort auf. Auf Alpine kann ein gezieltes
+Update eines anderen Pakets ein eingefrorenes weiterhin als Abhängigkeit
+mitziehen. Holds, die ein Admin selbst gesetzt hat, bleiben vor Updates seine
+Sache.
+
+Braucht ein Update ein eingefrorenes Paket in neuer Version, bleibt es liegen
+und alle anderen werden eingespielt; der Job nennt, was fehlt (auf SUSE sind das
+die betroffenen Patches). **Arch Linux** kennt keine Teil-Updates: Dort wird in
+diesem Fall gar nichts aktualisiert, bis du die Version wieder freigibst, und
+der Job sagt es. Ein eingefrorenes Paket lässt sich entfernen, solange es nicht
+auch als „nicht entfernen“ angepinnt ist.
 
 :::note[Auf Proxmox ausgenommen]
 Auf Proxmox VE/PBS/PMG ist das Feature deaktiviert: Proxmox verwaltet die

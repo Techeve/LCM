@@ -156,7 +156,9 @@ The domain model and the OpenAPI reference list further types - `backup`,
 `cleanup`, `cve-scan`, `docker-check`, `app-check` and `alert-check`. These run **exclusively as system
 schedules** on a fixed interval and cannot be created as a group rule; such an
 attempt is rejected with "ungültiger rule-typ". The list above is therefore
-complete for what is selectable under *group → rules*.
+complete for what is selectable under *group → rules*. Backup or cleanup rules
+left over from earlier versions do nothing and report that as an error when they
+run - disable or delete them.
 :::
 
 ## What an update leaves out (apt)
@@ -205,6 +207,11 @@ out of date.
 **If it does not come back**, the job fails after 10 minutes with exactly that
 statement plus the last connection error. A server that does not return from a
 reboot thus stands as an incident, not as a completed action.
+
+**If it answers without having rebooted**, the job fails at the end of the time
+window. LCM recognizes the reboot by the server's boot identifier (`boot_id` and
+start time of the first process). If that cannot be read, the answer alone
+counts, and the job notes that the reboot is not proven.
 
 While the watch is running the job stays open and holds the server lock -
 during a reboot nothing else should be running on that server anyway.

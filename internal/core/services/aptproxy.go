@@ -14,6 +14,9 @@ import (
 // ist keine APT-Cache-URL hinterlegt.
 var ErrNoAptCacheURL = errors.New("kein APT-Cache gewählt oder hinterlegt - bitte unter Einstellungen → APT-Cache anlegen")
 
+// ErrAptCacheNotChosen: Mehrere Caches, aber keiner gewählt - geraten wird nicht.
+var ErrAptCacheNotChosen = errors.New("mehrere APT-Caches, wähle in der Regel oder Aktion einen aus")
+
 // aptProxyDropin ist das von LCM verwaltete apt-Drop-in, das APT-Anfragen über
 // den zentralen Cache leitet.
 //
@@ -129,6 +132,7 @@ func (s *ServerService) ConfigureAptProxy(scope repositories.AccessScope, id uin
 	defer conn.Close()
 
 	output, code, runErr := conn.Run(privRun(server, script))
+	output = redactSecrets(hideCacheLogin(output, cacheURL))
 	if runErr != nil {
 		return output, runErr
 	}
@@ -175,6 +179,15 @@ func (s *ServerService) planAptProxy(server *domain.Server, enable bool, cacheID
 // gehen alle diesen Weg.
 func aptProxyEnableCmd(server *domain.Server, cacheURL string) string {
 	return rootStep(server.RestrictedSudo, aptProxyEnableScript(cacheURL), "apt-proxy", cacheURL)
+}
+
+// hideCacheLogin nimmt die Zugangsdaten des Caches aus einer Ausgabe: das
+// Skript und der Helper nennen die Adresse, die ganz auf dem Server landet.
+func hideCacheLogin(output, cacheURL string) string {
+	if cacheURL == "" {
+		return output
+	}
+	return strings.ReplaceAll(output, cacheURL, domain.WithoutUserinfo(cacheURL))
 }
 
 // aptProxyEnforceHint warnt beim Trennen, wenn eine aktive apt-proxy-

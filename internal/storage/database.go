@@ -118,6 +118,9 @@ func Migrate(db *gorm.DB) error {
 	if err := migrateAlertRuleGroups(db); err != nil {
 		return err
 	}
+	if err := migrateAdvisoryMalwareCode(db); err != nil {
+		return err
+	}
 	if err := migrateGroupPriorities(db); err != nil {
 		return err
 	}

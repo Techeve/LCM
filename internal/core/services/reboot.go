@@ -69,9 +69,8 @@ func rebootMaxWait(server *domain.Server) time.Duration {
 // awaitRebootReturn) - vorher endete er sofort mit „ausgelöst", und ob der
 // Server je wiederkam, erfuhr man erst beim nächsten Health-Check.
 //
-// dial prüft die Erreichbarkeit, onOnline erfasst die Daten nach der
-// Rückkehr neu (beides optional; ohne dial wird nicht gewartet).
-func completeRebootJob(jobs *JobService, servers *repositories.ServerRepository, server *domain.Server, job *domain.Job, output string, code int, runErr error, dial func() error, onOnline func()) {
+// check prüft die Rückkehr, onOnline erfasst danach die Daten neu (optional).
+func completeRebootJob(jobs *JobService, servers *repositories.ServerRepository, server *domain.Server, job *domain.Job, output string, code int, runErr error, check *rebootCheck, onOnline func()) {
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("neustart-kommando endete mit exit-code %d", code)
 	}
@@ -86,26 +85,25 @@ func completeRebootJob(jobs *JobService, servers *repositories.ServerRepository,
 		"reachable": false, "last_error": "Neustart ausgelöst - sollte in Kürze wieder online sein.",
 	})
 	output += "\nNeustart ausgelöst - der Server ist für kurze Zeit nicht erreichbar."
-	if dial == nil {
-		jobs.Complete(job, output, ptrInt(0), nil)
-		return
-	}
-	awaitRebootReturn(jobs, servers, server, job, output, dial, onOnline)
+	awaitRebootReturn(jobs, servers, server, job, output, check, onOnline)
 }
 
-// awaitRebootReturn wartet, bis der Server wieder antwortet, und schließt den
-// Job erst dann ab. Kommt er innerhalb von rebootMaxWait nicht zurück,
-// scheitert der Job mit genau dieser Aussage.
-func awaitRebootReturn(jobs *JobService, servers *repositories.ServerRepository, server *domain.Server, job *domain.Job, output string, dial func() error, onOnline func()) {
+// awaitRebootReturn wartet, bis der Server neu gestartet wieder antwortet, und
+// schließt den Job erst dann ab. Kommt er innerhalb von rebootMaxWait nicht
+// zurück oder hat er nicht neu gestartet, scheitert der Job mit dieser Aussage.
+func awaitRebootReturn(jobs *JobService, servers *repositories.ServerRepository, server *domain.Server, job *domain.Job, output string, check *rebootCheck, onOnline func()) {
 	// Jeder Verbindungsversuch ist ein Lebenszeichen: Während der Server
 	// weg ist, entsteht keine Ausgabe - ohne diese Meldung hielte der
 	// Watchdog den wartenden Job für hängend und bräche ihn ab.
 	ping := func() error {
 		jobs.MarkActivity(job.ID)
-		return dial()
+		return check.attempt()
 	}
 	back, err := pollRebootReturn(ping, RebootSettleDelay, RebootPingInterval, rebootMaxWait(server))
 	if err != nil {
+		if errors.Is(err, errNotRebooted) {
+			_ = servers.UpdateFields(server.ID, map[string]any{"reachable": true, "last_error": ""})
+		}
 		jobs.Complete(job, output, nil, err)
 		return
 	}
@@ -113,6 +111,9 @@ func awaitRebootReturn(jobs *JobService, servers *repositories.ServerRepository,
 		"reachable": true, "last_error": "",
 	})
 	output += fmt.Sprintf("\nServer nach %s wieder erreichbar.", back.Round(time.Second))
+	if !check.proven {
+		output += "\nDer Neustart ist nicht belegt: Die Start-Kennung des Servers ließ sich nicht lesen."
+	}
 	if onOnline != nil {
 		output += "\nDatenerfassung angestoßen."
 	}
@@ -128,9 +129,14 @@ func awaitRebootReturn(jobs *JobService, servers *repositories.ServerRepository,
 	}
 }
 
+// rebootUnchangedPauses ist der Abstand in Takten, solange der Server
+// antwortet, aber nicht neu gestartet hat.
+const rebootUnchangedPauses = 5
+
 // pollRebootReturn ist die Warteschleife selbst: erst die Anlaufsperre
-// abwarten, dann im festen Takt anklopfen, bis der Server antwortet oder das
-// Zeitfenster abläuft. Liefert die Wartedauer bis zur Rückkehr - oder den
+// abwarten, dann im Takt anklopfen, bis der Versuch gelingt oder das
+// Zeitfenster abläuft. Antwortet der Server, ohne neu gestartet zu haben, wird
+// der Abstand größer: Jeder Versuch ist eine Anmeldung in seinem Protokoll. Liefert die Wartedauer bis zur Rückkehr - oder den
 // Fehler, der die Zeitüberschreitung samt letztem Verbindungsfehler nennt.
 //
 // Bewusst ohne Job und Datenbank: So ist das Verhalten prüfbar, ohne einen
@@ -147,12 +153,22 @@ func pollRebootReturn(dial func() error, settle, interval, maxWait time.Duration
 		} else {
 			lastErr = err
 		}
+		unchanged := errors.Is(lastErr, errNotRebooted)
+		// Wer antwortet, bootet nicht: Das längere Fenster schwacher Hardware
+		// gilt hier nicht.
+		if limit := min(maxWait, RebootMaxWait); unchanged && time.Since(started) >= limit {
+			return 0, fmt.Errorf("%w (start-kennung auch nach %s unverändert)", errNotRebooted, limit)
+		}
 		if !time.Now().Before(deadline) {
 			msg := fmt.Sprintf("der Server war nach dem Neustart auch nach %s nicht wieder erreichbar", maxWait)
 			if lastErr != nil {
 				msg += " (letzter Versuch: " + lastErr.Error() + ")"
 			}
 			return 0, errors.New(msg)
+		}
+		if unchanged {
+			time.Sleep(rebootUnchangedPauses * interval)
+			continue
 		}
 		time.Sleep(interval)
 	}
@@ -190,37 +206,29 @@ func (s *ServerService) runRebootJob(job *domain.Job, server *domain.Server, act
 		s.jobs.CompleteSkipped(job, demoSimulateReboot(s.servers, server))
 		return
 	}
-	conn, err := s.connect(server)
+	open := func() (sshx.Conn, error) {
+		conn, err := s.connect(server)
+		if err != nil {
+			return nil, err
+		}
+		return s.recorder.Record(conn, SessionContext{
+			ServerID: server.ID, JobID: &job.ID, Actor: actor,
+			Purpose: "reboot", Host: server.Host, User: server.ServiceUser,
+		}), nil
+	}
+	conn, err := open()
 	if err != nil {
 		recordUnreachable(s.servers, server, err)
 		s.jobs.Complete(job, "", nil, fmt.Errorf("verbindung: %w", err))
 		return
 	}
-	conn = s.recorder.Record(conn, SessionContext{
-		ServerID: server.ID, JobID: &job.ID, Actor: actor,
-		Purpose: "reboot", Host: server.Host, User: server.ServiceUser,
-	})
 
-	output, code, runErr := conn.Run(privRun(server, rebootStep(server)))
-	// Diese Verbindung MUSS vor der Warteschleife weg - und zwar sofort, nicht
-	// per defer: Sie zeigt auf den herunterfahrenden Server und belegt den
-	// einen ausführenden Verbindungs-Slot des Servers (ConnLimiter). Bliebe
-	// sie offen, wartete die Rückkehr-Überwachung auf einen Slot, den erst sie
-	// selbst freigeben würde.
-	_ = conn.Close()
+	check := &rebootCheck{connect: func() (sshx.Conn, error) { return s.connect(server) }}
+	output, code, runErr := sendReboot(server, conn, open, check)
 
 	// Die Überwachung braucht eine EIGENE Verbindung je Versuch - die obige
-	// ist mit dem Server gefallen. Sie wird sofort wieder geschlossen: geprüft
-	// wird die Erreichbarkeit, nicht mehr.
-	dial := func() error {
-		c, err := s.connect(server)
-		if err != nil {
-			return err
-		}
-		_ = c.Close()
-		return nil
-	}
-	completeRebootJob(s.jobs, s.servers, server, job, output, code, runErr, dial, func() {
+	// ist mit dem Server gefallen.
+	completeRebootJob(s.jobs, s.servers, server, job, output, code, runErr, check, func() {
 		// Eigener Job, deshalb ERST nach dem Abschluss des Neustart-Jobs
 		// (sonst stünde die Server-Sperre im Weg). ScopeAll: der Lauf gehört
 		// dem System, nicht dem auslösenden Benutzer.
@@ -233,16 +241,22 @@ func (s *ServerService) runRebootJob(job *domain.Job, server *domain.Server, act
 // runRebootRule ist das Gegenstück für die geplante Gruppen-Regel
 // (RuleTypeReboot).
 func (e *Executor) runRebootRule(job *domain.Job, server *domain.Server, rule *domain.Rule, triggeredBy string) {
-	conn, err := e.connect(server)
+	open := func() (sshx.Conn, error) {
+		conn, err := e.connect(server)
+		if err != nil {
+			return nil, err
+		}
+		return e.recorder.Record(conn, SessionContext{
+			ServerID: server.ID, JobID: &job.ID, Actor: triggeredBy,
+			Purpose: "rule:" + rule.Name, Host: server.Host, User: server.ServiceUser,
+		}), nil
+	}
+	conn, err := open()
 	if err != nil {
 		e.markUnreachable(server, err)
 		e.jobs.Complete(job, "", nil, fmt.Errorf("verbindung: %w", err))
 		return
 	}
-	conn = e.recorder.Record(conn, SessionContext{
-		ServerID: server.ID, JobID: &job.ID, Actor: triggeredBy,
-		Purpose: "rule:" + rule.Name, Host: server.Host, User: server.ServiceUser,
-	})
 
 	// „Nur bei Bedarf": Das System wird gefragt, bevor es umgelegt wird. Ein
 	// Neustart ohne Anlass kostet eine Auszeit und bringt nichts.
@@ -255,24 +269,14 @@ func (e *Executor) runRebootRule(job *domain.Job, server *domain.Server, rule *d
 		return
 	}
 
-	output, code, runErr := conn.Run(privRun(server, rebootStep(server)))
-	// Vor der Warteschleife schließen - siehe runRebootJob: sonst hält diese
-	// Verbindung den Slot, auf den die Überwachung wartet.
-	_ = conn.Close()
+	check := &rebootCheck{connect: func() (sshx.Conn, error) { return e.connect(server) }}
+	output, code, runErr := sendReboot(server, conn, open, check)
 
-	dial := func() error {
-		c, err := e.connect(server)
-		if err != nil {
-			return err
-		}
-		_ = c.Close()
-		return nil
-	}
 	// Die Regel überwacht die Rückkehr ebenso - ein geplanter Neustart, der
 	// den Server nicht zurückbringt, ist derselbe Vorfall wie ein von Hand
 	// ausgelöster. Die Neuerfassung übernimmt hier der reguläre Scan-Lauf;
 	// der Executor kennt den ServerService nicht (siehe dsmRefresh).
-	completeRebootJob(e.jobs, e.servers, server, job, output, code, runErr, dial, nil)
+	completeRebootJob(e.jobs, e.servers, server, job, output, code, runErr, check, nil)
 }
 
 // rebootRequiredNow fragt den Server LIVE, ob er einen Neustart anfordert -

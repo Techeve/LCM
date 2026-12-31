@@ -135,7 +135,7 @@ func aptScript(lines ...string) string {
 // auch nach einem Fehlschlag, nur nicht bei belegtem apt.
 func aptUpgradeAllScript() string {
 	return aptScript(
-		aptHeldBackFunc+aptHeldBackReport+"lcm_apt_update || exit $?",
+		aptHeldBackFunc+aptBlockedFunc+aptHeldBackReport+"lcm_apt_update || exit $?",
 		"( "+aptRetry("lcm_apt -y --with-new-pkgs upgrade")+" )",
 		"rc=$?",
 		`[ $rc -eq 0 ] && { `+aptForceStep+`; }`,
@@ -176,6 +176,19 @@ func aptUpgradePackagesScript(names []string) string {
 		aptRetry("lcm_apt install --only-upgrade -y "+strings.Join(names, " ")))
 }
 
+// aptUpgradeChosenScript ist aptUpgradePackagesScript für die Auswahl eines
+// Anwenders: Was ein Hold verhindert, fällt weg und wird genannt, der Rest
+// läuft. Das Selbst-Update nutzt es nicht - dort wäre Auslassen kein Erfolg.
+func aptUpgradeChosenScript(names []string) string {
+	return aptScript(
+		aptHeldBackFunc+aptBlockedFunc+"lcm_apt_update || exit $?",
+		"pkgs="+shellQuote(strings.Join(names, " ")),
+		aptSkipHeldStep,
+		`[ -n "$pkgs" ] || { echo 'LCM: nichts zu aktualisieren'; exit 0; }`,
+		aptRetry("lcm_apt install --only-upgrade -y $pkgs"),
+	)
+}
+
 // aptInstallVersionScript installiert ein Paket auf eine exakte Version
 // (erlaubt bewusst auch Downgrades).
 func aptInstallVersionScript(name, version string) string {
@@ -205,8 +218,9 @@ func aptRemovePackagesScript(names []string) string {
 // Pakete werden aktualisiert. Ohne Security-Updates endet das Skript sauber.
 func aptSecurityUpgradeScript() string {
 	return aptScript(
-		"lcm_apt_update || exit $?",
+		aptHeldBackFunc+aptBlockedFunc+"lcm_apt_update || exit $?",
 		"pkgs=$(apt list --upgradable 2>/dev/null | "+reUpgradableSecure+" | cut -d/ -f1)",
+		aptSkipHeldStep,
 		`if [ -z "$pkgs" ]; then echo 'LCM: keine security-updates verfuegbar'; exit 0; fi`,
 		`echo "LCM: security-updates fuer: $pkgs"`,
 		aptRetry("lcm_apt install --only-upgrade -y $pkgs"),

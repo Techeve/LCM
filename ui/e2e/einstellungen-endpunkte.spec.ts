@@ -604,12 +604,17 @@ test.describe('Reverse-Proxy im Block', () => {
       await expect(karte.getByText('Ein Netzbereich über alle Adressen ist nicht erlaubt: 0.0.0.0/0')).toBeVisible();
       expect(gesendet).toEqual([]);
 
-      await liste.fill('10.0.0.1\n192.168.0.0/24');
+      // Ohne 127.0.0.1 gälte der Test selbst nicht mehr als HTTPS, und das Zurückstellen unten würde abgelehnt.
+      await liste.fill('10.0.0.1\n192.168.0.0/24\n127.0.0.1');
+      const gespeichert = page.waitForResponse((r) => r.url().endsWith('/api/v1/settings/global') && r.request().method() === 'PATCH');
       await karte.getByRole('button', { name: 'Speichern', exact: true }).click();
-      await expect.poll(() => gesendet).toEqual([{ trust_proxy_header: true, trusted_proxies: ['10.0.0.1', '192.168.0.0/24'] }]);
+      expect((await gespeichert).ok()).toBe(true);
+      expect(gesendet).toEqual([{ trust_proxy_header: true, trusted_proxies: ['10.0.0.1', '192.168.0.0/24', '127.0.0.1'] }]);
     } finally {
       await page.unroute('**/api/v1/settings/global');
-      await page.request.patch('/api/v1/settings/global', { data: { trust_proxy_header: war, ...(war ? { trusted_proxies: eintraege.split('\n').filter(Boolean) } : {}) } });
+      const csrf = (await page.context().cookies()).find((c) => c.name === '__Host-lcm_csrf')?.value ?? '';
+      const zurueck = await page.request.patch('/api/v1/settings/global', { headers: { 'X-CSRF-Token': decodeURIComponent(csrf) }, data: { trust_proxy_header: war, ...(war ? { trusted_proxies: eintraege.split('\n').filter(Boolean) } : {}) } });
+      expect(zurueck.ok()).toBe(true);
     }
   });
 });

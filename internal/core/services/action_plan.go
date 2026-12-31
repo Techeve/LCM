@@ -83,7 +83,7 @@ func (s *ServerService) startPlan(server *domain.Server, plan packagePlan, actor
 
 func (s *ServerService) planUpgradeAll(server *domain.Server) (packagePlan, error) {
 	return s.newPackagePlan(server, domain.RuleTypeUpdate,
-		"Alle Pakete aktualisieren", pkgUpgradeAllScript)
+		"Alle Pakete aktualisieren", s.keepFrozen(server, pkgUpgradeAllScript))
 }
 
 func (s *ServerService) planRefresh(server *domain.Server) (packagePlan, error) {
@@ -93,7 +93,14 @@ func (s *ServerService) planRefresh(server *domain.Server) (packagePlan, error) 
 
 func (s *ServerService) planUpgradeSecurity(server *domain.Server) (packagePlan, error) {
 	return s.newPackagePlan(server, domain.RuleTypeSecurity,
-		"Security-Updates einspielen", pkgSecurityUpgradeScript)
+		"Security-Updates einspielen", s.keepFrozen(server, pkgSecurityUpgradeScript))
+}
+
+// keepFrozen lässt einen Lauf über alle Pakete die eingefrorenen Versionen
+// stehen.
+func (s *ServerService) keepFrozen(server *domain.Server, build func(mgr string) string) func(mgr string) string {
+	pins := s.effectivePins(server)
+	return func(mgr string) string { return upgradeWithPins(server.RestrictedSudo, mgr, pins, build(mgr)) }
 }
 
 // planAutoremove: Die gesetzten Paket-Pins werden dabei durchgesetzt. Bei apt
@@ -167,7 +174,10 @@ func (s *ServerService) planUpdate(server *domain.Server, names []string, versio
 		if err := s.checkUpdatable(server, clean); err != nil {
 			return packagePlan{}, err
 		}
-		build := func(mgr string) string { return pkgUpgradePackagesScript(mgr, clean) }
+		pins := s.effectivePins(server)
+		build := func(mgr string) string {
+			return holdPinsFirst(server.RestrictedSudo, mgr, pins, pkgUpgradePackagesScript(mgr, clean))
+		}
 		return s.newPackagePlan(server, domain.RuleTypePackages,
 			"Pakete aktualisieren: "+strings.Join(clean, ", "), build)
 	}
@@ -183,7 +193,10 @@ func (s *ServerService) planUpdate(server *domain.Server, names []string, versio
 	if err := s.checkUpdatable(server, names); err != nil {
 		return packagePlan{}, err
 	}
-	build := func(mgr string) string { return pkgInstallVersionScript(mgr, names[0], version) }
+	pins := s.effectivePins(server)
+	build := func(mgr string) string {
+		return holdPinsFirst(server.RestrictedSudo, mgr, pins, pkgInstallVersionScript(mgr, names[0], version))
+	}
 	return s.newPackagePlan(server, domain.RuleTypePackages,
 		fmt.Sprintf("Paket %s → %s", names[0], version), build)
 }
@@ -312,11 +325,14 @@ func ruleScript(settings *repositories.SettingsRepository, servers *repositories
 	}
 	switch rule.Type {
 	case domain.RuleTypeUpdate:
-		script = aptUpgradeEnv(settings, servers, server) + script
+		script = aptUpgradeEnv(settings, servers, server) + upgradeWithPins(server.RestrictedSudo, server.PackageManager, pins, script)
+	case domain.RuleTypeSecurity:
+		script = upgradeWithPins(server.RestrictedSudo, server.PackageManager, pins, script)
 	case domain.RuleTypeAutoremove:
 		script = autoremoveScript(server.RestrictedSudo, server.PackageManager, pins)
 	case domain.RuleTypePackages:
-		script = packagesRuleScript(servers, server, rule.Command, script, pins)
+		script = holdPinsFirst(server.RestrictedSudo, server.PackageManager, pins,
+			packagesRuleScript(servers, server, rule.Command, script, pins))
 	}
 	return lcmHostPackageScript(server, rule.Type, script), true
 }

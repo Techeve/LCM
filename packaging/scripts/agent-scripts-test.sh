@@ -467,6 +467,15 @@ check_prev "preinst leaves the way back alone during a rollback" "binary-B"
 rm "$WORK/root/$UPD/rolled-back"
 run agent-preinstall.sh admin upgrade 2.5.0
 check_prev "preinst keeps the binary again once the agent is healthy" "binary-C"
+# A current agent keeps the way back itself, once it has proven itself. It may
+# well have starts=0 without ever having held its connection.
+: >"$WORK/root/$UPD/keeps-prev"
+setup_bin "binary-D"
+run agent-preinstall.sh admin upgrade 2.5.0
+check_prev "preinst leaves the way back to an agent that keeps it itself" "binary-C"
+rm "$WORK/root/$UPD/lcm-agent.prev"
+run agent-preinstall.sh admin upgrade 2.5.0
+check_prev "preinst keeps even that binary when there is no way back at all" "binary-D"
 _mode=$(stat -c %a "$WORK/root/$UPD" 2>/dev/null || stat -f %Lp "$WORK/root/$UPD")
 if [ "$_mode" = 700 ]; then
 	echo "ok   preinst: update state is 0700"
