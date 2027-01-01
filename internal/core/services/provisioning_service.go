@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -531,21 +532,47 @@ func (s *ProvisioningService) AssignLinuxUserToServer(scope repositories.AccessS
 // vom Server - sofern der Benutzer nicht über eine Gruppe weiterhin dorthin
 // berechtigt ist. Ist der Server gerade nicht erreichbar, bleibt der Auftrag
 // im Rückstand und wird nachgeholt.
+//
+// Gehört der Benutzer weder zum Server noch zu dessen Rückstand, ist das
+// ErrNotFound. Offene Aktivierungslinks verfallen nur mit einer direkten
+// Zuordnung: Sonst entwertete ein Gruppenverwalter mit geratenen Nummern die
+// Links fremder Konten.
 func (s *ProvisioningService) RemoveLinuxUserFromServer(server *domain.Server, linuxUserID uint, actor string) error {
-	before := s.EntitledUsernames(server.ID)
-	if err := s.linux.RemoveFromServer(linuxUserID, server.ID); err != nil {
+	user, err := s.linux.FindByID(linuxUserID)
+	if err != nil {
 		return err
 	}
-	s.logAudit(actor, "server.remove-user", "server", server.ID, s.linuxUserName(linuxUserID))
+	direct := slices.ContainsFunc(user.Servers, func(srv domain.Server) bool { return srv.ID == server.ID })
+	if !direct {
+		if err := s.ensureRemovalOpen(server.ID, user); err != nil {
+			return err
+		}
+	}
+	before := s.EntitledUsernames(server.ID)
+	if direct {
+		if err := s.linux.RemoveFromServer(linuxUserID, server.ID); err != nil {
+			return err
+		}
+	}
+	s.logAudit(actor, "server.remove-user", "server", server.ID, user.Username)
 	return s.ReconcileServerNow(server, before, actor)
 }
 
-// linuxUserName benennt das Konto fürs Audit-Log.
-func (s *ProvisioningService) linuxUserName(id uint) string {
-	if user, err := s.linux.FindByID(id); err == nil {
-		return user.Username
+// ensureRemovalOpen prüft ohne direkte Zuordnung, ob es trotzdem etwas
+// abzugleichen gibt: eine Gruppe oder ein noch offener Entzug.
+func (s *ProvisioningService) ensureRemovalOpen(serverID uint, user *domain.LinuxUser) error {
+	viaGroup, err := s.linux.AssignedViaGroup(user.ID, serverID)
+	if err != nil || viaGroup {
+		return err
 	}
-	return fmt.Sprintf("linux-benutzer %d", id)
+	open, err := s.PendingUserSyncs(serverID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(open, func(p domain.PendingUserSync) bool { return p.Username == user.Username }) {
+		return nil
+	}
+	return repositories.ErrNotFound
 }
 
 // DeprovisionUser entfernt einen Linux-Benutzer AKTIV vom Zielserver:

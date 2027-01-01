@@ -531,6 +531,22 @@ no `lcm-agent` and is only set up on the LCM server itself. The update therefore
 no additional source, not even with an enterprise LCM. If a server has set up the beta
 source, a beta LCM can pick beta agents too.
 
+**Only from the Techeve source.** If another package source of the server also
+carries `lcm-agent`, its versions do not count. The Techeve source is
+`repo.techeve.de`, also through the LCM APT cache. If the matching version would come
+from another source, nothing is installed, and dialog and job name that source:
+
+- **dnf** disables the other source for this one call.
+- **zypper** installs from the Techeve source on purpose (`--from`).
+- **apt** and **apk** cannot choose the source: if another source carries the same
+  version, LCM stops.
+- **pacman** only installs from the `techeve` repo anyway.
+
+Local sources (`file:`, directories) count as other sources. If the origin cannot be
+determined, the update runs as before and the job notes it. If you run your own
+mirror, enter its host name under **Settings → General → Use with an agent → More
+agent sources**, one per line (permission `settings:manage`).
+
 **Requirements.** The package must be installed through the server's package manager
 (apt, dnf, zypper, apk or pacman) from the Techeve source: an agent copied by hand
 (`/usr/local/bin/lcm-agent`) cannot be updated from LCM - the dialog names the reason.
@@ -680,6 +696,11 @@ compromise): the old secret is invalidated **immediately**, the active session i
 dropped, and the agent must re-enroll with the new token. The new plaintext is
 again shown only once.
 
+If a command from LCM is running on the server, disconnecting does not stop it. The
+job counts as failed and states the reason, and the command may keep running on the
+server. The same applies when you switch agent access off or
+narrow the allowed networks so that the agent no longer belongs to them.
+
 If the server holds Linux users of the System group, only an admin issues the
 new token, see
 [Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group).
@@ -692,9 +713,10 @@ is hidden there or rejected with a clear message. LCM still manages the server's
 sshd: SSH hardening, root login, SSH port and SSH 2FA run as scripts over the
 agent. The differences:
 
-- **Removal with clean-up:** LCM removes the distributed accounts and profiles
-  through the agent, which has to be connected. The agent stays installed,
-  `lcm-agent uninstall` removes it.
+- **Removal with clean-up:** LCM removes the distributed accounts and profiles,
+  the APT cache setting and the CrowdSec access (see
+  [Security model](/en/reference/security-model/)) through the agent, which has to
+  be connected. The agent stays installed, `lcm-agent uninstall` removes it.
 - **Port change:** LCM reads the current port from the server, requires a free
   new port and afterwards checks on the server itself that sshd listens there.
   Whether the port is reachable from outside (firewall or NAT in front), LCM

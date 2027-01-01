@@ -646,7 +646,9 @@ nächsten geplanten Sync verschwände, bliebe bis dahin nutzbar.
 Der Reiter **Benutzer** auf der Server-Detailseite zeigt den **IST-Zustand**
 des Zielsystems: alle Konten, mit denen man sich per SSH oder Shell anmelden
 kann. Systemkonten (UID unterhalb von `UID_MIN`, `nologin`/`false`-Shell)
-sind ausgeblendet; `root` erscheint bewusst. Erhoben wird beim Voll-Scan
+sind ausgeblendet; `root` erscheint bewusst. Konten aus einem Verzeichnisdienst
+(LDAP, AD über SSSD) erscheinen nur, wenn der Server sie mit `getent passwd`
+auflistet. Erhoben wird beim Voll-Scan
 („Alles aktualisieren", System-Sync) und auf Knopfdruck („Neu einlesen").
 
 Je Konto zu sehen:

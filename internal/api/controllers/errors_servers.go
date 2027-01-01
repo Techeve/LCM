@@ -121,6 +121,7 @@ var (
 	errDockerContainerUnk   = apierr.Define(422, "docker.container_unknown", "container is not known on this server")
 	errNoImagesToUpdate     = apierr.Define(422, "docker.no_images_to_update", "no used, tagged registry images on this server, nothing to update")
 	errDockerUpdatesDisable = apierr.Define(422, "docker.updates_disabled", "docker updates are disabled for this server")
+	errDockerPruneVariant   = apierr.Define(422, "docker.invalid_prune_variant", "invalid variant, expected dangling or all")
 )
 
 // serverErrors ordnet die Fehler des Server-Dienstes ihren API-Fehlern zu.
@@ -196,6 +197,7 @@ var serverErrors = []sentinelCode{
 	{services.ErrUnknownCapability, errUnknownCapability},
 	{services.ErrUnknownPreviewAction, errPreviewUnknownAction},
 	{services.ErrPreviewUnavailable, errPreviewUnavailable},
+	{services.ErrActionCommandsHidden, apierr.Forbidden.With("permission", domain.PermSettingsManage)},
 	{services.ErrCustomActionNotFound, errCustomNotFound},
 	{services.ErrCapabilityNotFailed, errCapabilityNotFailed},
 	{services.ErrNotRetryable, errNotRetryable},
@@ -229,4 +231,5 @@ var serverErrors = []sentinelCode{
 	{services.ErrDockerContainerUnknown, errDockerContainerUnk},
 	{services.ErrNoImagesToUpdate, errNoImagesToUpdate},
 	{services.ErrDockerUpdatesDisabled, errDockerUpdatesDisable},
+	{services.ErrInvalidPruneVariant, errDockerPruneVariant},
 }

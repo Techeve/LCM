@@ -26,9 +26,15 @@ import (
 //     zweites Mal an.
 //  2. VACUUM, wenn es sich lohnt: Gelöschte Zeilen geben ihre Seiten nur
 //     innerhalb der Datei frei, die Datei selbst schrumpft ohne VACUUM nie.
+//     Dazu läuft es je Installation einmal ohne Rücksicht auf den Nutzen:
+//     Installationen aus der Zeit vor der Feldverschlüsselung haben in freien
+//     Seiten noch alte Ausgaben im Klartext.
 
 // packMigrationName markiert den abgeschlossenen Nachkomprimier-Durchgang.
 const packMigrationName = "pack-log-fields"
+
+// purgeMigrationName markiert das einmalige VACUUM gegen Klartext-Reste.
+const purgeMigrationName = "purge-free-pages"
 
 // packBatchSize ist die Zahl der Zeilen je Transaktion.
 const packBatchSize = 200
@@ -47,6 +53,8 @@ type CompactResult struct {
 	Packed      int   // nachkomprimierte Werte
 	BytesBefore int64 // Dateigröße vor dem VACUUM (0 = kein VACUUM)
 	BytesAfter  int64
+	// PurgePostponed: Das einmalige Aufräumen steht noch aus.
+	PurgePostponed bool
 }
 
 // CompactDatabase komprimiert den Altbestand nach und verkleinert die Datei.
@@ -59,9 +67,30 @@ func CompactDatabase(db *gorm.DB, freeBytes func() (uint64, bool)) (CompactResul
 	if err != nil {
 		return res, err
 	}
-	before, after, err := vacuumIfWorthwhile(db, freeBytes)
-	res.BytesBefore, res.BytesAfter = before, after
-	return res, err
+	purged, err := migrationDone(db, purgeMigrationName)
+	if err != nil {
+		return res, err
+	}
+	run, err := vacuumIfWorthwhile(db, freeBytes, !purged)
+	res.BytesBefore, res.BytesAfter = run.before, run.after
+	if err != nil || purged {
+		return res, err
+	}
+	if !run.complete {
+		res.PurgePostponed = true
+		return res, nil
+	}
+	return res, markMigration(db, purgeMigrationName)
+}
+
+func migrationDone(db *gorm.DB, name string) (bool, error) {
+	var done int64
+	err := db.Model(&appliedMigration{}).Where("name = ?", name).Count(&done).Error
+	return done > 0, err
+}
+
+func markMigration(db *gorm.DB, name string) error {
+	return db.Create(&appliedMigration{Name: name, Version: version.Version, AppliedAt: time.Now()}).Error
 }
 
 // packLegacyFields schreibt unkomprimierte große Werte komprimiert neu.
@@ -69,12 +98,8 @@ func packLegacyFields(db *gorm.DB) (int, error) {
 	if fieldCipher == nil {
 		return 0, nil
 	}
-	var done int64
-	if err := db.Model(&appliedMigration{}).Where("name = ?", packMigrationName).Count(&done).Error; err != nil {
+	if done, err := migrationDone(db, packMigrationName); err != nil || done {
 		return 0, err
-	}
-	if done > 0 {
-		return 0, nil
 	}
 	total := 0
 	for _, col := range serializerColumns {
@@ -85,9 +110,7 @@ func packLegacyFields(db *gorm.DB) (int, error) {
 		}
 	}
 	slog.Info("legacy log fields packed", "values", total)
-	return total, db.Create(&appliedMigration{
-		Name: packMigrationName, Version: version.Version, AppliedAt: time.Now(),
-	}).Error
+	return total, markMigration(db, packMigrationName)
 }
 
 // packColumn arbeitet eine Spalte in rowid-Reihenfolge ab - über den
@@ -149,13 +172,18 @@ func repackValue(stored string) (string, bool, error) {
 	return value, err == nil, err
 }
 
-// vacuumIfWorthwhile verkleinert die Datei, wenn genug Seiten frei sind und
-// der Platz für den Umbau reicht. Liefert die Größe davor und danach (0, 0:
-// kein VACUUM).
-func vacuumIfWorthwhile(db *gorm.DB, freeBytes func() (uint64, bool)) (int64, int64, error) {
+// vacuumRun hält fest, was ein VACUUM getan hat.
+type vacuumRun struct {
+	before, after int64 // Dateigröße (0, 0: kein VACUUM)
+	complete      bool  // auch das WAL ist die alten Seiten los
+}
+
+// vacuumIfWorthwhile verkleinert die Datei, wenn genug Seiten frei sind oder
+// due es verlangt, und der Platz für den Umbau reicht.
+func vacuumIfWorthwhile(db *gorm.DB, freeBytes func() (uint64, bool), due bool) (vacuumRun, error) {
 	pages, freePages, pageSize, err := dbmetrics.PageStats(db)
-	if err != nil || pages == 0 || float64(freePages)/float64(pages) < vacuumFreeShare {
-		return 0, 0, err
+	if err != nil || pages == 0 || (!due && float64(freePages)/float64(pages) < vacuumFreeShare) {
+		return vacuumRun{}, err
 	}
 	// VACUUM baut die Nutzdaten in einer temporären Kopie neu auf und
 	// schreibt sie im WAL-Modus über das WAL zurück - vorübergehend also
@@ -163,24 +191,39 @@ func vacuumIfWorthwhile(db *gorm.DB, freeBytes func() (uint64, bool)) (int64, in
 	need := uint64(pages-freePages) * uint64(pageSize) * 2
 	if avail, ok := freeBytes(); ok && avail < need {
 		slog.Warn("vacuum skipped - not enough free disk space", "need_bytes", need, "free_bytes", avail)
-		return 0, 0, nil
+		return vacuumRun{}, nil
 	}
-	before := pages * pageSize
+	run := vacuumRun{before: pages * pageSize}
 	started := time.Now()
 	if err := trackedExec(db, "vacuum", "VACUUM"); err != nil {
-		return 0, 0, fmt.Errorf("vacuum: %w", err)
+		return vacuumRun{}, fmt.Errorf("vacuum: %w", err)
 	}
 	// Das WAL hält nach dem VACUUM die komplette neue Datei - zurückschreiben
 	// und kürzen, sonst liegt der gesparte Platz dort.
-	if err := trackedExec(db, "checkpoint", "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		return 0, 0, fmt.Errorf("wal checkpoint: %w", err)
+	if run.complete, err = truncateWAL(db); err != nil {
+		return vacuumRun{}, fmt.Errorf("wal checkpoint: %w", err)
 	}
 	pages, _, pageSize, err = dbmetrics.PageStats(db)
 	if err != nil {
-		return 0, 0, err
+		return vacuumRun{}, err
 	}
-	slog.Info("database vacuumed", "bytes_before", before, "bytes_after", pages*pageSize, "took", time.Since(started))
-	return before, pages * pageSize, nil
+	run.after = pages * pageSize
+	slog.Info("database vacuumed", "bytes_before", run.before, "bytes_after", run.after,
+		"took", time.Since(started), "first_cleanup", due)
+	return run, nil
+}
+
+// truncateWAL schreibt das WAL zurück und kürzt es. complete ist false, wenn
+// ein anderer Zugriff das verhindert hat - SQLite meldet das nicht als Fehler.
+func truncateWAL(db *gorm.DB) (complete bool, err error) {
+	var busy, frames, written int
+	done := dbmetrics.Track("checkpoint", "")
+	err = db.Raw("PRAGMA wal_checkpoint(TRUNCATE)").Row().Scan(&busy, &frames, &written)
+	done(err)
+	if err == nil && busy != 0 {
+		slog.Warn("write-ahead log not truncated - the database was busy")
+	}
+	return busy == 0, err
 }
 
 // trackedExec führt eine Anweisung aus und hält Dauer und Ergebnis als Lauf
@@ -195,7 +238,13 @@ func trackedExec(db *gorm.DB, kind, sql string) error {
 // String fasst das Ergebnis für den Bericht der Log-Bereinigung zusammen.
 func (r CompactResult) String() string {
 	s := fmt.Sprintf("datenbank: %d ältere einträge nachkomprimiert", r.Packed)
+	if r.PurgePostponed {
+		s += ", einmaliges aufräumen folgt beim nächsten lauf"
+	}
 	if r.BytesBefore == 0 {
+		if r.PurgePostponed {
+			return s
+		}
 		return s + ", kein vacuum nötig"
 	}
 	return s + fmt.Sprintf(", vacuum %.1f → %.1f mb", float64(r.BytesBefore)/1e6, float64(r.BytesAfter)/1e6)

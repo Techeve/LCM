@@ -113,7 +113,7 @@ func TestDockerRemoveAndPruneScripts(t *testing.T) {
 	if s := dockerRemoveImageScript("nginx:1.25"); s != "docker rmi 'nginx:1.25'" {
 		t.Errorf("rmi-skript falsch: %q", s)
 	}
-	if s := dockerPruneScript(); s != "docker image prune -af" {
+	if s := dockerPruneScript(""); s != "docker image prune -af" {
 		t.Errorf("prune-skript falsch: %q", s)
 	}
 }

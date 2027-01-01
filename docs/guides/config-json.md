@@ -209,7 +209,7 @@ Oberfläche. Die Zertifikate, die du in LCM hochlädst, ebenfalls nicht. Mehr un
 
 | Feld | Typ | Vorgabe | Bedeutung | Oberfläche |
 |---|---|---|---|---|
-| `database_path` | Text | `app.db` | Pfad der SQLite-Datenbank, relativ zum Datenverzeichnis oder absolut. Ein Backup, dessen `database_path` außerhalb des Datenverzeichnisses liegt, lehnt LCM beim Wiederherstellen ab. | nein |
+| `database_path` | Text | `app.db` | Pfad der SQLite-Datenbank, relativ zum Datenverzeichnis oder absolut. Beim Wiederherstellen lehnt LCM ein Backup ab, dessen `database_path` außerhalb des Datenverzeichnisses liegt oder auf etwas, das LCM selbst braucht (etwa `lcm.key`, `config.json`, Zertifikate, `version.json`, `backups/`, `tls/`, `logs/`). Der auf diesem Server schon eingestellte Pfad bleibt erlaubt. | nein |
 | `backup_dir` | Text | leer | Zielverzeichnis der Backups (absolut). Leer heißt `<Datenverzeichnis>/backups`. Die Datei liefert nur die Vorgabe: Beim Start trägt LCM sie in die Einstellungen ein, wenn dort noch nichts steht. | geht vor (*Einstellungen → Backups*, Feld *Verzeichnis*) |
 
 ### CVE-Scan (Trivy)

@@ -222,6 +222,7 @@ export class SettingsBackups extends SettingsForm {
         ${this.input('backup_time', t('settings.backups.schedule.time'), { type: 'time', width: 's', hint: t('settings.backups.schedule.timeHint') })}
         ${this.input('backup_retention', t('settings.backups.schedule.retention'))}
         ${this.input('backup_dir', t('settings.backups.schedule.dir'), { mono: true, width: 'l', placeholder: t('settings.backups.schedule.dirPlaceholder'), hint: t('settings.backups.schedule.dirHint') })}
+        ${settings.backup_dir_writable_by_others === true ? html`<lcm-notice class="dir-open" tone="warn">${t('settings.backups.schedule.dirOpen')}</lcm-notice>` : nothing}
       </div>
     </lcm-card>
     <lcm-card level="2" heading=${t('settings.backups.keys.title')} subtitle=${t('settings.backups.keys.subtitle')}>

@@ -105,8 +105,8 @@ Container-Veröffentlichung (`127.0.0.1:8080:80` statt `8080:80`).
   vorkonfigurierte ssh-Service oder Cockpit) werden entfernt - sie ließen sonst
   mehr offen als konfiguriert; was wegfällt, steht in der Job-Ausgabe
   (`LCM: entfernt - …`). Port-Weiterleitungen, Quell-Ports und Protokolle
-  bleiben stehen ([siehe unten](#fremde-freigaben-bei-firewalld)). Zonen-Ziel,
-  Masquerading und andere Zonen fasst LCM nicht an. Ein einziges `--reload`
+  bleiben stehen ([siehe unten](#fremde-freigaben-bei-firewalld)), ebenso das
+  Zonen-Ziel. Masquerading und andere Zonen fasst LCM nicht an. Ein einziges `--reload`
   macht alles zugleich wirksam.
 - **nftables** - LCM besitzt eine **eigene Tabelle `inet lcm`** und fasst
   fremde Tabellen (Docker, fail2ban, …) nie an. Der Regelsatz wird atomar
@@ -151,6 +151,27 @@ selbst. Sie lassen trotzdem etwas durch, etwa eine Weiterleitung von Port 80 auf
 - Eine Weiterleitung, die den **SSH-Port** erfasst, zeigt LCM an, entfernt sie
   aber nicht: Darüber erreicht LCM den Server womöglich. Sie färbt den Server
   nicht gelb.
+
+### Zonen-Ziel ACCEPT
+
+Steht das Ziel (`target`) der Default-Zone auf `ACCEPT`, ist **jeder Port
+offen**. Die Regeln von LCM begrenzen dann nichts. `default`, `DROP` und
+`%%REJECT%%` sind unbedenklich.
+
+- LCM liest das Ziel zur Laufzeit und im dauerhaften Stand. Steht eines davon
+  auf `ACCEPT`, warnt das Firewall-Fenster.
+- Anwenden und Grundsatz-Regeln ändern das Ziel nie. Sie nennen es in der
+  Job-Ausgabe als offen.
+- **Zurückstellen** setzt das Ziel nach Bestätigung mit Befehlsvorschau auf
+  `default` und lädt firewalld neu. Regeln, die nur zur Laufzeit galten, gehen
+  dabei verloren.
+- Vorher muss der SSH-Port eigens freigegeben sein, zur Laufzeit und
+  dauerhaft. Sonst bleibt das Ziel stehen: Wende zuerst die Firewall-Regeln an.
+- Danach baut LCM eine neue SSH-Verbindung auf. Gelingt das nicht, stellt es
+  das Ziel wieder auf `ACCEPT`.
+
+LCM prüft nur die Default-Zone. Zonen, an die du Schnittstellen oder Quellen
+selbst gebunden hast, bleiben außen vor.
 
 Im eingeschränkten Modus braucht das einen aktuellen `lcm-helper`. Ist er
 veraltet, verbinde den Server neu.

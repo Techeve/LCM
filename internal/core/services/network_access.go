@@ -34,7 +34,7 @@ func (e *AgentsOutsideError) Error() string {
 // AgentPeers liefert die verbundenen Agenten und trennt sie (der Hub).
 type AgentPeers interface {
 	ConnectedPeers() []domain.AgentPeer
-	Disconnect(agentID string)
+	DisconnectForNetwork(agentID string)
 }
 
 // NetworkView ist der Stand der Netzbereiche eines Endpunkts.
@@ -171,7 +171,7 @@ func (s *NetworkAccessService) Update(ep netfilter.Endpoint, entries []string, r
 	// ist schon an der neuen Liste gescheitert oder steht hier mit auf der Liste.
 	disconnected := s.agentsOutside(ep, list)
 	for _, peer := range disconnected {
-		s.peers.Disconnect(peer.AgentID)
+		s.peers.DisconnectForNetwork(peer.AgentID)
 	}
 	s.audit.Log(actor, "settings.network.update", "settings", 1,
 		fmt.Sprintf("%s: %s -> %s, %d Agenten getrennt", ep, describeList(before), describeList(normalized), len(disconnected)))

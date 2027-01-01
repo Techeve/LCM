@@ -28,8 +28,9 @@ const (
 	// (compose pull && up -d bzw. docker pull) aus der Server-Detailansicht.
 	RuleTypeDockerUpdate = "docker-update"
 
-	// RuleTypeDockerPrune räumt ungenutzte Docker-Images auf
-	// (docker image prune -af) - als geplante Gruppen-Regel.
+	// RuleTypeDockerPrune räumt ungenutzte Docker-Images auf - als geplante
+	// Gruppen-Regel. Command = Variante: „dangling“ nur die namenlosen Reste,
+	// „all“ oder leer alle ungenutzten Images.
 	RuleTypeDockerPrune = "docker-prune"
 
 	// RuleTypeDockerUpdateUnused zieht neue Versionen UNGENUTZTER Images
@@ -165,7 +166,7 @@ type Rule struct {
 
 	Name    string `gorm:"not null" json:"name"`
 	Type    string `gorm:"not null" json:"type"` // RuleType*
-	Command string `json:"command"`              // RuleTypeScript: Kommando; RuleTypeFirewall: FirewallRule-JSON (Legacy: Portliste)
+	Command string `json:"command"`              // RuleTypeScript: Kommando; RuleTypeFirewall: FirewallRule-JSON (Legacy: Portliste); sonst siehe RuleType*
 	Enabled bool   `gorm:"default:true" json:"enabled"`
 
 	// System-Rules (Health-Check, Sync) sind nicht löschbar und ihr Typ

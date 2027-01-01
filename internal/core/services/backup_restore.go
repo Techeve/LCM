@@ -8,14 +8,19 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"LCM/internal/config"
+	"LCM/internal/control"
 	"LCM/internal/infrastructure/acmex"
 	"LCM/internal/infrastructure/crypto"
 	"LCM/internal/infrastructure/tlsx"
+	"LCM/internal/runtimeport"
+	"LCM/internal/version"
 )
 
 // restoreStagingName ist das Unterverzeichnis im Datenverzeichnis, in das ein
@@ -23,6 +28,19 @@ import (
 // Datenbank geöffnet wird - die laufende SQLite-Verbindung und der geladene
 // Master-Key lassen sich nicht unterm Prozess tauschen.
 const restoreStagingName = "restore-staging"
+
+// restoredConfigAside nimmt die Konfiguration des Backups auf, wenn sich die
+// laufende nicht überschreiben lässt.
+const restoredConfigAside = "config.json.aus-backup"
+
+// reservedDataNames belegt LCM selbst im Datenverzeichnis, als Datei oder als
+// Ordner (klein geschrieben).
+var reservedDataNames = []string{
+	crypto.KeyFileName, crypto.PendingKeyFileName, config.DefaultFileName, restoredConfigAside,
+	tlsx.CertFileName, tlsx.KeyFileName, tlsx.CAFileName, tlsx.CAKeyFileName,
+	version.FileName, SelfOnboardFileName, runtimeport.FileName, control.SocketName,
+	"backups", "tls", "logs", "trivy", "osv",
+}
 
 // restoreMarker wird als LETZTES geschrieben; nur wenn er existiert, gilt das
 // Staging als vollständig und wird beim Start angewendet (schützt vor
@@ -42,8 +60,9 @@ var restoreConfigFiles = []string{crypto.KeyFileName, "config.json", tlsx.CertFi
 var ErrBackupIncomplete = errors.New("backup-archiv enthält keine datenbank (app.db)")
 
 // ErrBackupDatabasePath: Die Konfiguration im Archiv legt die Datenbank
-// außerhalb des Datenverzeichnisses ab (siehe restoredDatabasePathAllowed).
-var ErrBackupDatabasePath = errors.New("backup-archiv legt die datenbank außerhalb des datenverzeichnisses ab")
+// außerhalb des Datenverzeichnisses oder auf eine Datei von LCM (siehe
+// restoredDatabasePathAllowed).
+var ErrBackupDatabasePath = errors.New("backup-archiv legt die datenbank außerhalb des datenverzeichnisses oder auf eine datei von lcm")
 
 // ErrBackupForeignKey: LCM_ENCRYPTION_KEY nennt einen anderen Schlüssel als das
 // Archiv. Die Variable hat Vorrang, die Datenbank wäre danach nicht lesbar.
@@ -151,6 +170,10 @@ func (s *BackupService) StageRestoreReader(archive io.Reader, secret string, max
 // publishStaging setzt den Marker und stellt das fertig entpackte Verzeichnis
 // an die Stelle des Stagings.
 func publishStaging(dataDir, work string) (string, error) {
+	// Den Vermerk setzt erst das Anwenden, ein Archiv bringt ihn nicht mit.
+	if err := os.RemoveAll(filepath.Join(work, restoreDirsKept)); err != nil {
+		return "", fmt.Errorf("staging-vermerk: %w", err)
+	}
 	// Marker zuletzt - signalisiert Vollständigkeit.
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := os.WriteFile(filepath.Join(work, restoreMarker), []byte(now+"\n"), 0o600); err != nil {
@@ -249,7 +272,8 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 	//    nicht erneut daran scheitert.
 	if restored := filepath.Join(staging, "config.json"); !restoredDatabasePathAllowed(dataDir, configPath, restored) {
 		slog.Error("Restore abgelehnt: database_path in der Konfiguration des Backups liegt außerhalb des "+
-			"Datenverzeichnisses - LCM startet mit dem bisherigen Stand, das vorbereitete Backup wurde verworfen",
+			"Datenverzeichnisses oder auf einer Datei von LCM - LCM startet mit dem bisherigen Stand, "+
+			"das vorbereitete Backup wurde verworfen",
 			"database_path", configuredDatabasePath(dataDir, restored), "data_dir", dataDir)
 		return discardRejectedRestore(staging)
 	}
@@ -258,6 +282,9 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 			"mit dem bisherigen Stand, das vorbereitete Backup wurde verworfen")
 		return discardRejectedRestore(staging)
 	}
+
+	// Der Sicherungsordner dieses Servers steht auch in der Datenbank.
+	keepHostBackupDirs(dataDir, configPath, staging)
 
 	// Programme und Pfade dieses Hosts bleiben, wie sie sind. Lässt sich die
 	// Konfiguration des Backups dafür nicht lesen, wird sie nicht angewendet.
@@ -291,7 +318,7 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 			if name != "config.json" {
 				return false, fmt.Errorf("restore %s: %w", name, err)
 			}
-			aside := filepath.Join(dataDir, "config.json.aus-backup")
+			aside := filepath.Join(dataDir, restoredConfigAside)
 			if mvErr := moveFile(src, aside, 0o600); mvErr != nil {
 				slog.Error("restore: configuration could neither be applied nor set aside",
 					"target", dst, "error", err, "aside_error", mvErr)
@@ -323,6 +350,10 @@ func ApplyStagedRestore(dataDir, configPath string) (bool, error) {
 
 	// 3. Datenbank ersetzen; alte WAL/SHM entfernen, sonst korrumpieren sie
 	//    die frisch eingespielte DB.
+	// Ein eigener Unterordner fehlt auf einem frischen Server noch.
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		return false, fmt.Errorf("restore datenbank: %w", err)
+	}
 	if err := moveFile(filepath.Join(staging, "app.db"), dbPath, 0o600); err != nil {
 		return false, fmt.Errorf("restore datenbank: %w", err)
 	}
@@ -419,11 +450,11 @@ func restoreACMEFiles(staging, dataDir string) error {
 
 // restoredDatabasePathAllowed prüft den Datenbankpfad, den die Konfiguration
 // im Backup nennt (restoredConfig). Er gilt, wenn er im Datenverzeichnis
-// liegt oder derselbe ist wie in der laufenden Konfiguration - die hat der
-// Betreiber gesetzt, ein Backup derselben Installation nennt ihn wieder.
-// Alles andere ließe ein präpariertes Archiv eine beliebige Datei mit den
-// Rechten des Dienstes überschreiben. Ohne Konfiguration im Backup bleibt
-// der Pfad der laufenden.
+// liegt und keine Datei von LCM trifft, oder wenn er derselbe ist wie in der
+// laufenden Konfiguration - die hat der Betreiber gesetzt, ein Backup
+// derselben Installation nennt ihn wieder. Alles andere ließe ein präpariertes
+// Archiv eine beliebige Datei mit den Rechten des Dienstes überschreiben. Ohne
+// Konfiguration im Backup bleibt der Pfad der laufenden.
 func restoredDatabasePathAllowed(dataDir, currentConfig, restoredConfig string) bool {
 	if _, err := os.Stat(restoredConfig); err != nil {
 		return true
@@ -435,8 +466,23 @@ func restoredDatabasePathAllowed(dataDir, currentConfig, restoredConfig string) 
 	if restored == configuredDatabasePath(dataDir, currentConfig) {
 		return true
 	}
+	if abs, err := filepath.Abs(currentConfig); err == nil && strings.EqualFold(restored, abs) {
+		return false
+	}
 	rel, err := filepath.Rel(dataDir, restored)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
+		!reservedDataPath(rel)
+}
+
+// reservedDataPath meldet, ob rel (relativ zum Datenverzeichnis) auf etwas von
+// LCM liegt. Groß- und Kleinschreibung zählt nicht, weil es Dateisysteme gibt,
+// die sie nicht unterscheiden.
+func reservedDataPath(rel string) bool {
+	lower := strings.ToLower(filepath.ToSlash(rel))
+	top, _, _ := strings.Cut(lower, "/")
+	return slices.ContainsFunc(reservedDataNames, func(name string) bool { return strings.ToLower(name) == top }) ||
+		strings.HasPrefix(top, restoreStagingName) ||
+		path.Base(lower) == version.FileName // liegt neben der Datenbank
 }
 
 // configuredDatabasePath liest database_path aus einer Konfigurationsdatei
@@ -458,6 +504,18 @@ func configuredDatabasePath(dataDir, configFile string) string {
 		dbPath = filepath.Join(dataDir, dbPath)
 	}
 	return filepath.Clean(dbPath)
+}
+
+// configuredBackupDir liest backup_dir aus einer Konfigurationsdatei, wie
+// configuredDatabasePath nur lesend.
+func configuredBackupDir(configFile string) string {
+	var cfg struct {
+		BackupDir string `json:"backup_dir"`
+	}
+	if data, err := os.ReadFile(configFile); err == nil {
+		_ = json.Unmarshal(data, &cfg)
+	}
+	return cfg.BackupDir
 }
 
 // moveFile verschiebt src nach dst (Rename; bei geräteübergreifendem Ziel

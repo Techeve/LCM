@@ -35,6 +35,7 @@ type agentHost struct {
 func (h *agentHost) Conn(*domain.Server) (sshx.Conn, error) { return &agentHostConn{h: h}, nil }
 func (h *agentHost) Online(string) bool                     { return true }
 func (h *agentHost) Disconnect(string)                      {}
+func (h *agentHost) DisconnectForNewToken(string)           {}
 func (h *agentHost) LinkStats(string) domain.AgentLink      { return domain.AgentLink{} }
 
 type agentHostConn struct{ h *agentHost }
@@ -78,11 +79,12 @@ const hostMadison = ` lcm-agent | 2.3.0 | https://repo.techeve.de community/main
 func agentUpdateEnv(t *testing.T, installed, lcmVersion string) (*testEnv, *agentHost, *domain.Server) {
 	t.Helper()
 	env := newTestEnv(t)
-	old, wait, poll := version.Version, services.AgentUpdateMaxWait, services.AgentUpdatePoll
+	old, wait, poll, quiet := version.Version, services.AgentUpdateMaxWait, services.AgentUpdatePoll, services.AgentUpdateSwitchQuiet
 	version.Version = lcmVersion
 	services.AgentUpdateMaxWait, services.AgentUpdatePoll = 300*time.Millisecond, time.Millisecond
 	t.Cleanup(func() {
 		version.Version, services.AgentUpdateMaxWait, services.AgentUpdatePoll = old, wait, poll
+		services.AgentUpdateSwitchQuiet = quiet
 	})
 	server, _, err := env.Servers.CreateAgentServer(repositories.ScopeAll(), "agent01", "tester", "lcm.example")
 	if err != nil {
@@ -97,11 +99,18 @@ func agentUpdateEnv(t *testing.T, installed, lcmVersion string) (*testEnv, *agen
 	return env, host, server
 }
 
-// agentReports schreibt, was handleInventory beim Connect des Agents schreibt.
+// agentReports ist eine Meldung von nach der Installation. Der Aufruf läuft noch
+// in ihr, daher liegt der Zeitstempel voraus.
 func agentReports(ver, rolledBack string) func(*repositories.ServerRepository, uint) {
+	return agentReportsIn(ver, rolledBack, time.Second)
+}
+
+// agentReportsIn schreibt, was handleInventory beim Connect des Agents schreibt,
+// gestempelt ahead nach dem Schreiben.
+func agentReportsIn(ver, rolledBack string, ahead time.Duration) func(*repositories.ServerRepository, uint) {
 	return func(repo *repositories.ServerRepository, id uint) {
 		_ = repo.UpdateFields(id, map[string]any{
-			"agent_version": ver, "agent_rollback": rolledBack, "agent_rollback_reason": map[bool]string{true: "crash-loop"}[rolledBack != ""], "agent_reported_at": time.Now().Add(time.Millisecond),
+			"agent_version": ver, "agent_rollback": rolledBack, "agent_rollback_reason": map[bool]string{true: "crash-loop"}[rolledBack != ""], "agent_reported_at": time.Now().Add(ahead),
 		})
 	}
 }
@@ -188,6 +197,87 @@ func TestAgentUpdateJobZeigtRollbackAlsGescheitert(t *testing.T) {
 	}
 	if !strings.Contains(done.Output, "Rollback") || !strings.Contains(done.Output, "2.3.0") || !strings.Contains(done.Output, "stürzte wiederholt ab") {
 		t.Errorf("protokoll nennt den rollback nicht:\n%s", done.Output)
+	}
+}
+
+// reportsAfter meldet wie report, aber erst d nach dem Ende der Installation.
+func reportsAfter(d time.Duration, report func(*repositories.ServerRepository, uint)) func(*repositories.ServerRepository, uint) {
+	return func(repo *repositories.ServerRepository, id uint) {
+		time.AfterFunc(d, func() { report(repo, id) })
+	}
+}
+
+// oldRollbackEnv ist agentUpdateEnv für einen Agent, der schon vor dem Versuch
+// auf dem vorigen Programm lief (Rollback von 2.3.0 auf 2.2.0).
+func oldRollbackEnv(t *testing.T) (*testEnv, *agentHost, *domain.Server) {
+	t.Helper()
+	env, host, server := agentUpdateEnv(t, "2.2.0", "2.3.0")
+	services.AgentUpdateMaxWait, services.AgentUpdateSwitchQuiet = 10*time.Second, 500*time.Millisecond
+	agentReports("2.2.0", "2.3.0")(repositories.NewServerRepository(env.DB()), server.ID)
+	return env, host, server
+}
+
+// installs zählt die Installationen, die der Job an den Server geschickt hat.
+func (h *agentHost) installs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, c := range h.commands {
+		if strings.Contains(c, "lcm_apt install") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// TestAgentUpdateJobAlterRollbackZaehltNicht: Verbindet sich der Rückfall-Agent
+// während oder kurz nach der Installation neu, meldet er noch den Rollback von
+// früher. Der neue Versuch ist damit nicht gescheitert.
+func TestAgentUpdateJobAlterRollbackZaehltNicht(t *testing.T) {
+	env, host, server := oldRollbackEnv(t)
+	stale := agentReportsIn("2.2.0", "2.3.0", 0)
+	var once sync.Once
+	host.reaction = func(repo *repositories.ServerRepository, id uint) {
+		once.Do(func() {
+			stale(repo, id)
+			reportsAfter(50*time.Millisecond, stale)(repo, id)
+			reportsAfter(900*time.Millisecond, agentReportsIn("2.3.0", "", 0))(repo, id)
+		})
+	}
+
+	job, err := env.Servers.StartAgentUpdate(repositories.ScopeAll(), server.ID, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitForJob(t, env, job.ID)
+	if done.Status != domain.JobStatusSuccess {
+		t.Fatalf("status %s:\n%s", done.Status, done.Output)
+	}
+	if got := host.installs(); len(got) != 1 {
+		t.Errorf("nur die installation der zielversion erwartet: %q", got)
+	}
+}
+
+// TestAgentUpdateJobNeuerRollbackNachDerRuheScheitert: Meldet der Agent den
+// Rollback nach der Ruhezeit (wieder), gehört er zu diesem Versuch - auch wenn
+// es dieselbe Version trifft wie vorher.
+func TestAgentUpdateJobNeuerRollbackNachDerRuheScheitert(t *testing.T) {
+	env, host, server := oldRollbackEnv(t)
+	var once sync.Once
+	host.reaction = func(repo *repositories.ServerRepository, id uint) {
+		once.Do(func() { reportsAfter(900*time.Millisecond, agentReportsIn("2.2.0", "2.3.0", 0))(repo, id) })
+	}
+
+	job, err := env.Servers.StartAgentUpdate(repositories.ScopeAll(), server.ID, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitForJob(t, env, job.ID)
+	if done.Status != domain.JobStatusFailed || !strings.Contains(done.Output, "zurückgerollt") {
+		t.Fatalf("status %s:\n%s", done.Status, done.Output)
+	}
+	if got := host.installs(); len(got) != 2 || !strings.Contains(got[1], "lcm-agent=2.2.0") {
+		t.Errorf("danach soll das paket auf 2.2.0 angeglichen werden: %q", got)
 	}
 }
 

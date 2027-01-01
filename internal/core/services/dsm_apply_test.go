@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"LCM/internal/core/domain"
 	"LCM/internal/core/services"
@@ -18,15 +19,20 @@ import (
 
 // fakeDSM ist ein DSM, das set-Aufrufe übernimmt: Das Formular wird zur
 // neuen get-Antwort derselben API, wie ein Gerät, das die Werte speichert.
-// failing nennt APIs, deren set scheitert.
+// failing nennt APIs, deren set scheitert. onSet läuft vor jedem set, also
+// während LCM auf das Gerät wartet.
 type fakeDSM struct {
 	mu      sync.Mutex
 	state   map[string]string // "<api>.<method>" → data
 	failing map[string]bool
+	onSet   func(api string)
 }
 
 func (f *fakeDSM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	api, method := r.FormValue("api"), r.FormValue("method")
+	if method == "set" && f.onSet != nil {
+		f.onSet(api)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
@@ -194,5 +200,66 @@ func TestDSMSollwerteDemoGeraet(t *testing.T) {
 	done := waitForJob(t, env, job.ID)
 	if done.Status != domain.JobStatusSuccess || !strings.Contains(done.Output, "Demo-Gerät") {
 		t.Errorf("Demo: %s %q", done.Status, done.Output)
+	}
+}
+
+// TestDSMSollwerteAbbrechen: Nach dem Abbruch setzt LCM keinen weiteren Wert.
+// Das Gerät bleibt belegt, bis der laufende Aufruf zurück ist, und der Job
+// nennt, was schon gesetzt ist.
+func TestDSMSollwerteAbbrechen(t *testing.T) {
+	env := newTestEnv(t)
+	entered, release := make(chan string, 8), make(chan struct{})
+	dev := &fakeDSM{state: map[string]string{
+		"SYNO.Core.System.info":            `{"model":"DS923+","firmware_ver":"DSM 7.3.2-86009"}`,
+		"SYNO.Core.Security.DSM.get":       `{"skip_ip_checking":true,"enable_csrf_protection":true,"timeout":15}`,
+		"SYNO.Core.Security.AutoBlock.get": `{"enable":false,"attempts":10,"within_mins":5}`,
+	}}
+	dev.onSet = func(api string) {
+		entered <- api
+		<-release
+	}
+	server := addFakeDSM(t, env, dev)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	scope := repositories.ScopeAll()
+
+	job, err := env.Servers.ApplyDSMTargets(scope, server.ID, []string{"skipIpCheck", "autoBlock"}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	aborted := make(chan error, 1)
+	go func() {
+		_, err := env.Jobs.Abort(scope, job.ID, "admin")
+		aborted <- err
+	}()
+
+	select {
+	case <-aborted:
+		t.Fatal("Gerät freigegeben, obwohl LCM noch darauf schreibt")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := env.Servers.ApplyDSMTargets(scope, server.ID, []string{"autoBlock"}, "admin"); !errors.Is(err, services.ErrServerBusy) {
+		t.Errorf("zweiter Lauf während des Abbruchs: %v", err)
+	}
+	free()
+	if err := <-aborted; err != nil {
+		t.Fatal(err)
+	}
+
+	done, err := env.Jobs.Status(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != domain.JobStatusAborted {
+		t.Errorf("Job ist %s", done.Status)
+	}
+	for _, want := range []string{"gesetzt: skipIpCheck", "nicht mehr versucht: autoBlock", "ABGEBROCHEN"} {
+		if !strings.Contains(done.Output, want) {
+			t.Errorf("Protokoll ohne %q:\n%s", want, done.Output)
+		}
+	}
+	if len(entered) != 0 {
+		t.Errorf("nach dem Abbruch weiter gesetzt: %s", <-entered)
 	}
 }

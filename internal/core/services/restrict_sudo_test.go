@@ -175,3 +175,28 @@ func TestEingeschraenktSchottetLCMKeineVerzeichnisseAb(t *testing.T) {
 		}
 	}
 }
+
+// Scheitert auch der Rückweg, nennt die Meldung nach dem Grund den Ordner, in
+// dem der bisherige Zugang auf dem Server liegt.
+func TestReconnectMeldetGescheitertenRueckweg(t *testing.T) {
+	env := newTestEnv(t)
+	id := joinTestServer(t, env, "web01")
+	if _, err := env.Servers.RestrictSudo(repositories.ScopeAll(), id, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.Responses["echo LCM-KONTO-VORHANDEN"] = sshx.FakeResponse{Output: "LCM-KONTO-VORHANDEN\n"}
+	env.Dialer.Responses["sudo -n id -u"] = sshx.FakeResponse{Output: "a password is required\n", ExitCode: 1}
+	env.Dialer.Responses["LCM: nicht zurückgestellt"] = sshx.FakeResponse{Output: "LCM: nicht zurückgestellt: /usr/local/sbin/lcm-helper\n", ExitCode: 1}
+
+	_, err := env.Servers.Reconnect(repositories.ScopeAll(), services.ReconnectRequest{
+		ID: id, LoginUser: "root", LoginPassword: "x", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
+	})
+	if err == nil {
+		t.Fatal("erwartete einen Fehler")
+	}
+	reason := strings.Index(err.Error(), "erreicht auf")
+	folder := strings.Index(err.Error(), "unter /var/lib/lcm-zugang-vorher")
+	if reason < 0 || folder < reason {
+		t.Errorf("erst der Grund, dann der Ordner: %v", err)
+	}
+}

@@ -16,7 +16,7 @@ import (
 // sie ließen sonst mehr offen als konfiguriert (etwa Cockpit auf RHEL).
 // Port-Weiterleitungen, Quell-Ports und Protokolle bleiben stehen: Sie können
 // einen laufenden Dienst tragen, LCM meldet sie und entfernt sie nur auf
-// Bestätigung (firewall_openings.go). Einfache Freigaben laufen über
+// Bestätigung (firewall_openings.go). Ebenso ein Zonen-Ziel ACCEPT. Einfache Freigaben laufen über
 // --add-port, Familie oder Bind-Adresse über Rich-Rules.
 
 // firewalldRichRules rendert eine Regel als eine oder mehrere Rich-Rules -
@@ -105,7 +105,8 @@ done`
 // bleibt offen, bis jemand das Entfernen bestätigt.
 const firewalldReportOpenings = `for f in $(firewall-cmd --zone="$Z" --list-forward-ports); do echo "LCM: offen - forward-port $f"; done
 for s in $(firewall-cmd --zone="$Z" --list-source-ports); do echo "LCM: offen - source-port $s"; done
-for s in $(firewall-cmd --zone="$Z" --list-protocols); do echo "LCM: offen - protocol $s"; done`
+for s in $(firewall-cmd --zone="$Z" --list-protocols); do echo "LCM: offen - protocol $s"; done
+[ "` + firewalldZoneTarget + `" != ACCEPT ] || echo "LCM: offen - target ACCEPT (alle Ports sind offen, die Regeln begrenzen nichts)"`
 
 // firewalldRemovedNote fasst die entfernten Freigaben eines Laufs zusammen.
 func firewalldRemovedNote(output string) string {
@@ -159,13 +160,20 @@ func firewalldDisableScript() string {
 	}, "\n")
 }
 
-// firewalldStatusCmd liest den Ist-Zustand: Laufstatus und alle Freigaben der
-// Default-Zone.
-const firewalldStatusCmd = `firewall-cmd --state 2>/dev/null; Z=$(firewall-cmd --get-default-zone 2>/dev/null); firewall-cmd --zone="$Z" --list-ports 2>/dev/null; firewall-cmd --zone="$Z" --list-rich-rules 2>/dev/null; echo "LCM-SERVICES: $(firewall-cmd --zone="$Z" --list-services 2>/dev/null)"; echo "LCM-SOURCE-PORTS: $(firewall-cmd --zone="$Z" --list-source-ports 2>/dev/null)"; echo "LCM-PROTOCOLS: $(firewall-cmd --zone="$Z" --list-protocols 2>/dev/null)"; for f in $(firewall-cmd --zone="$Z" --list-forward-ports 2>/dev/null); do echo "LCM-FORWARD-PORT: $f"; done; true`
+// firewalldZoneTarget ist das Ziel der Zone $Z. --get-target kennt nur den
+// dauerhaften Stand, deshalb aus --list-all.
+const firewalldZoneTarget = `$(firewall-cmd --zone="$Z" --list-all 2>/dev/null | sed -n 's/^ *target: *//p')`
+
+// firewalldZoneStatus liest Laufstatus, Freigaben und Ziel der Default-Zone.
+const firewalldZoneStatus = `firewall-cmd --state 2>/dev/null; Z=$(firewall-cmd --get-default-zone 2>/dev/null); firewall-cmd --zone="$Z" --list-ports 2>/dev/null; firewall-cmd --zone="$Z" --list-rich-rules 2>/dev/null; echo "LCM-SERVICES: $(firewall-cmd --zone="$Z" --list-services 2>/dev/null)"; echo "LCM-SOURCE-PORTS: $(firewall-cmd --zone="$Z" --list-source-ports 2>/dev/null)"; echo "LCM-PROTOCOLS: $(firewall-cmd --zone="$Z" --list-protocols 2>/dev/null)"; for f in $(firewall-cmd --zone="$Z" --list-forward-ports 2>/dev/null); do echo "LCM-FORWARD-PORT: $f"; done; echo "LCM-TARGET: ` + firewalldZoneTarget + `"`
+
+// firewalldStatusCmd liest den Ist-Zustand, dazu das dauerhafte Ziel: Es gilt
+// nach dem nächsten Neuladen.
+const firewalldStatusCmd = firewalldZoneStatus + `; echo "LCM-TARGET-PERMANENT: $(firewall-cmd --permanent --zone="$Z" --get-target 2>/dev/null)"; true`
 
 // firewalldPermanentStatusCmd liest dieselben Freigaben aus dem dauerhaften
 // Stand, der nach einem Neustart gilt.
-var firewalldPermanentStatusCmd = strings.ReplaceAll(firewalldStatusCmd, "--zone=", "--permanent --zone=")
+var firewalldPermanentStatusCmd = strings.ReplaceAll(firewalldZoneStatus, "--zone=", "--permanent --zone=") + "; true"
 
 // firewalldActiveFromOutput: firewalld meldet "running" bzw. "not running" -
 // der Substring-Test muss die Verneinung ausschließen (zeilenweise Prüfung).
@@ -270,7 +278,27 @@ now=$(firewall-cmd --zone="$Z" "--list-${KIND}s") && saved=$(firewall-cmd --perm
 for e in $now $saved; do [ "$e" != "$ENTRY" ] || { echo "LCM: nicht entfernt - $KIND $ENTRY"; exit 1; }; done
 echo "LCM: entfernt - $KIND $ENTRY"`
 
+// firewalldTargetBody setzt das Ziel der Default-Zone auf $TARGET. Ein Ziel
+// gibt es nur dauerhaft, erst das Neuladen macht es wirksam (Helper:
+// firewall-target).
+const firewalldTargetBody = `firewall-cmd --state >/dev/null 2>&1 || { echo 'LCM-FEHLER: firewalld laeuft nicht'; exit 1; }
+Z=$(firewall-cmd --get-default-zone)
+firewall-cmd --permanent --zone="$Z" "--set-target=$TARGET" >/dev/null && firewall-cmd --reload >/dev/null || { echo "LCM-FEHLER: Ziel der Zone nicht gesetzt - $TARGET"; exit 1; }
+echo "LCM: Ziel der Zone $Z steht auf $TARGET"`
+
+func firewalldTargetCmd(server *domain.Server, target string) string {
+	if server.RestrictedSudo {
+		return helperCmd("firewall-target", target)
+	}
+	return "TARGET=" + shellQuote(target) + "\n" + firewalldTargetBody
+}
+
+// firewalldCloseCmd nimmt eine Freigabe zurück; beim Ziel der Zone heißt das:
+// zurück auf default.
 func firewalldCloseCmd(server *domain.Server, o domain.FirewallOpening) string {
+	if o.Kind == domain.FirewallTarget {
+		return firewalldTargetCmd(server, "default")
+	}
 	if server.RestrictedSudo {
 		return helperCmd("firewall-close", o.Kind, o.Entry)
 	}

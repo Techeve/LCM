@@ -117,6 +117,7 @@ const FORWARD = /^port=([^:]*):proto=([^:]*):toport=([^:]*):toaddr=(.*)$/;
 export function openingText(o: FirewallOpening, translate: (key: string, params?: Record<string, string>) => string = t): string {
   if (o.kind === 'source-port') return translate('serverSecurity.firewall.openings.sourcePort', { entry: o.entry });
   if (o.kind === 'protocol') return translate('serverSecurity.firewall.openings.protocol', { entry: o.entry });
+  if (o.kind === 'target') return translate('serverSecurity.firewall.openings.target', { entry: o.entry });
   const [, port = '', proto = '', toport = '', address = ''] = FORWARD.exec(o.entry) ?? [];
   if (!port) return o.entry;
   const key = address ? (toport ? 'serverSecurity.firewall.openings.forwardBoth' : 'serverSecurity.firewall.openings.forwardAddress') : 'serverSecurity.firewall.openings.forwardPort';

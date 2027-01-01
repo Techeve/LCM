@@ -186,7 +186,7 @@ func TestPruneDockerImages(t *testing.T) {
 	id := joinDockerServer(t, env, "docker01")
 
 	env.Dialer.Commands = nil
-	if _, err := env.Servers.PruneDockerImages(repositories.ScopeAll(), id, "admin"); err != nil {
+	if _, err := env.Servers.PruneDockerImages(repositories.ScopeAll(), id, "", "admin"); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	done := waitServerJob(t, env, id, domain.RuleTypeDockerUpdate)

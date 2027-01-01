@@ -97,6 +97,9 @@ func agentVersionsScriptFor(mgr string, refresh bool) string {
 	if refresh {
 		lines = append(lines, agentRefreshLine(mgr))
 	}
+	if cmd := agentRepoURLsCommand(family); cmd != "" {
+		lines = append(lines, cmd)
+	}
 	lines = append(lines,
 		`echo `+agentMarkInstalled+agentReadInstalled(family),
 		`echo `+agentMarkVersions,
@@ -215,8 +218,9 @@ func agentListCommand(mgr string) string {
 //
 // Die Version landet in einem Shell-Skript, das als root läuft. Sie stammt
 // teils von den Servern selbst (Rückmeldung des Agents), deshalb lehnt die
-// Funktion alles ab, was keine Paketversion ist.
-func agentInstallScriptFor(mgr, ver string) (string, error) {
+// Funktion alles ab, was keine Paketversion ist. bind sind die Schalter, die die
+// Installation an die erlaubten Quellen binden (agentBinding).
+func agentInstallScriptFor(mgr, ver string, bind ...string) (string, error) {
 	if !rePackageVersion.MatchString(ver) {
 		return "", fmt.Errorf("ungültige Agent-Version %q", ver)
 	}
@@ -228,12 +232,13 @@ func agentInstallScriptFor(mgr, ver string) (string, error) {
 		return "", errors.New("yum ohne dnf wird für das Agent-Update nicht unterstützt")
 	}
 	native := agentNativeVersion(family, ver)
+	from := strings.Join(append(bind, ""), " ")
 	lines := []string{`export LC_ALL=C`}
 	switch family {
 	case pkgDnf:
 		// dnf4 und dnf5 tauschen bei install auch auf eine ältere Version.
 		lines = append(lines,
-			dnfBin(mgr)+` -y --setopt=disable_excludes=`+agentDnfRepo+` install `+agentPackage+`-`+native,
+			dnfBin(mgr)+` -y --setopt=disable_excludes=`+agentDnfRepo+` `+from+`install `+agentPackage+`-`+native,
 			`rc=$?`)
 	case pkgZypper:
 		// Ein Schloss lässt zypper nicht installieren: lösen und es über eine
@@ -245,7 +250,7 @@ func agentInstallScriptFor(mgr, ver string) (string, error) {
 			`export ZYPP_LOCK_TIMEOUT=`+agentZyppLockWait,
 			`zypper -n removelock `+agentPackage+` >/dev/null 2>&1`,
 			`trap 'zypper -n addlock `+agentPackage+` >/dev/null 2>&1' EXIT`,
-			`zypper -n install --oldpackage `+agentPackage+`=`+native,
+			`zypper -n install --oldpackage `+from+agentPackage+`=`+native,
 			`rc=$?`,
 			`case $rc in 102|103|106) rc=0;; esac`)
 	case pkgApk:
@@ -332,18 +337,17 @@ var reApkPolicyVersion = regexp.MustCompile(`^  (\S+):$`)
 // (der installierte Stand steht unter lib/apk/db/installed).
 func parseApkPolicyList(out string) []agentListing {
 	var list []agentListing
-	current, listed := "", false
+	current := ""
 	for _, line := range strings.Split(out, "\n") {
 		if m := reApkPolicyVersion.FindStringSubmatch(line); m != nil {
-			current, listed = m[1], false
+			current = m[1]
 			continue
 		}
 		src := strings.TrimSpace(line)
-		if current == "" || listed || !strings.HasPrefix(line, "    ") || src == "lib/apk/db/installed" {
+		if current == "" || !strings.HasPrefix(line, "    ") || src == "lib/apk/db/installed" {
 			continue
 		}
 		list = append(list, agentListing{Native: current, Source: src})
-		listed = true
 	}
 	return list
 }

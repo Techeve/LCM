@@ -19,13 +19,16 @@ import (
 
 var errFirewallSSHAccess = errors.New("der SSH-Port ist nicht eigens freigegeben, deshalb blieben Freigaben stehen, über die SSH laufen kann")
 
-// carriesSSH: das ganze Protokoll TCP (Nummer 6) oder ein TCP-Quell-Port.
+// carriesSSH: das ganze Protokoll TCP (Nummer 6), ein TCP-Quell-Port oder das
+// Ziel ACCEPT.
 func carriesSSH(o domain.FirewallOpening) bool {
 	switch o.Kind {
 	case domain.FirewallProtocol:
 		return strings.EqualFold(o.Entry, "tcp") || o.Entry == "6"
 	case domain.FirewallSourcePort:
 		return strings.HasSuffix(o.Entry, "/tcp")
+	case domain.FirewallTarget:
+		return true
 	}
 	return false
 }

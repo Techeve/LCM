@@ -1268,12 +1268,23 @@ func (e *Executor) cveRescanEnabled() bool {
 	return err != nil || st.CVEScanEnabled
 }
 
+// dockerPruneDisabledNote steht im Job, wenn die Aufräum-Regel einen Server
+// wegen des Schalters auslässt.
+const dockerPruneDisabledNote = "docker-updates sind für diesen server abgeschaltet - übersprungen"
+
 // runDockerPruneRule entfernt ungenutzte Docker-Images auf dem Server
-// (docker image prune -af) und liest danach das Docker-Inventar neu ein.
-// Auf Servern ohne Docker ist der Lauf ein sauberer No-Op.
+// (Variante in rule.Command) und liest danach das Docker-Inventar neu ein.
+// Auf Servern ohne Docker oder mit abgeschalteten Docker-Updates ist der Lauf
+// ein sauberer No-Op.
 func (e *Executor) runDockerPruneRule(job *domain.Job, server *domain.Server, rule *domain.Rule, triggeredBy string) {
 	if !server.HasDocker {
 		e.jobs.CompleteSkipped(job, "docker nicht vorhanden - nichts aufzuräumen")
+		return
+	}
+	// Alte Stände behält dort jemand zum Zurückrollen; von Hand bleibt das
+	// Aufräumen erlaubt.
+	if server.DockerUpdatesDisabled {
+		e.jobs.CompleteSkipped(job, dockerPruneDisabledNote)
 		return
 	}
 	conn, err := e.connect(server)
@@ -1288,7 +1299,7 @@ func (e *Executor) runDockerPruneRule(job *domain.Job, server *domain.Server, ru
 	})
 	defer conn.Close()
 
-	output, code, runErr := conn.Run(privRun(server, dockerPruneScript()))
+	output, code, runErr := conn.Run(privRun(server, dockerPruneScript(rule.Command)))
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("docker-prune endete mit exit-code %d", code)
 	}

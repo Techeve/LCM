@@ -23,7 +23,7 @@ import (
 // Verzeichnis mit einfachen Dateien:
 //
 //	lcm-agent.prev  das vorige, bewährte Binary
-//	starts          Starts in Folge ohne „gesund"
+//	starts          Starts in Folge ohne „gesund", gewolltes Beenden zählt nicht
 //	mode            normal | prev - welches Binary läuft
 //	cycles          wie oft beide nacheinander scheiterten (Wartezeit)
 //	fail-reason     Grund, den der Agent beim Aufgeben nennt
@@ -50,6 +50,8 @@ const (
 	maxStarts = 3
 	// guardScriptPath ist das Startskript des Pakets.
 	guardScriptPath = "/usr/lib/lcm-agent/lcm-agent-start"
+	// guardEnv setzt das Startskript für den Agent, dessen Start es gezählt hat.
+	guardEnv = "LCM_AGENT_GUARD"
 )
 
 // Gründe, die ein Rückfall nennt (rolled-back, reason=).
@@ -124,6 +126,16 @@ func (s updateState) healthy(asPrev bool) error {
 		_ = os.Remove(s.path("rolled-back"))
 	}
 	return s.write("starts", "0\n")
+}
+
+// forgetStart nimmt den laufenden Start aus dem Zähler: Er endete, weil jemand
+// den Dienst beendet hat, nicht an einem Absturz. Frühere Abstürze zählen weiter.
+func (s updateState) forgetStart() error {
+	n := s.starts()
+	if n == 0 {
+		return nil
+	}
+	return s.write("starts", strconv.Itoa(n-1)+"\n")
 }
 
 // failed trägt ein, dass dieser Agent aufgibt: Das Startskript rollt beim

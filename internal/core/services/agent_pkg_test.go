@@ -49,7 +49,7 @@ func TestParseAgentVersionsEchteAusgaben(t *testing.T) {
 			if !sameSet(got.Available, tt.want) {
 				t.Errorf("verfügbar = %v, erwartet %v", got.Available, tt.want)
 			}
-			if src := got.Sources[tt.want[0]]; src != tt.source {
+			if src := got.Origins[tt.want[0]][0]; src != tt.source {
 				t.Errorf("quelle = %q, erwartet %q", src, tt.source)
 			}
 		})

@@ -11,6 +11,7 @@ var ruempfe = map[string]func(md mandant) string{
 	"POST /server-groups/{id}/remove-manager":     func(md mandant) string { return `{"user_id":` + id(md.user) + `}` },
 	"POST /server-groups/{id}/schedules/define":   fest(`{"name":"plan","cron_expr":"0 1 * * *"}`),
 	"POST /servers/{id}/assign-user":              func(md mandant) string { return `{"linux_user_id":` + id(md.linuxUser) + `}` },
+	"POST /servers/{id}/remove-user":              func(md mandant) string { return `{"linux_user_id":` + id(md.linuxUser) + `}` },
 	"POST /servers/{id}/docker/compose-update":    func(md mandant) string { return `{"project":"projekt-` + md.marke + `"}` },
 	"POST /servers/{id}/docker/cve-relevance":     func(md mandant) string { return `{"name":"container-` + md.marke + `","relevant":true}` },
 	"POST /servers/{id}/docker/pull":              func(md mandant) string { return `{"image":"image-` + md.marke + `:1"}` },

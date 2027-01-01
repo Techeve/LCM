@@ -22,7 +22,12 @@ list() { [ -f "$s/$1" ] && cat "$s/$1"; return 0; }
 for a; do
     case "$a" in
         --permanent|--zone=*) ;;
-        --reload) for f in "$d"/*s; do cat "$f" > "$d/run/${f##*/}"; done ;;
+        --reload) for f in "$d"/*s; do cat "$f" > "$d/run/${f##*/}"; done
+            if [ -f "$d/target" ]; then cat "$d/target" > "$d/run/target"; fi ;;
+        --get-target) cat "$s/target" 2>/dev/null || echo default ;;
+        --list-all) echo "public (active)"; echo "  target: $(cat "$s/target" 2>/dev/null || echo default)" ;;
+        --set-target=*) [ "$s" = "$d" ] || exit 2
+            echo "${a#*=}" > "$s/target" ;;
         --state) echo running ;;
         --get-default-zone) echo public ;;
         --list-rich-rules|--list-forward-ports) list "${a#--list-}" ;;
@@ -276,7 +281,7 @@ func TestFirewalldEntfernenMeldetDasErgebnis(t *testing.T) {
 			if stuck {
 				box.write("fw/stuck", "", 0o644)
 			}
-			output, after, err := closeAndReread(newBoxConn(t, box), firewalldServer, []domain.FirewallOpening{forward, absent})
+			output, after, err := closeAndReread(newBoxConn(t, box), firewalldServer, []domain.FirewallOpening{forward, absent}, nil)
 			if (err != nil) != stuck {
 				t.Fatalf("fehler %v: %s", err, output)
 			}

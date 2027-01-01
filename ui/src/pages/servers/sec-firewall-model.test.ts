@@ -171,6 +171,7 @@ describe('openingText', () => {
     expect(say('forward-port', 'port=80:proto=tcp:toport=8080:toaddr=fd00::5')).toBe('forwardBoth {"port":"80/tcp","toport":"8080","address":"fd00::5"}');
     expect(say('source-port', '53/udp')).toBe('sourcePort {"entry":"53/udp"}');
     expect(say('protocol', 'gre')).toBe('protocol {"entry":"gre"}');
+    expect(say('target', 'ACCEPT')).toBe('target {"entry":"ACCEPT"}');
     expect(say('forward-port', 'something else')).toBe('something else');
   });
 });

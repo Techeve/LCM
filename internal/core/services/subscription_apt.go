@@ -1,9 +1,11 @@
 package services
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 
 	"LCM/internal/core/domain"
@@ -433,18 +435,19 @@ func (s *SubscriptionService) SetAptChannel(channel, actor string) (*domain.Job,
 		name, script = subAptJobRevert, hostScript(host, communityRevertScript(), "host-apt-channel", "community")
 	}
 
-	return s.runChannelJob(name, script, secret, channel, actor)
+	return s.runChannelJob(name, script, secret, channel, actor, nil)
 }
 
 // runChannelJob startet das Umstell-Skript auf dem LCM-Host. Gespeichert wird
-// der Kanal erst nach erfolgreichem Job.
-func (s *SubscriptionService) runChannelJob(name, script, secret, channel, actor string) (*domain.Job, error) {
+// der Kanal erst nach erfolgreichem Job. done wird, sofern gesetzt, am Job-Ende
+// gerufen - nicht aber, wenn der Job gar nicht erst startet.
+func (s *SubscriptionService) runChannelJob(name, script, secret, channel, actor string, done func()) (*domain.Job, error) {
 	job, err := s.runLcmHostScript(name, script, secret, actor, func(ok bool) {
-		if !ok {
-			return // Fehlschlag ändert den Kanal nicht - der Stand bleibt ehrlich
+		if done != nil {
+			defer done()
 		}
-		if err := s.settings.UpdateFields(map[string]any{"subscription_apt_channel": channel}); err != nil {
-			slog.Warn("subscription apt channel could not be saved", "error", err)
+		if ok {
+			s.saveAptChannel(channel, actor) // ein Fehlschlag ändert den Kanal nicht
 		}
 	})
 	if err != nil {
@@ -454,13 +457,55 @@ func (s *SubscriptionService) runChannelJob(name, script, secret, channel, actor
 	return job, nil
 }
 
+// saveAptChannel hält den Kanal eines gelungenen Umstell-Jobs fest. Endete der
+// Zugang, während die Enterprise-Umstellung lief, geht es gleich wieder zurück.
+func (s *SubscriptionService) saveAptChannel(channel, actor string) {
+	if err := s.settings.UpdateFields(map[string]any{"subscription_apt_channel": channel}); err != nil {
+		slog.Warn("subscription apt channel could not be saved", "error", err)
+		return
+	}
+	if channel == domain.AptChannelEnterprise {
+		s.leaveEnterpriseChannel(actor)
+	}
+}
+
+// adoptEnterpriseChannel trägt einen Wechsel auf Enterprise nach, dessen Ende
+// LCM nicht erlebt hat, weil es währenddessen neu startete. Beleg ist die
+// Vorrang-Regel auf diesem Rechner: Das Skript schreibt sie erst nach der
+// bestandenen Prüfung, und jeder andere Kanalwechsel entfernt sie. Umgekehrt
+// gilt das nicht, ältere Installationen haben Enterprise ohne die Regel. Ohne
+// Zugang bleibt alles, wie es ist: Eine Regel aus anderer Herkunft löste sonst
+// von selbst den Rückweg aus.
+func (s *SubscriptionService) adoptEnterpriseChannel() {
+	if _, err := os.Stat(s.aptPrefFile); err != nil {
+		return
+	}
+	settings, err := s.settings.Get()
+	if err != nil || settings.SubscriptionAptChannel == domain.AptChannelEnterprise || subscriptionAccessEnded(settings) {
+		return
+	}
+	// Ein laufender Rückstell-Job entfernt die Regel gerade selbst.
+	if s.reverting.Load() {
+		return
+	}
+	s.saveAptChannel(domain.AptChannelEnterprise, "system")
+}
+
+// subscriptionAccessEnded meldet, ob der Zugang sicher beendet ist. Bei
+// „unreachable" oder unbekanntem Status ist der Vertragsstand unbekannt, nicht
+// schlecht.
+func subscriptionAccessEnded(settings *domain.GlobalSettings) bool {
+	status := settings.SubscriptionStatus
+	return !settings.SubscriptionConfigured() || status == "expired" || status == "revoked"
+}
+
 // leaveEnterpriseChannel stellt den LCM-Host zurück auf den Community-Kanal,
-// wenn er am Enterprise-Kanal hängt und der Zugang endet: Die Vorrang-Regel
-// sperrte sonst jedes LCM-Update aus. Scheitert der Start, bleibt der Kanal
-// von Hand umstellbar.
+// wenn er am Enterprise-Kanal hängt und der Zugang beendet ist: Die Vorrang-Regel
+// sperrte sonst jedes LCM-Update aus. Scheitert Start oder Job, bleibt der Kanal
+// auf Enterprise stehen und die nächste Tagesprüfung versucht es erneut.
 func (s *SubscriptionService) leaveEnterpriseChannel(actor string) {
 	settings, err := s.settings.Get()
-	if err != nil || settings.SubscriptionAptChannel != domain.AptChannelEnterprise {
+	if err != nil || settings.SubscriptionAptChannel != domain.AptChannelEnterprise || !subscriptionAccessEnded(settings) {
 		return
 	}
 	host := s.lcmHostAptServer()
@@ -468,8 +513,14 @@ func (s *SubscriptionService) leaveEnterpriseChannel(actor string) {
 		slog.Warn("package channel of the LCM host could not be reset to community - switch it by hand")
 		return
 	}
+	// Anlässe gibt es mehrere, ein laufender Rückstell-Job genügt.
+	if !s.reverting.CompareAndSwap(false, true) {
+		return
+	}
+	finished := func() { s.reverting.Store(false) }
 	script := hostScript(host, communityRevertScript(), "host-apt-channel", "community")
-	if _, err := s.runChannelJob(subAptJobRevert, script, "", domain.AptChannelCommunity, actor); err != nil {
+	if _, err := s.runChannelJob(subAptJobRevert, script, "", domain.AptChannelCommunity, cmp.Or(actor, "system"), finished); err != nil {
+		finished()
 		slog.Warn("package channel of the LCM host could not be reset to community", "error", err)
 	}
 }

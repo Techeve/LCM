@@ -3,6 +3,7 @@
 // Mehrstufige Läufe führen bedingte Schritte mit `when` (nur falls nötig, nur beim Rollback).
 
 import { api } from '../lib/api';
+import type { PruneVariant } from '../lib/prune-variants';
 import { normalisePreview, SERVERS_URL, type ActionPreviewData, type PreviewCommand } from './servers';
 import type { FirewallOpening, FirewallRulePayload, HardenTarget, ManageInput, SecurityToolInstall, SshSources } from './servers-security';
 
@@ -63,6 +64,7 @@ export interface ConfigPreviewParams {
   project?: string;
   service?: string;
   image?: string;
+  variant?: PruneVariant;
   username?: string;
 }
 
@@ -115,6 +117,7 @@ export function configPreviewUrl(serverId: number, action: ConfigPreviewAction, 
   setIf(query, 'project', params.project);
   setIf(query, 'service', params.service);
   setIf(query, 'image', params.image);
+  setIf(query, 'variant', params.variant);
   setIf(query, 'username', params.username);
   const suffix = query.toString();
   return `${SERVERS_URL}/${serverId}/actions/${action}/preview${suffix ? `?${suffix}` : ''}`;

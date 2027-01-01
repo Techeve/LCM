@@ -261,6 +261,8 @@ export interface ServerItem {
   ssh_hardened: boolean;
   kex_algorithm: string;
   firewall_active: boolean;
+  /** Die firewalld-Zone erlaubt alles, die Regeln begrenzen nichts. */
+  firewall_all_open: boolean;
   /** Der Betreiber sperrt eingehend mit eigenen nftables-Regeln, unabhängig von LCMs Firewall. */
   firewall_own_drop: boolean;
   firewall_tool: string;
@@ -406,6 +408,7 @@ export function normaliseServer(raw: unknown): ServerItem {
     ssh_hardened: r.ssh_hardened === true,
     kex_algorithm: text(r.kex_algorithm),
     firewall_active: r.firewall_active === true,
+    firewall_all_open: Array.isArray(r.firewall_openings) && r.firewall_openings.some((o) => isRecord(o) && o.kind === 'target'),
     firewall_own_drop: r.firewall_own_drop === true,
     firewall_tool: text(r.firewall_tool),
     firewall_allowed_ports: text(r.firewall_allowed_ports),
@@ -707,7 +710,7 @@ export const serversApi = {
   deepScan: (id: number) => api.post(`${SERVERS_URL}/${id}/deep-scan`),
   secureRepositories: (id: number) => api.post(`${SERVERS_URL}/${id}/repositories/secure`),
   restrictSudo: (id: number) => api.post(`${SERVERS_URL}/${id}/restrict-sudo`),
-  decommission: (id: number, purge: boolean) => api.post<{ kept_accounts?: string[] | null }>(`${SERVERS_URL}/${id}/decommission`, { purge }),
+  decommission: (id: number, purge: boolean) => api.post<{ kept_accounts?: string[] | null; cleanup_failures?: string[] | null }>(`${SERVERS_URL}/${id}/decommission`, { purge }),
   updateSettings: (id: number, patch: Record<string, unknown>) => api.patch(`${SERVERS_URL}/${id}/settings`, patch),
   terminalTicket: (id: number) => api.post<{ ticket: string }>(`${SERVERS_URL}/${id}/terminal/ticket`, {}),
 };

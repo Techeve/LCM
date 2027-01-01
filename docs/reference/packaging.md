@@ -119,10 +119,19 @@ sudo apt purge  lcm     # alles, was LCM angelegt hat, entfernen
 - die Host-Einstellungen: apt-Cache-Drop-in, die SSH-Drop-ins
   `00-lcm-hardening`, `10-lcm-ssh`, `40-lcm-2fa`, `60-lcm-hardening`,
   der PAM-Umbau der SSH-2FA in `/etc/pam.d/sshd`, die nftables-Tabelle `lcm`
-  samt `/etc/nftables.d/lcm.nft`
+  samt `/etc/nftables.d/lcm.nft`, dazu die Startvorgabe
+  `nftables.service.d/lcm.conf`
 - den Include in der `sshd_config`: die Originaldatei wird aus
   `sshd_config.lcm-backup` zurückgespielt, der sshd danach neu gestartet
+- die Dateien der Kanalumstellung unter `/etc/apt`: den Zugangsschlüssel
+  `auth.conf.d/lcm-enterprise.conf`, die Quellen `lcm-enterprise.list` und
+  `lcm-beta.list`, die Vorrang-Regel `lcm-enterprise.pref` und liegen gebliebene
+  `.lcm-prev`-Kopien
 - die Benutzer `lcm` und Gruppe `lcm`
+
+Die Community-Quelle (`techeve.list` bzw. `techeve.sources`) und ihr
+Signaturschlüssel bleiben, damit sich LCM erneut installieren lässt. Hatte eine
+ältere Version sie stillgelegt, schaltet `purge` sie wieder ein.
 
 Nicht entfernt werden: Linux-Benutzer, die LCM auf andere Server verteilt hat
 (samt Home-Verzeichnissen), ufw-Regeln und die Programme Trivy, bubblewrap und

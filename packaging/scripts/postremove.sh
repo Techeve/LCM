@@ -48,6 +48,17 @@ restore_pam_sshd() {
 	sed -i 's/^#LCM-2FA# //' "$pam"
 }
 
+# LCM laesst den nftables-Dienst per Drop-in nur lcm.nft laden. Ohne die Datei
+# scheiterte er bei jedem Start. Er lief nur fuer LCM, deshalb geht er mit
+# aus - sonst luede er ab jetzt die Regeln der Distribution.
+remove_nftables_start() {
+	dropin=/etc/systemd/system/nftables.service.d/lcm.conf
+	[ -f "$dropin" ] || return 0
+	systemctl disable nftables >/dev/null 2>&1 || true
+	rm -f "$dropin"
+	rmdir "${dropin%/*}" 2>/dev/null || true
+}
+
 # Einstellungen, die LCM auf diesem Rechner gesetzt hat. Jede Datei traegt den
 # Namen von LCM; Installationen fremder Pakete (Trivy, bubblewrap, apt-cacher-ng)
 # bleiben installiert.
@@ -64,7 +75,32 @@ remove_host_settings() {
 	if command -v nft >/dev/null 2>&1; then
 		nft delete table inet lcm >/dev/null 2>&1 || true
 	fi
+	remove_nftables_start
 	rm -f /etc/nftables.d/lcm.nft
+}
+
+# Die apt-Dateien der Kanalumstellung: Zugangsschluessel, Enterprise- und
+# Beta-Quelle, Vorrang-Regel und die Sicherungen eines abgebrochenen Laufs. Die
+# Community-Quelle bleibt, damit eine Neuinstallation geht; hat eine aeltere
+# Version sie stillgelegt, wird sie wieder eingeschaltet.
+remove_channel_files() {
+	rm -f /etc/apt/auth.conf.d/lcm-enterprise.conf \
+		/etc/apt/auth.conf.d/lcm-enterprise.conf.lcm-prev \
+		/etc/apt/sources.list.d/lcm-enterprise.list \
+		/etc/apt/sources.list.d/lcm-enterprise.list.lcm-prev \
+		/etc/apt/sources.list.d/lcm-beta.list \
+		/etc/apt/preferences.d/lcm-enterprise.pref
+	list=/etc/apt/sources.list.d/techeve.list
+	deb822=/etc/apt/sources.list.d/techeve.sources
+	# Neben einer neueren deb822-Quelle ergaebe die alte Liste eine zweite.
+	if [ -f "$list.disabled" ] && [ ! -e "$list" ] && [ ! -e "$deb822" ]; then
+		mv "$list.disabled" "$list"
+	fi
+	if [ -f "$deb822" ]; then
+		awk '!(tolower($1) == "enabled:" && tolower($2) == "no")' "$deb822" >"$deb822.lcmtmp"
+		cat "$deb822.lcmtmp" >"$deb822"
+		rm -f "$deb822.lcmtmp"
+	fi
 }
 
 # Das Verwaltungskonto lcm-svc, das LCM beim Installieren auf diesem Rechner
@@ -74,7 +110,9 @@ remove_management_account() {
 	home=$(getent passwd lcm-svc | cut -d: -f6)
 	if [ -n "$home" ] && grep -q ' lcm-self$' "$home/.ssh/authorized_keys" 2>/dev/null; then
 		rm -f /etc/sudoers.d/lcm-svc
-		deluser --remove-home lcm-svc >/dev/null 2>&1 || true
+		# deluser --remove-home verlangt das volle perl, das schlanken Systemen fehlt.
+		# -f: Die letzte Sitzung von LCM auf diesem Rechner ist oft noch offen.
+		userdel -rf lcm-svc >/dev/null 2>&1 || true
 	fi
 }
 
@@ -82,6 +120,7 @@ if [ "$1" = "purge" ]; then
 	remove_credentials
 	remove_host_settings
 	remove_management_account
+	remove_channel_files
 	rm -rf /var/lib/lcm /etc/lcm
 	if getent passwd lcm >/dev/null 2>&1; then
 		deluser --system lcm >/dev/null 2>&1 || true

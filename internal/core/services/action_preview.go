@@ -56,6 +56,9 @@ var (
 	ErrUnknownPreviewAction = errors.New("unbekannte aktion für die befehlsvorschau")
 	// ErrPreviewUnavailable: Die Befehle stehen vorher nicht fest.
 	ErrPreviewUnavailable = errors.New("die befehle dieser aktion stehen vorher nicht fest")
+	// ErrActionCommandsHidden: Der Aufrufer darf die Befehle eigener Aktionen
+	// nicht lesen.
+	ErrActionCommandsHidden = errors.New("die befehle eigener aktionen darf nur lesen, wer sie verwaltet")
 	// ErrCustomActionNotFound: Die Custom-Aktion gibt es nicht.
 	ErrCustomActionNotFound = errors.New("custom-aktion nicht gefunden")
 )
@@ -67,6 +70,9 @@ type PreviewArgs struct {
 	Kind     string   // Reparatur: RepairDpkgConfigure | RepairFixDeps
 	Category string   // retry: Kategorie der Betriebsfähigkeit
 	CustomID uint     // custom: ID der Custom-Aktion
+	// ActionCommands: Der Aufrufer darf die Befehle eigener Aktionen lesen. Auch
+	// „Erneut versuchen“ zeigt sie, wenn eine solche Regel scheiterte.
+	ActionCommands bool
 
 	// Konfigurations-Aktionen (action_preview_server.go).
 	Port          int               // ssh-port: neuer Port
@@ -86,6 +92,7 @@ type PreviewArgs struct {
 	Project       string            // docker-compose-update: Compose-Projekt
 	Service       string            // docker-compose-update: einzelner Service (optional)
 	Image         string            // docker-pull, docker-image-delete: Image-Referenz
+	Variant       string            // docker-prune: dangling oder all; leer = all
 	Username      string            // user-lock, user-unlock, user-remove
 
 	Openings []domain.FirewallOpening // firewall-close: die bestätigten Freigaben
@@ -168,7 +175,7 @@ func (s *ServerService) PreviewAction(scope repositories.AccessScope, id uint, a
 	case PreviewReboot:
 		return previewReboot(server)
 	case PreviewRetry:
-		return s.previewRetry(server, args.Category)
+		return s.previewRetry(server, args)
 	case PreviewSnapsRefreshAll, PreviewSnapsRefresh, PreviewSnapsRemove:
 		return s.previewSnaps(server, action, args.Packages)
 	case PreviewCustom:
@@ -674,8 +681,8 @@ func (s *ServerService) previewCustom(server *domain.Server, id uint) (*ActionPr
 
 // previewRetry zeigt, was „Erneut versuchen" auslöst: dieselbe Regel nur für
 // diesen Server oder die entsprechende Ad-hoc-Aktion (siehe startRetry).
-func (s *ServerService) previewRetry(server *domain.Server, category string) (*ActionPreview, error) {
-	c, err := s.retryTarget(server.ID, category)
+func (s *ServerService) previewRetry(server *domain.Server, args PreviewArgs) (*ActionPreview, error) {
+	c, err := s.retryTarget(server.ID, args.Category)
 	if err != nil {
 		return nil, err
 	}
@@ -686,6 +693,9 @@ func (s *ServerService) previewRetry(server *domain.Server, category string) (*A
 	// API-Geräte (RouterOS, DSM) laufen über ihre Web-API, nicht über eine Shell.
 	if server.IsAPIDevice() {
 		return nil, ErrPreviewUnavailable
+	}
+	if plan.rule != nil && plan.rule.Type == domain.RuleTypeCustom && !args.ActionCommands {
+		return nil, ErrActionCommandsHidden
 	}
 	p, err := s.previewRetryPlan(server, plan)
 	if err != nil {

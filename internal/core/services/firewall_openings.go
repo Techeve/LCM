@@ -14,14 +14,16 @@ import (
 )
 
 // Fremde Freigaben der firewalld-Zone (Weiterleitungen, Quell-Ports,
-// Protokolle): LCM setzt sie nie selbst. Es meldet sie und entfernt sie nur,
+// Protokolle, Ziel ACCEPT): LCM setzt sie nie selbst. Es meldet sie und entfernt sie nur,
 // wenn jemand das bestätigt.
 
 // firewalldOpeningLabels ordnet die Zeilen von firewalldStatusCmd ihrer Art zu.
 var firewalldOpeningLabels = map[string]string{
-	"LCM-FORWARD-PORT": domain.FirewallForwardPort,
-	"LCM-SOURCE-PORTS": domain.FirewallSourcePort,
-	"LCM-PROTOCOLS":    domain.FirewallProtocol,
+	"LCM-FORWARD-PORT":     domain.FirewallForwardPort,
+	"LCM-SOURCE-PORTS":     domain.FirewallSourcePort,
+	"LCM-PROTOCOLS":        domain.FirewallProtocol,
+	"LCM-TARGET":           domain.FirewallTarget,
+	"LCM-TARGET-PERMANENT": domain.FirewallTarget,
 }
 
 func firewalldOpeningLine(line string) (kind, entries string, ok bool) {
@@ -39,7 +41,13 @@ func firewalldOpenings(status string) []domain.FirewallOpening {
 			continue
 		}
 		for _, entry := range strings.Fields(entries) {
-			openings = append(openings, domain.FirewallOpening{Kind: kind, Entry: entry})
+			o := domain.FirewallOpening{Kind: kind, Entry: entry}
+			// Vom Ziel öffnet nur ACCEPT alles. Laufzeit und dauerhafter Stand
+			// nennen es je einmal.
+			if kind == domain.FirewallTarget && (entry != "ACCEPT" || slices.Contains(openings, o)) {
+				continue
+			}
+			openings = append(openings, o)
 		}
 	}
 	return openings
@@ -83,11 +91,12 @@ var (
 const MaxFirewallOpenings = 100
 
 // firewallOpeningForms sind die Formen je Art. Der Helper prüft dieselben
-// (firewall_close in lcm-helper.sh).
+// (firewall_close bzw. firewall_target in lcm-helper.sh).
 var firewallOpeningForms = map[string]*regexp.Regexp{
 	domain.FirewallForwardPort: regexp.MustCompile(`^port=[0-9]{1,5}(-[0-9]{1,5})?:proto=(tcp|udp|sctp|dccp):toport=([0-9]{1,5}(-[0-9]{1,5})?)?:toaddr=[0-9A-Fa-f:.]*$`),
 	domain.FirewallSourcePort:  regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp|sctp|dccp)$`),
 	domain.FirewallProtocol:    regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$`),
+	domain.FirewallTarget:      regexp.MustCompile(`^ACCEPT$`),
 }
 
 func validFirewallOpening(o domain.FirewallOpening) bool {
@@ -167,7 +176,9 @@ func (s *ServerService) runFirewallCloseJob(job *domain.Job, server *domain.Serv
 	}
 	defer func() { _ = conn.Close() }()
 
-	output, after, err := closeAndReread(conn, server, openings)
+	output, after, err := closeAndReread(conn, server, openings, func() error {
+		return s.verifySSHPortFor(conn, server, serverSSHRule(server).Port)
+	})
 	if after != "" {
 		_ = s.servers.UpdateFields(server.ID, map[string]any{"firewall_foreign": firewallForeignValue(after)})
 	}
@@ -180,8 +191,8 @@ func (s *ServerService) runFirewallCloseJob(job *domain.Job, server *domain.Serv
 
 // closeAndReread liefert die Ausgabe des Laufs und den Status danach ("" =
 // nicht gelesen). Ein Fehler heißt: Mindestens ein Eintrag ist noch offen oder
-// der Stand unbekannt.
-func closeAndReread(conn sshx.Conn, server *domain.Server, openings []domain.FirewallOpening) (output, after string, err error) {
+// der Stand unbekannt. reachable prüft, ob LCM neu hineinkommt.
+func closeAndReread(conn sshx.Conn, server *domain.Server, openings []domain.FirewallOpening, reachable func() error) (output, after string, err error) {
 	be := firewallBackendOf(server, domain.FirewallToolFirewalld)
 	// Ein veralteter Helper kennt firewall-close nicht und meldet keine
 	// Freigaben - das soll im Job stehen, nicht „nicht vorhanden".
@@ -190,7 +201,7 @@ func closeAndReread(conn sshx.Conn, server *domain.Server, openings []domain.Fir
 		return before, "", err
 	}
 	remove, held := holdSSHCarriers(conn, server, openings, before)
-	output = closeFirewallOpenings(conn, server, remove, firewalldOpenings(before)) + heldNote(server, held)
+	output = closeFirewallOpenings(conn, server, remove, firewalldOpenings(before), reachable) + heldNote(server, held)
 
 	after, err = readFirewalld(conn, server, be.statusCmd)
 	if err != nil {
@@ -219,7 +230,7 @@ func readFirewalld(conn sshx.Conn, server *domain.Server, cmd string) (string, e
 
 // closeFirewallOpenings entfernt jeden Eintrag einzeln. Ein Fehlschlag steht in
 // der Ausgabe und hält die übrigen nicht auf.
-func closeFirewallOpenings(conn sshx.Conn, server *domain.Server, openings, present []domain.FirewallOpening) string {
+func closeFirewallOpenings(conn sshx.Conn, server *domain.Server, openings, present []domain.FirewallOpening, reachable func() error) string {
 	var log strings.Builder
 	for _, o := range openings {
 		if !slices.Contains(present, o) {
@@ -231,9 +242,29 @@ func closeFirewallOpenings(conn sshx.Conn, server *domain.Server, openings, pres
 		// Der Rumpf nennt den Fehlschlag meist selbst; sonst steht er hier.
 		if (err != nil || code != 0) && !strings.Contains(out, "LCM: nicht entfernt") {
 			fmt.Fprintf(&log, "LCM: nicht entfernt - %s %s\n", o.Kind, o.Entry)
+			continue
+		}
+		if o.Kind == domain.FirewallTarget {
+			log.WriteString(restoreTargetOnLockout(conn, server, reachable))
 		}
 	}
 	return log.String()
+}
+
+// restoreTargetOnLockout: Kommt LCM nach dem Zurückstellen des Ziels nicht mehr
+// neu hinein, gilt wieder ACCEPT. Die offene Sitzung übersteht das Neuladen.
+func restoreTargetOnLockout(conn sshx.Conn, server *domain.Server, reachable func() error) string {
+	lost := reachable()
+	if lost == nil {
+		return ""
+	}
+	out, code, err := conn.Run(privRun(server, firewalldTargetCmd(server, "ACCEPT")))
+	result := "die Zone steht wieder auf ACCEPT"
+	if err != nil || code != 0 {
+		result = "die Zone ließ sich nicht zurückstellen, prüfe den Zugang an der Konsole"
+	}
+	return out + fmt.Sprintf("LCM: nicht entfernt - %s ACCEPT: Danach war keine neue SSH-Verbindung möglich (%v), %s.\n",
+		domain.FirewallTarget, lost, result)
 }
 
 // simulateFirewallClose nimmt die Einträge auf einem Demo-Server aus dem

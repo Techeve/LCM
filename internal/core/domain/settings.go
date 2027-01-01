@@ -186,6 +186,10 @@ type GlobalSettings struct {
 	// DNSTestDomains: Domains, deren Auflösbarkeit der DNS-Test auf dem Server
 	// prüft (je Zeile eine). Leer = eingebaute Standardliste (DefaultDNSTestDomains).
 	DNSTestDomains string `json:"dns_test_domains"`
+	// AgentPackageSources sind die Hosts eigener Spiegel, aus denen ein
+	// Agent-Update lcm-agent nehmen darf (je Zeile einer). Leer = allein
+	// repo.techeve.de.
+	AgentPackageSources string `json:"agent_package_sources"`
 
 	// SessionTTLMinutes ist die Leerlauf-Frist einer Browser-Sitzung in
 	// Minuten. 0 = Vorgabe aus der config.json (access_token_ttl_minutes).

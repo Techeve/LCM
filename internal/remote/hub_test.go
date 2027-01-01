@@ -154,7 +154,7 @@ func TestRPCRoundtrip(t *testing.T) {
 	hub, server, _ := newTestHub(t)
 	// Agent online markieren (Session-Event simulieren).
 	cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
-	hub.agentConnected(cl)
+	connectReady(hub, cl)
 
 	// Simulierter Agent: beantwortet jedes Kommando mit Echo-Daten.
 	err := hub.broker.Subscribe(wire.TopicCmd(server.AgentID), 99, func(_ *mqtt.Client, _ packets.Subscription, pk packets.Packet) {
@@ -188,7 +188,7 @@ func TestRPCRoundtrip(t *testing.T) {
 func TestConnCloseUnblocks(t *testing.T) {
 	hub, server, _ := newTestHub(t)
 	cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
-	hub.agentConnected(cl)
+	connectReady(hub, cl)
 
 	cancelSeen := make(chan struct{}, 1)
 	_ = hub.broker.Subscribe(wire.TopicCmd(server.AgentID), 99, func(_ *mqtt.Client, _ packets.Subscription, pk packets.Packet) {
@@ -235,7 +235,7 @@ func TestSilenceBoundGivesUpWithoutCancel(t *testing.T) {
 	hub, server, _ := newTestHub(t)
 	hub.WithMaxSilence(150 * time.Millisecond)
 	cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
-	hub.agentConnected(cl)
+	connectReady(hub, cl)
 
 	sent := make(chan wire.Command, 4)
 	_ = hub.broker.Subscribe(wire.TopicCmd(server.AgentID), 99, func(_ *mqtt.Client, _ packets.Subscription, pk packets.Packet) {
@@ -278,7 +278,7 @@ func nextCommand(t *testing.T, ch chan wire.Command) wire.Command {
 func TestDisconnectFailsPending(t *testing.T) {
 	hub, server, _ := newTestHub(t)
 	cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
-	hub.agentConnected(cl)
+	connectReady(hub, cl)
 
 	conn, err := hub.Conn(server)
 	if err != nil {
@@ -317,7 +317,7 @@ func TestDisconnectFailsSubsequentCommandFast(t *testing.T) {
 	// Ein hängendes Folge-Kommando würde bis zur Obergrenze warten - der Test
 	// muss trotzdem in Millisekunden zurückkehren.
 	cl := hub.broker.NewClient(nil, "test", server.AgentID, false)
-	hub.agentConnected(cl)
+	connectReady(hub, cl)
 
 	conn, err := hub.Conn(server)
 	if err != nil {

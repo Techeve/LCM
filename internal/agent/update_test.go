@@ -209,6 +209,67 @@ func TestGesundVorStabilitaetNichtEingetragen(t *testing.T) {
 	}
 }
 
+// Wer den Dienst beendet, löst keinen Absturz aus: Dieser Start zählt nicht,
+// frühere Abstürze schon. Einen Start ohne Startskript hat niemand gezählt.
+func TestGewolltesBeendenZaehltNichtAlsAbsturz(t *testing.T) {
+	for _, tc := range []struct {
+		name, guard, starts string
+		want                int
+	}{
+		{"erster Start", "1", "1\n", 0},
+		{"nach zwei Abstürzen", "1", "3\n", 2},
+		{"schon gesund", "1", "0\n", 0},
+		{"ohne Startskript", "", "2\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(guardEnv, tc.guard)
+			r := newHealthRig(t)
+			writeFile(t, r.c.update.path("starts"), tc.starts)
+			r.c.StopOnRequest()
+			if got := r.c.update.starts(); got != tc.want {
+				t.Errorf("starts = %d, erwartet %d", got, tc.want)
+			}
+			if !r.c.stopped() {
+				t.Error("der Agent läuft weiter")
+			}
+		})
+	}
+}
+
+// Scheitert ein Eintrag, etwa an einer vollen Platte, holt der Agent ihn nach.
+// Sonst fiele ein bewährtes Binary später auf das vorige zurück.
+func TestGesundHoltGescheiterteEintraegeNach(t *testing.T) {
+	// Ein Verzeichnis am Platz der temporären Datei lässt das Schreiben scheitern,
+	// auch als root.
+	for _, blocked := range []string{"starts.tmp", prevBinaryName + ".tmp"} {
+		t.Run(blocked, func(t *testing.T) {
+			r := newHealthRig(t)
+			writeFile(t, r.c.update.prevPath(), "binary-A")
+			writeFile(t, r.c.update.path("starts"), "2\n")
+			obstacle := r.c.update.path(blocked)
+			writeFile(t, filepath.Join(obstacle, "belegt"), "x")
+
+			go r.c.watchHealth()
+			r.c.health.markReady()
+			r.c.health.markStable()
+			time.Sleep(150 * time.Millisecond)
+			if got, _ := os.ReadFile(r.c.update.prevPath()); string(got) != "binary-A" {
+				t.Fatalf("rückfall = %q trotz Hindernis", got)
+			}
+			if err := os.RemoveAll(obstacle); err != nil {
+				t.Fatal(err)
+			}
+			waitState(t, "Kopie", func() bool {
+				b, _ := os.ReadFile(r.c.update.prevPath())
+				return string(b) == "binary-B"
+			})
+			if n := r.c.update.starts(); n != 0 {
+				t.Errorf("starts = %d", n)
+			}
+		})
+	}
+}
+
 // TestNichtBereitGibtAufWennLCMErreichbar: Ein unbewährtes Binary, das trotz
 // erreichbarem LCM nicht bereit wird, trägt „nicht bereit" ein und beendet sich.
 func TestNichtBereitGibtAufWennLCMErreichbar(t *testing.T) {

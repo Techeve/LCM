@@ -43,7 +43,11 @@ func probeCrowdSecLapi(baseURL, login, password string) *CrowdSecLapiStatus {
 		status.Message = fmt.Sprintf("interner fehler: %v", err)
 		return status
 	}
-	client := &http.Client{Timeout: crowdsecLapiHTTPTimeout}
+	client := &http.Client{
+		Timeout: crowdsecLapiHTTPTimeout,
+		// Bei 307 und 308 ginge das Passwort mit an das neue Ziel.
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Post(strings.TrimSuffix(baseURL, "/")+"/v1/watchers/login",
 		"application/json", bytes.NewReader(body))
 	if err != nil {
@@ -57,6 +61,8 @@ func probeCrowdSecLapi(baseURL, login, password string) *CrowdSecLapiStatus {
 	case resp.StatusCode == http.StatusOK:
 		status.Running = true
 		status.Message = "CrowdSec-LAPI erreichbar, Login OK"
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		status.Message = fmt.Sprintf("die Adresse leitet weiter (HTTP %d) - LCM folgt nicht, damit das Passwort nicht woanders landet. Trag die Zieladresse direkt ein", resp.StatusCode)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		// Erreichbar, aber die Zugangsdaten stimmen nicht (mehr) - für die
 		// verwalteten Server genauso ein Ausfall wie eine tote LAPI.

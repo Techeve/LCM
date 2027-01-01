@@ -1229,6 +1229,16 @@ firewall_close() {
     @@FW_FIREWALLD_CLOSE@@
 }
 
+# firewall-target <default|ACCEPT>: das Ziel der firewalld-Zone. ACCEPT ist der
+# Rueckweg, wenn LCM nach dem Zuruecksetzen nicht mehr hineinkommt.
+firewall_target() {
+    case "$1" in
+        default|ACCEPT) TARGET="$1" ;;
+        *) die "firewall-target default|ACCEPT" ;;
+    esac
+    @@FW_FIREWALLD_TARGET@@
+}
+
 # fail2ban-config <ip>...: LCMs fail2ban-Drop-in mit der Allowlist schreiben
 # und fail2ban neu laden. Die Rumpfe der Sicherheits-Tools kommen aus
 # securitytools.go und securitytools_manage.go.
@@ -1239,6 +1249,17 @@ fail2ban_config() {
         IGNORE="${IGNORE:+$IGNORE }$ip"
     done
     @@SEC_FAIL2BAN_CONFIG@@
+}
+
+# crowdsec-detach <url>...: bei der Ziel-Bereinigung den Zugang zu den genannten
+# CrowdSec-Zentralen entfernen; jede andere Installation bleibt.
+crowdsec_detach() {
+    LCM_LAPIS=""
+    for lapi in "$@"; do
+        valid_url "$lapi" || die "ungueltige lapi-url"
+        LCM_LAPIS="${LCM_LAPIS:+$LCM_LAPIS }$lapi"
+    done
+@@SEC_CROWDSEC_DETACH@@
 }
 
 # crowdsec-repo <deb|rpm>: das CrowdSec-Herstellerrepo einrichten.
@@ -1367,11 +1388,13 @@ case "$cmd" in
     firewall-status)   [ $# -eq 1 ] || die "firewall-status nftables|firewalld"; firewall_status "$@" ;;
     firewall-port)     [ $# -eq 3 ] || die "firewall-port allow|remove nftables|firewalld <port>"; firewall_port "$@" ;;
     firewall-close)    [ $# -eq 2 ] || die "firewall-close forward-port|source-port|protocol <eintrag>"; firewall_close "$@" ;;
+    firewall-target)   [ $# -eq 1 ] || die "firewall-target default|ACCEPT"; firewall_target "$@" ;;
     fail2ban-config)   [ $# -ge 1 ] || die "fail2ban-config <ip>..."; fail2ban_config "$@" ;;
     crowdsec-repo)     [ $# -eq 1 ] || die "crowdsec-repo deb|rpm"; crowdsec_repo "$@" ;;
     crowdsec-refresh)  [ $# -eq 0 ] || die "crowdsec-refresh"; crowdsec_refresh ;;
     crowdsec-collections) [ $# -ge 1 ] || die "crowdsec-collections <name>..."; crowdsec_collections "$@" ;;
     crowdsec-configure) [ $# -ge 6 ] || die "crowdsec-configure <modus> <url|-> <login|-> - - <ip>... (geheimnis auf stdin)"; crowdsec_configure "$@" ;;
+    crowdsec-detach)   [ $# -ge 1 ] || die "crowdsec-detach <url>..."; crowdsec_detach "$@" ;;
     crowdsec-lapi-url) [ $# -eq 0 ] || die "crowdsec-lapi-url"; crowdsec_lapi_url ;;
     security-service)  [ $# -eq 2 ] || die "security-service fail2ban|crowdsec <aktion>"; security_service "$@" ;;
     security-purge)    [ $# -eq 1 ] || die "security-purge fail2ban|crowdsec"; security_purge "$@" ;;

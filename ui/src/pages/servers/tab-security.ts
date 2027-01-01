@@ -128,7 +128,7 @@ export class SrvSecurity extends SrvTab {
     if (!s.firewallActive || s.proxmox || s.openings.every((o) => o.ssh)) return nothing;
     return html`<lcm-notice
       class="extra"
-      tone="warn"
+      tone=${s.openings.some((o) => o.kind === 'target') ? 'crit' : 'warn'}
       heading=${t('serverSecurity.firewall.openings.title')}
       action-label=${this.canWrite ? t('serverSecurity.firewall.openings.view') : ''}
       @lcm-action=${() => router.setQuery({ modal: 'firewall' })}

@@ -3,8 +3,11 @@ package services
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +40,9 @@ var (
 	// denselben Namen. Der Fehler kommt als *PublicHostConflict.
 	ErrPublicHostConflict = fmt.Errorf("%w: zwei Dienste haben denselben namen", ErrSettingInvalid)
 	// ErrBackupDirInvalid: das Backup-Verzeichnis ist unbrauchbar.
+	// ErrAgentSourcesInvalid: keine Liste von Hostnamen, je Zeile einer.
+	ErrAgentSourcesInvalid = fmt.Errorf("%w: ungültige agent-quelle", ErrSettingInvalid)
+
 	ErrBackupDirInvalid = fmt.Errorf("%w: ungültiges backup-verzeichnis", ErrSettingInvalid)
 )
 
@@ -61,6 +67,54 @@ func validateRange(v, min, max int, field string) error {
 // Query, kein Fragment und KEINE eingebetteten Zugangsdaten (ein
 // "https://opfer.de@angreifer.tld" würde sonst beim Klick auf angreifer.tld
 // landen). Leer = nicht gesetzt (zulässig, siehe LinkBaseURL).
+// maxAgentSources begrenzt die freigegebenen Agent-Quellen.
+const maxAgentSources = 20
+
+// reHostName ist ein Hostname oder eine IPv4-Adresse, klein geschrieben.
+var reHostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+// normalizeAgentPackageSources prüft die freigegebenen Agent-Quellen: je Zeile
+// ein Hostname oder eine IP-Adresse, ohne Schema, Port und Pfad.
+func normalizeAgentPackageSources(raw string) (string, error) {
+	var hosts []string
+	for _, line := range strings.Split(raw, "\n") {
+		host := strings.ToLower(strings.TrimSpace(line))
+		if host == "" || slices.Contains(hosts, host) {
+			continue
+		}
+		ip, ipErr := netip.ParseAddr(host)
+		if len(host) > 253 || (!reHostName.MatchString(host) && (ipErr != nil || ip.Zone() != "")) {
+			return "", fmt.Errorf("%w: %q ist kein hostname", ErrAgentSourcesInvalid, host)
+		}
+		hosts = append(hosts, host)
+	}
+	if len(hosts) > maxAgentSources {
+		return "", fmt.Errorf("%w: höchstens %d", ErrAgentSourcesInvalid, maxAgentSources)
+	}
+	return strings.Join(hosts, "\n"), nil
+}
+
+// AgentSourceHosts nennt die freigegebenen Agent-Quellen und die APT-Caches.
+func (s *SettingsService) AgentSourceHosts() AgentSourceHosts {
+	var hosts AgentSourceHosts
+	if st, err := s.settings.Get(); err == nil {
+		hosts.Mirrors = strings.Fields(st.AgentPackageSources)
+	}
+	if s.aptCaches == nil {
+		return hosts
+	}
+	caches, err := s.aptCaches.List()
+	if err != nil {
+		return hosts
+	}
+	for _, c := range caches {
+		if u, err := url.Parse(c.URL); err == nil && u.Host != "" {
+			hosts.Caches = append(hosts.Caches, u.Host)
+		}
+	}
+	return hosts
+}
+
 func normalizePublicBaseURL(raw string) (string, error) {
 	return normalizePublicURL(raw, ErrPublicBaseURLInvalid)
 }

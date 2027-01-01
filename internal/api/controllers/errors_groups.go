@@ -51,6 +51,7 @@ var groupErrors = []sentinelCode{
 	{services.ErrInvalidDNSTestDomain, errInvalidDNSTestDomain},
 	{services.ErrInvalidAptCacheChoice, errInvalidAptCacheChoice},
 	{services.ErrInvalidDockerScope, errInvalidDockerScope},
+	{services.ErrInvalidPruneVariant, errDockerPruneVariant},
 	{services.ErrRuleOrderInvalid, errRuleOrderInvalid},
 	{services.ErrNoPackages, errNoPackages},
 	{services.ErrInvalidPackage, errInvalidPackage},

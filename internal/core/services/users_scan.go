@@ -28,7 +28,8 @@ TODAY=$(( $(date +%s) / 86400 ))
 { getent passwd 2>/dev/null || cat /etc/passwd; } | while IFS=: read -r name _ uid _ _ home shell; do
   case "$uid" in ''|*[!0-9]*) continue ;; esac
   [ "$uid" -eq 0 ] || [ "$uid" -ge "$UM" ] || continue
-  [ "$uid" -ge 65534 ] && continue
+  # nur nobody und 65535 (-1 bei 16 Bit); Verzeichnisdienste vergeben hoehere UIDs
+  case "$uid" in 65534|65535) continue ;; esac
   case "$shell" in ''|*/nologin|*/false|*/sync|*/shutdown|*/halt) continue ;; esac
   if [ -r /etc/shadow ]; then
     sh=$(awk -F: -v u="$name" '$1==u{print $2 "|" $8; exit}' /etc/shadow 2>/dev/null)

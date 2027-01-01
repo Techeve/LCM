@@ -607,7 +607,9 @@ the next scheduled sync would remain usable until then.
 The **Users** tab on the server detail page shows the **actual state** of the
 target system: every account that can sign in via SSH or shell. System
 accounts (UID below `UID_MIN`, `nologin`/`false` shell) are hidden; `root` is
-shown on purpose. Data is collected during the full scan ("Refresh all",
+shown on purpose. Accounts from a directory service (LDAP, AD via SSSD) only
+appear if the server lists them with `getent passwd`. Data is collected during
+the full scan ("Refresh all",
 system sync) and on demand ("Re-read").
 
 Per account you see:

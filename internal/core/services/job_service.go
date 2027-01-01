@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -642,6 +643,17 @@ func (s *JobService) complete(job *domain.Job, output string, exitCode *int, run
 	s.reportOutcome(JobOutcome{Job: job, Skipped: skipped})
 }
 
+// AppendNote hängt einem beendeten Job einen Hinweis an, etwa zu einem Schritt,
+// den LCM erst danach ausführt.
+func (s *JobService) AppendNote(jobID, note string) error {
+	job, err := s.jobs.FindByID(repositories.ScopeAll(), jobID)
+	if err != nil {
+		return err
+	}
+	job.Output += "\n" + redactSecrets(note)
+	return s.jobs.Update(job)
+}
+
 // reportOutcome meldet das Ergebnis an den Abonnenten, falls es einen gibt.
 func (s *JobService) reportOutcome(o JobOutcome) {
 	if s.onOutcome != nil {
@@ -803,6 +815,7 @@ func (s *JobService) abort(job *domain.Job, actor, reason string) (*domain.Job, 
 	// damit sofort mit Transportfehler zurück, die Goroutine endet sauber.
 	for _, c := range closers {
 		_ = c.Close()
+		appendAbortReport(job, c)
 	}
 
 	wasRunning := job.Status == domain.JobStatusRunning
@@ -832,6 +845,44 @@ func (s *JobService) abort(job *domain.Job, actor, reason string) (*domain.Job, 
 	s.publishFinished(job, wasRunning)
 	s.releaseServer(job)
 	return job, nil
+}
+
+// abortWait ist der Closer für Arbeit, die sich nicht mitten im Aufruf
+// abschneiden lässt: Close bricht ctx ab und wartet, bis die Arbeit working
+// wieder freigibt. Erst dann gibt abort() den Server frei. report schreibt
+// die Arbeit vor dem Freigeben, abort() hängt ihn ans Protokoll.
+type abortWait struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	working sync.Mutex
+	report  string
+}
+
+func newAbortWait() *abortWait {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &abortWait{ctx: ctx, cancel: cancel}
+}
+
+// Close erfüllt io.Closer.
+func (a *abortWait) Close() error {
+	a.cancel()
+	a.working.Lock()
+	defer a.working.Unlock()
+	return nil
+}
+
+// appendAbortReport hängt an, wie weit die Arbeit beim Abbruch war.
+func appendAbortReport(job *domain.Job, closer io.Closer) {
+	wait, ok := closer.(*abortWait)
+	if !ok {
+		return
+	}
+	wait.working.Lock()
+	defer wait.working.Unlock()
+	if job.Output != "" && wait.report != "" {
+		job.Output += "\n"
+	}
+	job.Output += redactSecrets(wait.report)
 }
 
 // removeFromQueue nimmt einen wartenden Job aus der Schlange seines Servers -

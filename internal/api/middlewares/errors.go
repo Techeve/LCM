@@ -7,6 +7,7 @@ import "LCM/internal/api/apierr"
 var (
 	errMCPKeyOnREST    = apierr.Define(403, "auth.mcp_key_not_allowed", "the MCP API key is only valid for the MCP interface, not for the REST API")
 	errKeyReadOnly     = apierr.Define(403, "auth.key_read_only", "the API key has read-only scope")
+	errKeyNoBackup     = apierr.Define(403, "auth.key_read_only_backup", "a read-only API key cannot download backups")
 	errPasswordChange  = apierr.Define(403, "auth.password_change_required", "the password must be changed first, the account is locked until then")
 	errTOTPSetupNeeded = apierr.Define(403, "auth.totp_setup_required", "two-factor authentication is mandatory for this role and must be set up first")
 	errIPDenied        = apierr.Define(403, "access.ip_denied", "access denied")

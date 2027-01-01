@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -61,5 +63,27 @@ func TestProbeCrowdSecLapiWrongService(t *testing.T) {
 	st := probeCrowdSecLapi(srv.URL, "a", "b")
 	if !st.Reachable || st.Running {
 		t.Errorf("fremder Dienst: erreichbar-aber-nicht-running erwartet, bekam %+v", st)
+	}
+}
+
+// TestProbeCrowdSecLapiFolgtKeinerWeiterleitung: Bei 307 und 308 trüge der
+// Client das Passwort an das neue Ziel.
+func TestProbeCrowdSecLapiFolgtKeinerWeiterleitung(t *testing.T) {
+	var reached atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		reached.Add(1)
+	}))
+	defer target.Close()
+
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := httptest.NewServer(http.RedirectHandler(target.URL, code))
+		st := probeCrowdSecLapi(srv.URL, "lcm-managed", "geheim")
+		srv.Close()
+		if !st.Reachable || st.Running || st.HTTPStatus != code || !strings.Contains(st.Message, "leitet") {
+			t.Errorf("HTTP %d: abgelehnte Weiterleitung erwartet, bekam %+v", code, st)
+		}
+	}
+	if n := reached.Load(); n != 0 {
+		t.Errorf("%d Anfragen am Ziel der Weiterleitung", n)
 	}
 }

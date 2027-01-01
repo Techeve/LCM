@@ -36,3 +36,19 @@ func TestReadIgnoriertKaputteDatei(t *testing.T) {
 		}
 	}
 }
+
+// Die Rechteprüfung verlangt 0640 im Datenverzeichnis und meldete sonst bei
+// jedem Start eine Korrektur.
+func TestWriteSetztDieErwartetenRechte(t *testing.T) {
+	dir := t.TempDir()
+	if err := Write(dir, 9310); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("rechte %o, erwartet 640", got)
+	}
+}

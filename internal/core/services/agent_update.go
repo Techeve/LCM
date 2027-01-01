@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,8 +33,9 @@ import (
 //
 //  1. Paketlisten erneuern und die Versionen lesen, die die Quellen des Servers
 //     führen (unter apt: apt-cache madison lcm-agent).
-//  2. Zielversion wählen. Steht der Agent schon darauf oder gibt es nichts
-//     Neueres: Job endet ohne Änderung.
+//  2. Zielversion wählen, nur aus der Techeve-Quelle oder einem freigegebenen
+//     Spiegel (siehe agent_sources.go). Steht der Agent schon darauf oder gibt
+//     es nichts Neueres: Job endet ohne Änderung.
 //  3. Genau diese Version installieren, unter apt `apt-get install
 //     lcm-agent=<Version>` unter dem Sperren-Vorspann (lcm_apt).
 //     Die Paketquelle des Agents ist auf jedem Server die Community-Quelle (die
@@ -71,6 +73,11 @@ var (
 	AgentUpdateMaxWait = 45 * time.Minute
 	// AgentUpdatePoll ist der Abstand der Nachfragen.
 	AgentUpdatePoll = 2 * time.Second
+	// AgentUpdateSwitchQuiet ist die Ruhe, die der Agent vor dem Wechsel auf das
+	// neue Programm abwartet (switchQuiet in internal/agent/switch.go). Einen
+	// Rollback, den dieser Versuch auslöst, kann er also frühestens so lange nach
+	// der Installation melden.
+	AgentUpdateSwitchQuiet = 30 * time.Second
 )
 
 // AgentUpdatePlan sagt, was ein Agent-Update auf diesem Server täte.
@@ -78,7 +85,7 @@ type AgentUpdatePlan struct {
 	// Action ist update, current, newer, none oder unsupported.
 	Action string `json:"action"`
 	// Reason nennt bei unsupported und none den Grund als Kennung: no_manager,
-	// not_packaged, no_version, unknown_lcm_version.
+	// not_packaged, no_version, unknown_lcm_version, foreign_source.
 	Reason        string   `json:"reason,omitempty"`
 	Installed     string   `json:"installed"`
 	Target        string   `json:"target,omitempty"`
@@ -86,6 +93,9 @@ type AgentUpdatePlan struct {
 	Available     []string `json:"available"`
 	// Warnings sind Hinweise, die den Lauf nicht verhindern (Kennungen).
 	Warnings []string `json:"warnings,omitempty"`
+	// ForeignSources nennt bei foreign_source die fremden Paketquellen.
+	ForeignSources []string `json:"foreign_sources,omitempty"`
+	blockedVersion string
 }
 
 // Aktionen und Gründe des Plans.
@@ -96,6 +106,7 @@ const (
 	agentReasonNotPackaged    = "not_packaged"
 	agentReasonNoVersion      = "no_version"
 	agentReasonUnknownVersion = "unknown_lcm_version"
+	agentReasonForeignSource  = "foreign_source"
 )
 
 // agentVersionsScript liest, was auf dem Server installiert und zu haben ist.
@@ -153,12 +164,22 @@ func agentInstallScript(ver string) string {
 type agentVersions struct {
 	Installed      string
 	Available      []string
-	Sources        map[string]string // Version → „Quelle Suite/Komponente“ (nur für das Protokoll)
-	NoManager      bool              // apt-get/dpkg (oder dnf, zypper, apk, pacman) fehlt auf dem Server
+	Origins        map[string][]string // Version → Quellen, wie die Paketverwaltung sie nennt
+	RepoURLs       map[string][]string // dnf/zypper: Kennung bzw. Name einer Quelle → Adressen
+	NoManager      bool                // apt-get/dpkg (oder dnf, zypper, apk, pacman) fehlt auf dem Server
 	NotPackaged    bool
 	RefreshFailed  bool
 	EnterprisePin  bool
 	refreshExitRaw string
+
+	// Herkunft, gefüllt von judgeAgentSources: Available führt danach nur noch
+	// erlaubte Versionen, Listed alle.
+	Family        string
+	Listed        []string
+	Allowed       map[string][]string // Version → erlaubte Quellen
+	Foreign       map[string][]string // Version → fremde Quellen samt Adresse
+	ForeignRepos  []string            // fremde Quellen, die lcm-agent führen
+	UnknownSource bool
 }
 
 // parseAgentVersions liest die Marken und die Liste der Quellen: unter apt die
@@ -166,17 +187,19 @@ type agentVersions struct {
 // Versionen stehen danach in der Schreibweise von apt (agentCanonVersion).
 func parseAgentVersions(mgr, out string) agentVersions {
 	family := pkgFamily(mgr)
-	v := agentVersions{Sources: map[string]string{}}
+	v := agentVersions{Origins: map[string][]string{}, RepoURLs: map[string][]string{}}
 	inList := false
 	var listed []string
-	seen := map[string]bool{}
 	add := func(ver, source string) {
-		if ver == "" || seen[ver] || !rePackageVersion.MatchString(ver) {
+		if ver == "" || !rePackageVersion.MatchString(ver) {
 			return
 		}
-		seen[ver] = true
-		v.Available = append(v.Available, ver)
-		v.Sources[ver] = source
+		if _, seen := v.Origins[ver]; !seen {
+			v.Available = append(v.Available, ver)
+		}
+		if !slices.Contains(v.Origins[ver], source) {
+			v.Origins[ver] = append(v.Origins[ver], source)
+		}
 	}
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
@@ -194,6 +217,8 @@ func parseAgentVersions(mgr, out string) agentVersions {
 			v.Installed = agentCanonVersion(family, strings.TrimPrefix(line, agentMarkInstalled))
 		case line == agentMarkVersions:
 			inList = true
+		case strings.HasPrefix(line, agentMarkRepo+"\t") || strings.HasPrefix(line, agentMarkZyppRepo):
+			v.addRepoLine(line)
 		case inList && family == pkgApt:
 			parts := strings.Split(line, "|")
 			if len(parts) >= 3 && strings.TrimSpace(parts[0]) == agentPackage {
@@ -253,6 +278,16 @@ type agentUpdateOptions struct {
 	Limit string
 }
 
+// foundAgentVersions wertet die Versionsliste aus und lässt nur erlaubte
+// Quellen zählen.
+func (s *ServerService) foundAgentVersions(mgr, out string) agentVersions {
+	var hosts AgentSourceHosts
+	if s.agentSourceHosts != nil {
+		hosts = s.agentSourceHosts()
+	}
+	return judgeAgentSources(mgr, parseAgentVersions(mgr, out), hosts)
+}
+
 // AgentUpdatePlan liest live vom Server, was ein Update täte (nur lesend, ohne
 // die Paketlisten zu erneuern - der Job selbst erneuert sie und kann deshalb
 // eine neuere Version finden).
@@ -280,7 +315,7 @@ func (s *ServerService) AgentUpdatePlan(scope repositories.AccessScope, id uint)
 	if code != 0 {
 		return nil, fmt.Errorf("versionsabfrage endete mit exit-code %d", code)
 	}
-	plan := planAgentUpdate(parseAgentVersions(server.PackageManager, out), "")
+	plan := planAgentFromSources(s.foundAgentVersions(server.PackageManager, out), "")
 	return &plan, nil
 }
 
@@ -345,8 +380,8 @@ func (s *ServerService) runAgentUpdateJob(job *domain.Job, server *domain.Server
 		finish(code, orExit(runErr, code, "versionsabfrage"))
 		return
 	}
-	found := parseAgentVersions(server.PackageManager, out)
-	plan := planAgentUpdate(found, opts.Limit)
+	found := s.foundAgentVersions(server.PackageManager, out)
+	plan := planAgentFromSources(found, opts.Limit)
 	describeAgentPlan(&log, found, plan, opts.Limit)
 
 	switch agentcaps.Action(plan.Action) {
@@ -362,6 +397,10 @@ func (s *ServerService) runAgentUpdateJob(job *domain.Job, server *domain.Server
 		return
 	case agentcaps.ActionNone:
 		_ = conn.Close()
+		if plan.Reason == agentReasonForeignSource {
+			finish(1, errors.New(foreignSourceMessage(plan)))
+			return
+		}
 		finish(1, errors.New(noVersionMessage(plan)))
 		return
 	}
@@ -371,21 +410,27 @@ func (s *ServerService) runAgentUpdateJob(job *domain.Job, server *domain.Server
 		return
 	}
 
-	installScript, err := agentInstallScriptFor(server.PackageManager, plan.Target)
+	installScript, err := agentInstallFrom(server.PackageManager, found, plan.Target)
 	if err != nil {
 		_ = conn.Close()
 		finish(1, err)
 		return
 	}
 	say("Installiere lcm-agent %s (bisher %s) ...", plan.Target, plan.Installed)
-	// Ein neuer Versuch: Ein alter Rollback-Befund gilt ab hier nicht mehr, sonst
-	// läse das Warten unten ihn als Scheitern dieses Versuchs.
-	if err := s.servers.UpdateFields(server.ID, map[string]any{"agent_rollback": "", "agent_rollback_reason": ""}); err != nil {
+	hadRollback, err := s.resetAgentRollback(server.ID)
+	if err != nil {
+		_ = conn.Close()
 		finish(1, fmt.Errorf("rollback-befund nicht zurückgesetzt: %w", err))
 		return
 	}
 	started := time.Now()
 	installOut, installCode, installErr := conn.Run(privRun(server, installScript))
+	// Lief der Agent schon vorher auf dem vorigen Programm, meldet er das bei jeder
+	// neuen Verbindung wieder, auch während und kurz nach der Installation.
+	rollbackAfter := time.Now()
+	if hadRollback {
+		rollbackAfter = rollbackAfter.Add(AgentUpdateSwitchQuiet)
+	}
 	// Vor dem Warten schließen: Der Agent wechselt jetzt sein Binary, die
 	// Verbindung bricht dabei kurz ab, und der Ausführungs-Platz des Servers soll
 	// für die Prüfung danach frei sein.
@@ -404,10 +449,10 @@ func (s *ServerService) runAgentUpdateJob(job *domain.Job, server *domain.Server
 	}
 	say("Installiert. Der Agent wechselt auf das neue Programm, sobald er nichts mehr zu tun hat.")
 
-	if err := s.awaitAgentVersion(job, server, plan.Target, started, &log); err != nil {
+	if err := s.awaitAgentVersion(job, server, plan.Target, started, rollbackAfter, &log); err != nil {
 		var rolled *agentRolledBackError
 		if errors.As(err, &rolled) {
-			s.realignAgentPackage(server, rolled.running, found.Available, &log)
+			s.realignAgentPackage(server, rolled.running, found, &log)
 		}
 		finish(1, err)
 		return
@@ -419,6 +464,17 @@ func (s *ServerService) runAgentUpdateJob(job *domain.Job, server *domain.Server
 	}
 	say("Der Agent läuft mit %s und antwortet auf Kommandos.", plan.Target)
 	finish(0, nil)
+}
+
+// resetAgentRollback leert den Rollback-Befund für einen neuen Versuch, sonst läse
+// das Warten ihn als dessen Scheitern. Meldet, ob es einen gab.
+func (s *ServerService) resetAgentRollback(serverID uint) (bool, error) {
+	server, err := s.servers.FindByID(repositories.ScopeAll(), serverID)
+	if err != nil {
+		return false, err
+	}
+	err = s.servers.UpdateFields(serverID, map[string]any{"agent_rollback": "", "agent_rollback_reason": ""})
+	return server.AgentRollback != "", err
 }
 
 // orExit macht aus Fehler oder Exit-Code den Fehler des Jobs.
@@ -471,11 +527,20 @@ func describeAgentPlan(log *strings.Builder, found agentVersions, plan AgentUpda
 	if found.EnterprisePin {
 		log.WriteString("Hinweis: Auf diesem Server sperrt die Enterprise-Vorrang-Regel auch lcm-agent (ältere Einrichtung) - das Update kann scheitern.\n")
 	}
-	if len(found.Available) == 0 {
+	if len(found.Listed) == 0 {
 		log.WriteString("Verfügbar: nichts - keine Paketquelle des Servers führt lcm-agent.\n")
 	}
-	for _, v := range found.Available {
-		fmt.Fprintf(log, "Verfügbar: %s (%s)\n", v, found.Sources[v])
+	for _, v := range found.Listed {
+		note := ""
+		if !slices.Contains(found.Available, v) {
+			note = " - fremde Quelle, zählt nicht"
+		} else if len(found.Foreign[v]) > 0 {
+			note = " - auch in einer fremden Quelle: " + strings.Join(found.Foreign[v], ", ")
+		}
+		fmt.Fprintf(log, "Verfügbar: %s (%s)%s\n", v, found.sourceText(v), note)
+	}
+	if found.UnknownSource {
+		log.WriteString("Hinweis: Woher lcm-agent kommt, ließ sich nicht bei jeder Quelle feststellen - diese zählen wie bisher.\n")
 	}
 	if plan.Target != "" {
 		fmt.Fprintf(log, "Zielversion: %s\n", plan.Target)
@@ -503,10 +568,10 @@ func unsupportedMessage(plan AgentUpdatePlan) string {
 	return "der Agent ist auf diesem Server nicht als Paket installiert (z. B. von Hand kopiert) - er lässt sich nicht über die Paketverwaltung aktualisieren"
 }
 
-// awaitAgentVersion wartet, bis sich der Agent mit der Zielversion zurückmeldet.
-// Meldet er stattdessen einen Rollback, scheitert das Update mit genau dieser
-// Aussage; kommt nichts, mit der Zeitüberschreitung.
-func (s *ServerService) awaitAgentVersion(job *domain.Job, server *domain.Server, target string, started time.Time, log *strings.Builder) error {
+// awaitAgentVersion wartet, bis sich der Agent nach started mit der Zielversion
+// zurückmeldet. Meldet er stattdessen nach rollbackAfter einen Rollback, scheitert
+// das Update mit genau dieser Aussage; kommt nichts, mit der Zeitüberschreitung.
+func (s *ServerService) awaitAgentVersion(job *domain.Job, server *domain.Server, target string, started, rollbackAfter time.Time, log *strings.Builder) error {
 	deadline := time.Now().Add(AgentUpdateMaxWait)
 	for {
 		s.jobs.MarkActivity(job.ID)
@@ -516,7 +581,7 @@ func (s *ServerService) awaitAgentVersion(job *domain.Job, server *domain.Server
 			case agentcaps.SameVersion(fresh.AgentVersion, target):
 				fmt.Fprintf(log, "Der Agent hat sich mit %s zurückgemeldet.\n", fresh.AgentVersion)
 				return nil
-			case fresh.AgentRollback != "":
+			case fresh.AgentRollback != "" && fresh.AgentReportedAt.After(rollbackAfter):
 				why := rollbackReasonText(fresh.AgentRollbackReason)
 				fmt.Fprintf(log, "Der Agent hat sich mit %s zurückgemeldet und meldet einen Rollback: Version %s %s, er läuft wieder auf dem vorigen Programm.\n",
 					fresh.AgentVersion, fresh.AgentRollback, why)
@@ -546,9 +611,9 @@ func (e *agentRolledBackError) Error() string {
 // Sperre auf sie, und ein neuer Versuch hielte den Agent für aktuell. Steht die Version nicht
 // mehr in der Quelle, bleibt der Paketstand, wie er ist (der Agent läuft
 // trotzdem, nur ein neuer Versuch braucht dann eine neuere Version).
-func (s *ServerService) realignAgentPackage(server *domain.Server, running string, available []string, log *strings.Builder) {
+func (s *ServerService) realignAgentPackage(server *domain.Server, running string, found agentVersions, log *strings.Builder) {
 	target := ""
-	for _, v := range available {
+	for _, v := range found.Available {
 		if agentcaps.SameVersion(v, running) {
 			target = v
 		}
@@ -565,7 +630,7 @@ func (s *ServerService) realignAgentPackage(server *domain.Server, running strin
 	}
 	// Die laufende Version meldet der Agent selbst: Das Skript nimmt nur eine
 	// gültige Paketversion an.
-	script, err := agentInstallScriptFor(server.PackageManager, target)
+	script, err := agentInstallFrom(server.PackageManager, found, target)
 	if err != nil {
 		fmt.Fprintf(log, "Nicht möglich: %v - der Paketstand bleibt, wie er ist.\n", err)
 		return

@@ -119,8 +119,7 @@ func (c *Client) confirmHealthy() {
 	if !c.sleep(c.timing.StableAfter) {
 		return
 	}
-	if err := c.update.healthy(c.asPrev); err != nil {
-		c.log.Warn("health state could not be written", "error", err)
+	if !c.untilWritten("health state could not be written", func() error { return c.update.healthy(c.asPrev) }) {
 		return
 	}
 	select {
@@ -133,14 +132,44 @@ func (c *Client) confirmHealthy() {
 	if c.asPrev || !c.packagedRun() {
 		return
 	}
-	copied, err := c.update.savePrev(c.selfBinary)
-	if err != nil {
-		c.log.Warn("this binary could not be kept as the way back", "error", err)
-		return
-	}
+	copied := false
+	c.untilWritten("this binary could not be kept as the way back", func() (err error) {
+		copied, err = c.update.savePrev(c.selfBinary)
+		return err
+	})
 	if copied {
 		c.log.Info("agent healthy - this binary is now the way back for the next update", "version", c.version)
 	}
+}
+
+// untilWritten wiederholt write alle HealthWait, bis es gelingt: Eine volle
+// Platte wird wieder frei, und ohne den Eintrag fiele ein bewährtes Binary auf
+// das vorige zurück. Nur der erste Fehler kommt ins Protokoll. false: Der Agent
+// endet vorher.
+func (c *Client) untilWritten(problem string, write func() error) bool {
+	for first := true; ; first = false {
+		err := write()
+		if err == nil {
+			return true
+		}
+		if first {
+			c.log.Warn(problem+" - trying again", "every", c.timing.HealthWait.String(), "error", err)
+		}
+		if !c.sleep(c.timing.HealthWait) {
+			return false
+		}
+	}
+}
+
+// StopOnRequest beendet den Agent, weil es jemand verlangt hat (systemctl stop
+// oder restart, Herunterfahren). Dieser Start zählt nicht als Absturz.
+func (c *Client) StopOnRequest() {
+	if os.Getenv(guardEnv) != "" {
+		if err := c.update.forgetStart(); err != nil {
+			c.log.Warn("start counter could not be written", "error", err)
+		}
+	}
+	c.Stop()
 }
 
 // blamesBinary: Das Ausbleiben der Bereitschaft geht auf das Binary zurück -

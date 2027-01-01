@@ -3,6 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -291,4 +293,38 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("Bedingung wurde nie erfüllt")
+}
+
+// TestTrennenDurchLCMSagtDassDasKommandoWeiterlaeuft: Trennt LCM wegen eines
+// Befehls des Admins, hält es das Kommando nicht an. Der Fehler nennt den Grund
+// und dass es weiterlaufen kann, die Kennung bleibt für den Nachtrag stehen.
+func TestTrennenDurchLCMSagtDassDasKommandoWeiterlaeuft(t *testing.T) {
+	cases := []struct {
+		name, reason string
+		cut          func(*Hub, string)
+	}{
+		{"neues Token", "Token erneuert", func(h *Hub, id string) { h.DisconnectForNewToken(id) }},
+		{"Netzliste", "erlaubten Netzen", func(h *Hub, id string) { h.DisconnectForNetwork(id) }},
+		{"Zugang aus", "ausgeschaltet", func(h *Hub, _ string) { h.SetAccepting(false) }},
+	}
+	for _, tc := range cases {
+		for _, jobs := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, Agent mit Jobs %v", tc.name, jobs), func(t *testing.T) {
+				tracker := &fakeTracker{}
+				hub, server, _ := newTestHubWith(t, func(h *Hub) { h.WithJobTracker(tracker) })
+				a := newJobsAgent(t, hub, server.AgentID, jobs)
+				done, _ := trackedCall(t, hub, server, a, "job-cut")
+
+				tc.cut(hub, server.AgentID)
+
+				r := requireOutcome(t, done)
+				if r.err == nil || !strings.Contains(r.err.Error(), tc.reason) || !strings.Contains(r.err.Error(), "weiterlaufen") {
+					t.Fatalf("err = %v", r.err)
+				}
+				if _, finished, _ := tracker.snapshot(); len(finished) != 0 {
+					t.Errorf("CommandDone gemeldet: %v", finished)
+				}
+			})
+		}
+	}
 }

@@ -484,6 +484,13 @@ func (s *GroupService) DefineRule(scope repositories.AccessScope, groupID uint, 
 		}
 		command = strings.TrimSpace(command)
 	}
+	// Aufräumen: die Variante (leer = alle ungenutzten Images).
+	if ruleType == domain.RuleTypeDockerPrune {
+		command = strings.TrimSpace(command)
+		if !validPruneVariant(command) {
+			return nil, ErrInvalidPruneVariant
+		}
+	}
 	// DNS-Test: optionale eigene Domains statt derer aus den Einstellungen.
 	if ruleType == domain.RuleTypeDNSTest {
 		normalized, err := normalizeDNSTestDomains(command)
@@ -560,6 +567,11 @@ func (s *GroupService) UpdateRule(scope repositories.AccessScope, id uint, name,
 				return nil, ErrInvalidDockerScope
 			}
 			command = strings.TrimSpace(command)
+		}
+		if rule.Type == domain.RuleTypeDockerPrune {
+			if command, err = changedPruneVariant(rule.Command, command); err != nil {
+				return nil, err
+			}
 		}
 		if rule.Type == domain.RuleTypeDNSTest {
 			if command, err = normalizeDNSTestDomains(command); err != nil {
@@ -701,7 +713,7 @@ func ruleTypeUsesCommand(t string) bool {
 	case domain.RuleTypePackages, domain.RuleTypeScript, domain.RuleTypeCustom, domain.RuleTypeFirewall,
 		domain.RuleTypeDNSTest, domain.RuleTypeAptProxy:
 		return true
-	case domain.RuleTypeDockerComposeUpdate, domain.RuleTypeDockerContainerUpdate:
+	case domain.RuleTypeDockerPrune, domain.RuleTypeDockerComposeUpdate, domain.RuleTypeDockerContainerUpdate:
 		return true
 	}
 	return false

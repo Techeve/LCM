@@ -20,12 +20,18 @@ import (
 // rhsmStatusScript meldet den Registrierungsstand in einem Wort.
 //
 // Zwei Wege, weil der erste Root braucht: `subscription-manager status` ist
-// die verlässliche Auskunft; wo sie nicht läuft, bleibt das Consumer-
-// Zertifikat, das es nur bei einer Registrierung gibt.
+// die verlässliche Auskunft, auf Englisch erfragt, weil die Statuszeile sonst
+// übersetzt ist. Ohne Root läuft sie nicht, dann bleibt das Consumer-Zertifikat.
+// Es belegt nur die Registrierung: Liefert der Befehl als root keine lesbare
+// Zeile, schweigt das Skript, und der Stand bleibt unbekannt.
 const rhsmStatusScript = `command -v subscription-manager >/dev/null 2>&1 || exit 0
-out=$(subscription-manager status 2>/dev/null | grep -i '^Overall Status:')
+out=$(LC_ALL=C LANGUAGE=C subscription-manager status 2>/dev/null | grep -i '^Overall Status:')
 if [ -n "$out" ]; then printf '%s\n' "$out"; exit 0; fi
-[ -s /etc/pki/consumer/cert.pem ] && echo 'Overall Status: Current' || echo 'Overall Status: Not registered'
+if [ ! -s /etc/pki/consumer/cert.pem ]; then
+  echo 'Overall Status: Not registered'
+elif [ "$(id -u)" != 0 ]; then
+  echo 'Overall Status: Current'
+fi
 `
 
 // parseRHSMStatus übersetzt die Ausgabe in einen der RHSM-Zustände.

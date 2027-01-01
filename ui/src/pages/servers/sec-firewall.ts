@@ -337,6 +337,8 @@ export class SrvFirewall extends LitElement {
   #renderOpening(opening: FirewallOpening): TemplateResult {
     const text = openingText(opening);
     if (opening.ssh) return html`<li><span>${text}</span><span class="muted">${t('serverSecurity.firewall.openings.locked')}</span></li>`;
+    // Das Ziel der Zone wird nicht entfernt, sondern zurückgestellt.
+    const target = opening.kind === 'target';
     return html`<li>
       <span>${text}</span>
       <lcm-set-action
@@ -345,9 +347,9 @@ export class SrvFirewall extends LitElement {
         server-id=${this.serverId}
         server-name=${this.serverName}
         action="firewall-close"
-        label=${t('serverSecurity.firewall.openings.remove')}
-        help=${t('serverSecurity.firewall.openings.removeHelp')}
-        heading=${t('serverSecurity.firewall.openings.confirm', { name: this.serverName })}
+        label=${t(target ? 'serverSecurity.firewall.openings.reset' : 'serverSecurity.firewall.openings.remove')}
+        help=${t(target ? 'serverSecurity.firewall.openings.resetHelp' : 'serverSecurity.firewall.openings.removeHelp')}
+        heading=${t(target ? 'serverSecurity.firewall.openings.resetConfirm' : 'serverSecurity.firewall.openings.confirm', { name: this.serverName })}
         message=${text}
         .params=${{ openings: [opening] }}
         .run=${() => securityApi.removeFirewallOpenings(this.serverId, [opening])}
@@ -358,7 +360,9 @@ export class SrvFirewall extends LitElement {
   /** Was die Firewall zusätzlich durchlässt und nur auf Bestätigung verschwindet. */
   #renderOpenings(security: ServerSecurity): TemplateResult | typeof nothing {
     if (security.openings.length === 0) return nothing;
+    const allOpen = security.openings.some((o) => o.kind === 'target');
     return html`<section class="section">
+      ${allOpen ? html`<lcm-notice tone="crit" heading=${t('serverSecurity.firewall.openings.openAll')}>${t('serverSecurity.firewall.openings.openAllHint')}</lcm-notice>` : nothing}
       <lcm-notice tone="warn" heading=${t('serverSecurity.firewall.openings.title')}>${t('serverSecurity.firewall.openings.hint')}</lcm-notice>
       <ul class="openings">
         ${security.openings.map((opening) => this.#renderOpening(opening))}

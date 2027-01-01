@@ -19,7 +19,9 @@ type fakePeers struct {
 }
 
 func (f *fakePeers) ConnectedPeers() []domain.AgentPeer { return f.peers }
-func (f *fakePeers) Disconnect(agentID string)          { f.disconnected = append(f.disconnected, agentID) }
+func (f *fakePeers) DisconnectForNetwork(agentID string) {
+	f.disconnected = append(f.disconnected, agentID)
+}
 
 func peerAt(id, addr string) domain.AgentPeer {
 	return domain.AgentPeer{AgentID: id, Name: "srv-" + id, Addr: netip.MustParseAddr(addr)}

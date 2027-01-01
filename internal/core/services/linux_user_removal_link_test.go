@@ -67,3 +67,40 @@ func assignViaGroup(t *testing.T, env *testEnv, serverID, userID uint) {
 		t.Fatal(err)
 	}
 }
+
+// TestEntfernenMitOffenemRueckstand: Ist die Zuordnung schon gelöst, das Konto
+// aber noch nicht vom Server, lässt sich das Entfernen erneut anstoßen. Ein
+// inzwischen neu ausgestellter Link bleibt dabei gültig.
+func TestEntfernenMitOffenemRueckstand(t *testing.T) {
+	env, serverID, u := lockTestSetup(t)
+	server, err := env.Servers.Get(repositories.ScopeAll(), serverID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Dialer.FailKey = errors.New("keine verbindung")
+	if err := env.Prov.RemoveLinuxUserFromServer(server, u.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := env.LinuxUsers.GenerateActivation(u.ID, 0, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := env.Prov.RemoveLinuxUserFromServer(server, u.ID, "admin"); err != nil {
+		t.Fatalf("erneutes entfernen: %v", err)
+	}
+	env.Dialer.FailKey = nil
+	if err := env.Prov.RemoveLinuxUserFromServer(server, u.ID, "admin"); err != nil {
+		t.Fatalf("entfernen nach wiederkehr: %v", err)
+	}
+
+	if open, err := env.Prov.PendingUserSyncs(serverID); err != nil || len(open) != 0 {
+		t.Errorf("rückstand: %v %v", open, err)
+	}
+	if err := env.Prov.RemoveLinuxUserFromServer(server, u.ID, "admin"); !errors.Is(err, repositories.ErrNotFound) {
+		t.Errorf("nichts mehr zu entfernen: %v, erwartet nicht gefunden", err)
+	}
+	if _, _, err := env.LinuxUsers.ConsumeActivation(token, services.LinuxActivationInput{Password: linkPassword}); err != nil {
+		t.Errorf("neuer link: %v", err)
+	}
+}

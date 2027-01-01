@@ -57,9 +57,7 @@ var fremdFaelle = []fremdBau{
 		return post("/servers/"+id(a.server)+"/assign-user", `{"linux_user_id":`+id(z.linuxUser)+`}`, "servers:write")
 	},
 	func(a, z mandant) fremdfall {
-		f := post("/servers/"+id(a.server)+"/remove-user", `{"linux_user_id":`+id(z.linuxUser)+`}`, "servers:write")
-		f.darf = []string{"pending_user_syncs"} // Abgleich des eigenen Servers steht aus
-		return f
+		return post("/servers/"+id(a.server)+"/remove-user", `{"linux_user_id":`+id(z.linuxUser)+`}`, "servers:write")
 	},
 	func(a, z mandant) fremdfall {
 		return post("/linux-users/"+id(a.linuxUser)+"/assign-group", `{"group_id":`+id(z.group)+`}`, "linuxusers:write")

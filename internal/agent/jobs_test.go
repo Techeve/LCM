@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -600,4 +603,135 @@ func TestSelbstwechselWartetNichtAufDieZustellung(t *testing.T) {
 	c.handleCommand(commandPayload(t, wire.Command{ID: "stau", Cmd: "true"}))
 	waitFor(t, 5*time.Second, "ergebnis in der ablage", func() bool { return len(c.runner.Pending()) == 1 })
 	waitFor(t, 5*time.Second, "wechsel möglich", func() bool { return c.work.claimIdle(0) })
+}
+
+// blockSaving lässt unmittelbar vor dem Start des Kommandos ein Verzeichnis an
+// der Stelle der Zwischendatei von name entstehen: Das Anlegen des Jobs gelingt,
+// jedes spätere Schreiben von name scheitert (wie bei voller Platte). Der Hebel
+// ist die Warnung „ohne Scope“, die zwischen Anlegen und Start ins Protokoll geht.
+func blockSaving(t *testing.T, r *Runner, id, name string) (blocker string) {
+	t.Helper()
+	blocker = filepath.Join(r.store.dir, safeID(id), name+".tmp")
+	r.systemdRun = scopeAuto
+	r.scope.probe = func() (string, error) { return "", errors.New("kein scope") }
+	r.log = slog.New(slog.NewTextHandler(writerFunc(func(line []byte) (int, error) {
+		if bytes.Contains(line, []byte("without a systemd scope")) {
+			if err := os.Mkdir(blocker, 0o700); err != nil {
+				t.Error(err)
+			}
+		}
+		return len(line), nil
+	}), nil))
+	return blocker
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// runAsJob führt das Kommando im Hintergrund aus, wie der Client es tut.
+func runAsJob(r *Runner, id, command string) <-chan wire.Result {
+	done := make(chan wire.Result, 1)
+	r.Claim(id)
+	go func() { done <- r.Run(wire.Command{ID: id, Cmd: command}, nil) }()
+	return done
+}
+
+func awaitResult(t *testing.T, done <-chan wire.Result) wire.Result {
+	t.Helper()
+	select {
+	case res := <-done:
+		return res
+	case <-time.After(10 * time.Second):
+		t.Fatal("das kommando kam nie zu ende")
+		return wire.Result{}
+	}
+}
+
+// TestSpeicherfehlerNachDemStartLaesstDenJobStehen: Läuft das Kommando schon,
+// darf ein Fehler beim Speichern den Job nicht verwerfen - es liefe sonst
+// unbemerkt weiter und ließe sich nicht mehr abbrechen.
+func TestSpeicherfehlerNachDemStartLaesstDenJobStehen(t *testing.T) {
+	r := newTestRunner(t)
+	blockSaving(t, r, "voll", metaFile)
+	started := filepath.Join(t.TempDir(), "laeuft")
+
+	done := runAsJob(r, "voll", "echo vor; touch "+started+"; sleep 30; echo nach")
+	waitFor(t, 5*time.Second, "kommando läuft", func() bool { return fileExists(started) })
+	select {
+	case res := <-done:
+		t.Fatalf("der job wurde verworfen, obwohl das kommando läuft: %+v", res)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !slices.Contains(r.Known(), "voll") {
+		t.Fatalf("job nicht mehr bekannt: %v", r.Known())
+	}
+
+	r.Cancel("voll")
+	res := awaitResult(t, done)
+	if res.ExitCode == 0 || !strings.Contains(res.Output, "vor") || strings.Contains(res.Output, "nach") {
+		t.Fatalf("ergebnis des abgebrochenen kommandos: %+v", res)
+	}
+}
+
+// TestSpeichernWirdNachgeholt: Sobald wieder Platz ist, steht meta.json auf der
+// Platte - ein neuer Agent nimmt den Job damit auf.
+func TestSpeichernWirdNachgeholt(t *testing.T) {
+	r := newTestRunner(t)
+	blocker := blockSaving(t, r, "spaeter", metaFile)
+	meta := filepath.Join(r.store.dir, "spaeter", metaFile)
+	started := filepath.Join(t.TempDir(), "laeuft")
+
+	done := runAsJob(r, "spaeter", "touch "+started+"; sleep 2")
+	waitFor(t, 5*time.Second, "kommando läuft", func() bool { return fileExists(started) })
+	if err := os.Remove(meta); err != nil { // nur ein nachgeholtes Speichern bringt sie zurück
+		t.Fatal(err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Second, "meta.json nachgeholt", func() bool { return fileExists(meta) })
+	if res := awaitResult(t, done); res.ExitCode != 0 {
+		t.Fatalf("ergebnis: %+v", res)
+	}
+}
+
+// TestErgebnisTrotzSpeicherfehlerZustellbar: Lässt sich der Abschluss nicht
+// speichern, bleibt das Ergebnis bis zur Bestätigung abrufbar - auch wenn die
+// erste Zustellung an einer getrennten Leitung scheitert.
+func TestErgebnisTrotzSpeicherfehlerZustellbar(t *testing.T) {
+	for _, blocked := range []string{metaFile, resultFile} {
+		t.Run(blocked, func(t *testing.T) {
+			r := newTestRunner(t)
+			blockSaving(t, r, "ende", blocked)
+
+			res := awaitResult(t, runAsJob(r, "ende", "echo fertig"))
+			if res.ExitCode != 0 || res.Output != "fertig\n" || res.Error != "" {
+				t.Fatalf("ergebnis: %+v", res)
+			}
+			if got := r.Pending(); !slices.Equal(got, []string{"ende"}) {
+				t.Fatalf("zum nachsenden vorgemerkt: %v", got)
+			}
+			if stored, ok := r.Result("ende"); !ok || stored.Output != "fertig\n" || stored.ExitCode != 0 {
+				t.Fatalf("gespeichertes ergebnis: %+v (%v)", stored, ok)
+			}
+
+			// Ein neuer Agent auf derselben Ablage liefert dasselbe, kein leeres
+			// Ergebnis eines vermeintlich verschwundenen Kommandos.
+			next := newTestRunner(t).WithJobsDir(r.store.dir)
+			var adopted wire.Result
+			next.Adopt(func(_ string, follow func(func(int)) wire.Result) { adopted = follow(nil) })
+			if adopted.ExitCode != 0 || adopted.Output != "fertig\n" {
+				t.Fatalf("ergebnis nach dem neustart: %+v", adopted)
+			}
+
+			r.Ack("ende")
+			if got := r.Pending(); len(got) != 0 {
+				t.Fatalf("nach der bestätigung noch vorgemerkt: %v", got)
+			}
+			if _, ok := r.Result("ende"); ok {
+				t.Fatal("nach der bestätigung noch abrufbar")
+			}
+		})
+	}
 }

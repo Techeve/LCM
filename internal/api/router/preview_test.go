@@ -234,3 +234,55 @@ func TestPreviewCustomNeedsSettingsManageAndMasks(t *testing.T) {
 		t.Errorf("Maskierung fehlt: %s", body)
 	}
 }
+
+// „Erneut versuchen“ zeigt bei einer Regel mit eigener Aktion deren Befehle -
+// auch hier nur, wer sie lesen darf.
+func TestPreviewRetryZeigtBefehleEigenerAktionNurMitRecht(t *testing.T) {
+	app, db := buildTestApp(t, 0, nil)
+	admin := loginToken(t, app, "admin", "test-admin-passwort")
+	id := addCapabilityServer(t, db, "web01", "apt")
+	reader, user := userWithPermission(t, app, db, admin, "leser", domain.PermServersRead)
+	addServerToGroup(t, db, "Leser-Gruppe", id, &user)
+	failCustomRule(t, db, id, "Leser-Gruppe", "/usr/local/bin/interne-sicherung")
+
+	url := previewURL(id, "retry", "category="+domain.CapabilityRules)
+	status, body := getPreview(t, app, reader, url)
+	if status != 403 || strings.Contains(body, "interne-sicherung") {
+		t.Errorf("ohne settings:manage: status %d: %s", status, body)
+	}
+	status, body = getPreview(t, app, admin, url)
+	if status != 200 || !strings.Contains(body, "interne-sicherung") {
+		t.Errorf("mit settings:manage: status %d: %s", status, body)
+	}
+}
+
+// failCustomRule legt eine Regel mit eigener Aktion an, deren letzter Lauf auf
+// dem Server scheiterte.
+func failCustomRule(t *testing.T, db *gorm.DB, serverID uint, groupName, commands string) {
+	t.Helper()
+	var group domain.ServerGroup
+	if err := db.Where("name = ?", groupName).First(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	action := domain.CustomAction{Name: "Sicherung", Commands: commands}
+	if err := db.Create(&action).Error; err != nil {
+		t.Fatal(err)
+	}
+	schedule := domain.Schedule{GroupID: group.ID, Name: "nachts", CronExpr: "0 3 * * *", Enabled: true}
+	if err := db.Create(&schedule).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := domain.Rule{GroupID: group.ID, ScheduleID: &schedule.ID, Name: "Sicherung", Type: domain.RuleTypeCustom,
+		Command: fmt.Sprint(action.ID), Enabled: true}
+	if err := db.Create(&rule).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := domain.Job{ServerID: &serverID, RuleID: &rule.ID, Type: rule.Type, Name: rule.Name, Status: domain.JobStatusFailed}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	failCapability(t, db, domain.ServerCapability{
+		ServerID: serverID, Category: domain.CapabilityRules, ConsecutiveFailures: 1,
+		LastErrorClass: domain.ErrClassUnknown, LastJobID: job.ID, LastJobType: rule.Type, LastRuleID: &rule.ID,
+	})
+}

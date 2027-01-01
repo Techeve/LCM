@@ -83,3 +83,39 @@ func releaseToGroup(t *testing.T, tn tenants, userID uint, group string) {
 		t.Fatalf("gruppe zuordnen: %d %s", resp.StatusCode, body)
 	}
 }
+
+// TestVomServerNehmenNurZugeordneteBenutzer: Offene Aktivierungslinks verfallen
+// nur, wenn der Benutzer wirklich zum Server gehört. Sonst könnte ein
+// Gruppenverwalter mit geratenen Nummern die Links fremder Konten entwerten.
+func TestVomServerNehmenNurZugeordneteBenutzer(t *testing.T) {
+	tn := newTenants(t)
+	foreign := createLinuxUser(t, tn, "fremd")
+	releaseToGroup(t, tn, foreign, "Gruppe B")
+	link := doRequest(t, tn.app, "POST", fmt.Sprintf("/api/v1/linux-users/%d/activation-links/generate", foreign), tn.admin, `{}`)
+	if link.StatusCode >= 300 {
+		body, _ := io.ReadAll(link.Body)
+		t.Fatalf("link ausstellen: %d %s", link.StatusCode, body)
+	}
+	remove := func(token string, userID uint) (int, string) {
+		t.Helper()
+		resp := doRequest(t, tn.app, "POST", fmt.Sprintf("/api/v1/servers/%d/remove-user", tn.serverA), token,
+			fmt.Sprintf(`{"linux_user_id":%d}`, userID))
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	unknownStatus, unknownBody := remove(tn.a, 9999)
+	if unknownStatus != 404 {
+		t.Errorf("unbekannte ID: %d %s", unknownStatus, unknownBody)
+	}
+	for name, token := range map[string]string{"Gruppenverwalter": tn.a, "Admin": tn.admin} {
+		if status, body := remove(token, foreign); status != unknownStatus || body != unknownBody {
+			t.Errorf("%s, nicht zugeordnet: %d %s, erwartet wie unbekannt", name, status, body)
+		}
+	}
+	var links int64
+	tn.db.Model(&domain.LinuxUserActivation{}).Where("linux_user_id = ?", foreign).Count(&links)
+	if links != 1 {
+		t.Errorf("offene Links = %d, erwartet 1", links)
+	}
+}

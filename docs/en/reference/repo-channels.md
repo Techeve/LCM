@@ -293,6 +293,15 @@ The subscription is managed directly in the LCM interface. For that, LCM asks th
 Key and access key are stored AES-GCM encrypted. When the channel is switched,
 the access key is passed on standard input and appears in no command.
 
+When access ends - the subscription has expired, was revoked or was removed -
+and the LCM host is on the enterprise channel, LCM switches it back to the
+community channel as soon as it learns about it. There is no grace period,
+because the repository server blocks access once the subscription expires. If
+switching back fails, for example because the host is unreachable at that
+moment, LCM retries it daily; every attempt shows up in the job list. If only
+the subscription service is unreachable, the channel stays as it is. After
+renewing, switch the channel back to enterprise yourself.
+
 ### Beta channel: no subscription, no console
 
 The beta channel is open - it needs **no subscription**. The channel picker is

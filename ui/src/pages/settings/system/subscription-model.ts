@@ -29,6 +29,18 @@ export function subscriptionState(subscription: Subscription): StateView {
   }
 }
 
+/**
+ * Was zum Paketkanal zu sagen ist, wenn der Enterprise-Zugang beendet ist; sonst nichts. Unbekannte Stände (Dienst nicht
+ * erreichbar) zählen wie im Backend nicht als beendet.
+ */
+export function channelNotice(subscription: Subscription): { tone: 'info' | 'warn'; key: string } | undefined {
+  const { configured, status, aptChannel } = subscription;
+  const ended = !configured || status === 'expired' || status === 'revoked';
+  if (ended && aptChannel === 'enterprise') return { tone: 'warn', key: 'settings.subscription.apt.revertPending' };
+  if (status === 'expired' && aptChannel === 'community') return { tone: 'info', key: 'settings.subscription.apt.expired' };
+  return undefined;
+}
+
 /** Major- und Feature-Nummer einer Version („2.0.0~beta.12“ → [2, 0]); unlesbar gilt als 0.0. */
 function featureOf(version: string): [number, number] {
   const parts = version.replace(/^v/, '').split(/[-~]/)[0].split('.');

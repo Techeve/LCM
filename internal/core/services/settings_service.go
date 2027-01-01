@@ -416,6 +416,7 @@ type GlobalSettingsInput struct {
 	NTPServerPresets            *string
 	DefaultTimezone             *string
 	DNSTestDomains              *string
+	AgentPackageSources         *string
 
 	// Standard-E-Mail-Versand (System-Mailer).
 	MailEnabled         *bool
@@ -590,6 +591,14 @@ func (s *SettingsService) UpdateGlobal(in GlobalSettingsInput, actor string) (*d
 	if in.DNSTestDomains != nil {
 		settings.DNSTestDomains = strings.TrimSpace(*in.DNSTestDomains)
 		touch("dns_test_domains")
+	}
+	if in.AgentPackageSources != nil {
+		sources, err := normalizeAgentPackageSources(*in.AgentPackageSources)
+		if err != nil {
+			return nil, err
+		}
+		settings.AgentPackageSources = sources
+		touch("agent_package_sources")
 	}
 	if in.NTPServerPresets != nil {
 		settings.NTPServerPresets = strings.TrimSpace(*in.NTPServerPresets)

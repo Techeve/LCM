@@ -202,7 +202,8 @@
         "retention": "Aufbewahrung (Anzahl)",
         "dir": "Verzeichnis",
         "dirPlaceholder": "<data>/backups",
-        "dirHint": "Leer nutzt das Standard-Verzeichnis."
+        "dirHint": "Leer nutzt das Standard-Verzeichnis.",
+        "dirOpen": "In deinem Sicherungsordner dürfen auch andere Benutzer oder Gruppen des Servers schreiben. Sie könnten Sicherungen löschen oder austauschen. LCM ändert die Rechte nicht. Erlaube das Schreiben nur dem Dienst von LCM."
       },
       "keys": {
         "title": "Verschlüsselung",
@@ -568,7 +569,9 @@
         "off": "Die Agenten-Schnittstelle ist ausgeschaltet.",
         "toAddresses": "Einschalten unter Öffentliche Adressen",
         "statusOn": "An",
-        "statusOff": "Aus"
+        "statusOff": "Aus",
+        "sources": "Weitere Agent-Quellen",
+        "sourcesHint": "Agent-Updates kommen nur von repo.techeve.de. Hast du einen eigenen Spiegel, trage hier seinen Hostnamen ein, einen je Zeile."
       }
     },
     "service": {
@@ -776,6 +779,8 @@
         "reapplyHelp": "Schreibt die Paketquelle des aktiven Kanals neu, bei Enterprise auch die Zugangsdaten. Nötig für Hosts, die vor dieser Version umgestellt wurden.",
         "meaning": "Die nächsten LCM-Updates kommen aus diesem Kanal. Der Vorgang läuft als Job.",
         "unavailable": "Nicht verfügbar: Der LCM-Host ist nicht als apt-Server in der Verwaltung. Prüfe die Selbst-Registrierung.",
+        "expired": "Die Subscription ist abgelaufen. LCM-Updates kommen aus dem Community-Kanal. Nach der Verlängerung stellst du den Kanal hier selbst auf Enterprise.",
+        "revertPending": "Der Enterprise-Zugang ist beendet, die Rückstellung auf den Community-Kanal steht noch aus. LCM versucht es täglich erneut.",
         "confirmTitle": "Auf {channel} umstellen?",
         "confirmAction": "Umstellen",
         "confirm": {
@@ -2261,6 +2266,7 @@
       "forbidden": "Dir fehlt die Berechtigung dafür ({permission})",
       "invalid_credentials": "Benutzername oder Passwort stimmt nicht",
       "key_read_only": "Der API-Schlüssel darf nur lesen",
+      "key_read_only_backup": "Ein API-Schlüssel, der nur lesen darf, kann keine Sicherungen herunterladen",
       "language_invalid": "Diese Sprachkennung ist ungültig",
       "login_locked": "Zu viele fehlgeschlagene Anmeldeversuche – bitte später erneut versuchen",
       "mcp_key_not_allowed": "Der MCP-Schlüssel gilt nur für die MCP-Schnittstelle, nicht für die REST-API",
@@ -2279,7 +2285,7 @@
       "totp_setup_required": "Für deine Rolle ist Zwei-Faktor-Authentifizierung Pflicht – richte sie zuerst ein"
     },
     "backup": {
-      "database_path": "Das Archiv legt die Datenbank außerhalb des Datenverzeichnisses ab. LCM spielt es deshalb nicht ein.",
+      "database_path": "Das Archiv legt die Datenbank außerhalb des Datenverzeichnisses oder auf eine Datei ab, die LCM selbst braucht. LCM spielt es deshalb nicht ein.",
       "directory_unavailable": "Das Verzeichnis dieser Sicherung ist nicht erreichbar. Lege es an oder hänge es ein und lösche erneut.",
       "failed": "Das Backup ist fehlgeschlagen",
       "foreign_key": "Der Schlüssel in LCM_ENCRYPTION_KEY passt nicht zu dieser Sicherung, es wurde nichts geändert. Zum Einspielen nimm eine frische Installation, ohne die Variable oder mit dem Schlüssel der Sicherung.",
@@ -2351,6 +2357,7 @@
       "image_unknown": "Das Image ist auf diesem Server nicht bekannt",
       "invalid_compose_name": "Ungültiger Compose-Projekt- oder Service-Name",
       "invalid_image_ref": "Ungültige Image-Referenz",
+      "invalid_prune_variant": "Ungültige Variante – erwartet wird „dangling“ oder „all“",
       "no_images_to_update": "Auf diesem Server gibt es keine genutzten, getaggten Registry-Images – nichts zu aktualisieren",
       "unavailable": "Docker ist auf dem Server nicht verfügbar",
       "updates_disabled": "Docker-Updates sind für diesen Server abgeschaltet"
@@ -2591,7 +2598,8 @@
       "mailer_incomplete": "Die SMTP-Konfiguration ist unvollständig – Host und Absender sind erforderlich",
       "mailer_no_recipients": "Für den Standard-E-Mail-Versand sind keine Admin-Empfänger hinterlegt",
       "public_host_conflict": "Auf dem gemeinsamen Port braucht jeder Dienst einen eigenen Namen: {host} ist für {first} und {second} eingetragen",
-      "session_cookie_needs_https": "Das Sitzungs-Cookie gibt es nur, wenn LCM über HTTPS aufgerufen wird"
+      "session_cookie_needs_https": "Das Sitzungs-Cookie gibt es nur, wenn LCM über HTTPS aufgerufen wird",
+      "agent_sources_invalid": "Agent-Quellen: je Zeile ein Hostname oder eine IP-Adresse, ohne http://, Port und Pfad."
     },
     "snap": {
       "invalid_name": "Ungültiger Snap-Name",
@@ -3790,7 +3798,7 @@
       },
       "dockerPrune": {
         "label": "Docker: ungenutzte Images aufräumen",
-        "help": "Löscht ungenutzte Docker-Images (docker image prune -af)."
+        "help": "Löscht Docker-Images, die kein Container nutzt. Server mit „Keine Docker-Updates einspielen“ lässt die Regel aus."
       },
       "deepScan": {
         "label": "Tiefenprüfung",
@@ -4052,12 +4060,13 @@
       "done": "{name} wurde entfernt",
       "purge": {
         "label": "LCM-Zugang auf dem Server auch löschen",
-        "on": "An: Der LCM-Zugang und die verteilten Linux-Konten werden auch auf dem Server entfernt.",
+        "on": "An: Der LCM-Zugang und die verteilten Linux-Konten werden auch auf dem Server entfernt. Auch die APT-Cache-Einstellung von LCM und der Zugang zu einer in LCM eingetragenen CrowdSec-Zentrale werden entfernt.",
         "off": "Aus: Der Server wird nur aus LCM gelöscht. Der LCM-Zugang und die verteilten Konten samt Schlüsseln, Passwörtern und sudo-Rechten bleiben auf ihm.",
         "agentLabel": "Verteilte Konten auf dem Server auch löschen",
-        "agentOn": "An: Verteilte Konten und Profile werden über den Agent entfernt, er muss dafür verbunden sein. Der Agent bleibt, entferne ihn dort mit „lcm-agent uninstall“.",
+        "agentOn": "An: Verteilte Konten und Profile werden über den Agent entfernt, er muss dafür verbunden sein. Auch die APT-Cache-Einstellung von LCM und der Zugang zu einer in LCM eingetragenen CrowdSec-Zentrale werden entfernt. Der Agent bleibt, entferne ihn dort mit „lcm-agent uninstall“.",
         "agentOff": "Aus: Der Server wird nur aus LCM gelöscht. Die verteilten Konten samt Schlüsseln, Passwörtern und sudo-Rechten bleiben auf ihm, ebenso der Agent.",
-        "kept": "Diese Konten sind auf dem Server geblieben, LCM findet dort keine Spur von sich"
+        "kept": "Diese Konten sind auf dem Server geblieben, LCM findet dort keine Spur von sich",
+        "leftovers": "Auf dem Server ist nicht alles aufgeräumt"
       }
     },
     "tabs": {
@@ -6013,7 +6022,18 @@
       },
       "prune": {
         "label": "Ungenutzte aufräumen",
-        "help": "Entfernt alle Images, die kein Container nutzt, auch überholte und namenlose (docker image prune -af). Gibt Platz frei; ein Pull holt sie bei Bedarf zurück.",
+        "help": "Löscht Docker-Images, die kein Container nutzt, und gibt Platz frei. Vor dem Start wählst du, ob nur namenlose Reste oder alle ungenutzten Images.",
+        "variant": {
+          "label": "Was soll gelöscht werden?",
+          "dangling": {
+            "label": "Nur namenlose Reste",
+            "text": "Löscht nur Images ohne Tag, die kein Container nutzt, meist abgelöste alte Stände."
+          },
+          "all": {
+            "label": "Alle ungenutzten Images",
+            "text": "Löscht jedes Image, das kein Container nutzt, auch benannte Stände zum Zurückrollen."
+          }
+        },
         "heading": "Ungenutzte Images auf {name} aufräumen?"
       },
       "relevant": {
@@ -6501,7 +6521,7 @@
       "docker": "Docker",
       "docker_updates_disabled": {
         "label": "Keine Docker-Updates einspielen",
-        "on": "An: LCM spielt hier keine neuen Image-Versionen ein, weder von Hand noch per Regel. Updates werden weiter angezeigt.",
+        "on": "An: LCM spielt hier keine neuen Image-Versionen ein, weder von Hand noch per Regel. Die Regel zum Aufräumen von Images lässt den Server aus. Updates werden weiter angezeigt.",
         "off": "Aus: LCM darf Container-Images aktualisieren.",
         "short": "LCM spielt hier keine neuen Image-Versionen ein."
       },
@@ -6623,7 +6643,8 @@
       "noManager": "Auf diesem Server findet LCM keine Paketverwaltung, mit der es den Agent aktualisieren kann (apt, dnf, zypper, apk oder pacman). Aktualisiere das Paket lcm-agent dort selbst.",
       "notPackaged": "Der Agent ist auf diesem Server nicht als Paket installiert (zum Beispiel von Hand kopiert). Er lässt sich nicht über die Paketverwaltung aktualisieren – installiere ihn als Paket (Paketquelle repo.techeve.de, siehe Einrichtung) oder tausche das Programm von Hand.",
       "noVersion": "Die Paketquellen des Servers führen keine lcm-agent-Version, die zu diesem LCM ({server}) passt.",
-      "unknownLcm": "Dieses LCM ist ein Entwicklungsstand ohne Versionsnummer. LCM kann keine passende Agent-Version bestimmen."
+      "unknownLcm": "Dieses LCM ist ein Entwicklungsstand ohne Versionsnummer. LCM kann keine passende Agent-Version bestimmen.",
+      "foreignSource": "LCM aktualisiert den Agent nur aus der Techeve-Quelle. Die passende Version käme aus einer fremden Quelle: {sources}. Entferne sie am Server. Oder trage sie unter Einstellungen → Allgemein ein, wenn du ihr traust."
     },
     "warn": {
       "enterprisePin": "Eine ältere Einrichtung des Enterprise-Kanals sperrt auf diesem Server auch lcm-agent. Das Update kann daran scheitern – entferne lcm-agent aus /etc/apt/preferences.d/lcm-enterprise.pref."
@@ -6882,7 +6903,7 @@
       },
       "agentToken": {
         "label": "Agent-Token erneuern",
-        "effect": "Die Agent-Verbindung wird getrennt, bis der Agent mit dem neuen Token angemeldet ist.",
+        "effect": "Die Agent-Verbindung wird getrennt, bis der Agent mit dem neuen Token angemeldet ist. Ein laufender Job gilt dann als gescheitert, sein Befehl kann auf dem Server aber weiterlaufen.",
         "title": "Neues Agent-Token",
         "once": "Das Token wird nur jetzt angezeigt. LCM speichert nur einen Hash davon.",
         "enroll": "Auf dem Server neu anmelden, der Befehl fragt nach dem Token:",
@@ -7058,7 +7079,13 @@
         "view": "Ansehen",
         "remove": "Entfernen",
         "removeHelp": "Entfernt genau diese Freigabe vom Server, sofort und dauerhaft.",
-        "confirm": "Freigabe auf {name} entfernen?"
+        "confirm": "Freigabe auf {name} entfernen?",
+        "target": "Alle Ports sind offen: Die Zone erlaubt alles",
+        "openAll": "Alles ist offen",
+        "openAllHint": "Die Zone von firewalld erlaubt alles (target ACCEPT). Die Regeln von LCM begrenzen hier nichts.",
+        "reset": "Zurückstellen",
+        "resetHelp": "Stellt das Ziel der Zone auf default. Danach ist nur noch offen, was freigegeben ist.",
+        "resetConfirm": "Zone auf {name} auf default zurückstellen?"
       },
       "ownRules": "eigene Regeln",
       "ownRulesHint": "Deine eigenen nftables-Regeln sperren schon alles, was sie nicht freigeben. LCM verwaltet sie nicht. Schaltest du die Firewall hier ein, gelten LCMs Regeln zusätzlich."
@@ -7435,11 +7462,13 @@
       "docker_pull_no_recreate": "Laufende Container werden nicht neu erstellt; das neue Image gilt erst beim nächsten Start.",
       "docker_image_unused": "Kein Container nutzt dieses Image.",
       "docker_prune_unused": "Entfernt alle Images, die kein Container nutzt. Laufende Container sind nicht betroffen.",
+      "docker_prune_dangling": "Entfernt nur Images ohne Tag, die kein Container nutzt. Benannte Images bleiben erhalten.",
       "docker_cve_rescan": "Danach prüft LCM die Images erneut auf Updates und CVEs.",
       "user_lock": "{user} kann sich danach nicht mehr anmelden, auch nicht mit Schlüssel.",
       "user_unlock": "{user} kann sich danach wieder anmelden.",
       "user_remove_home": "Das Konto {user} wird samt Home-Verzeichnis gelöscht.",
-      "firewall_close": "Nur diese Freigabe wird entfernt, sofort und dauerhaft. Was darüber lief, ist danach nicht mehr erreichbar, und LCM kann sie nicht wiederherstellen."
+      "firewall_close": "Nur diese Freigabe wird entfernt, sofort und dauerhaft. Was darüber lief, ist danach nicht mehr erreichbar, und LCM kann sie nicht wiederherstellen.",
+      "firewall_target": "firewalld wird neu geladen. Danach ist nur noch erreichbar, was freigegeben ist. Regeln, die nur zur Laufzeit galten, gehen verloren. Kommt LCM danach nicht mehr hinein, stellt es die Zone wieder auf ACCEPT."
     }
   }
 }

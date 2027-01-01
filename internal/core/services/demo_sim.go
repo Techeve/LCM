@@ -244,6 +244,11 @@ func demoRuleOutput(servers *repositories.ServerRepository, server *domain.Serve
 		return demoSimulateReboot(servers, server)
 	case domain.RuleTypeDockerUpdate:
 		return demoSimulateDockerUpdate(servers, server)
+	case domain.RuleTypeDockerPrune:
+		if server.DockerUpdatesDisabled {
+			return dockerPruneDisabledNote
+		}
+		return "demo-server: ausführung simuliert (kein ssh-kontakt)"
 	case domain.RuleTypeHealth:
 		return "lcm-health-ok"
 	case domain.RuleTypeScript:

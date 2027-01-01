@@ -465,11 +465,14 @@ func (s *ServerService) SetSSHRootLogin(scope repositories.AccessScope, id uint,
 //  1. Firewall (falls aktiv) für den NEUEN Port öffnen, alten Port noch offen.
 //  2. sshd auf BEIDE Ports legen (alt + neu), Konfig prüfen, neu laden.
 //  3. Testverbindung auf dem NEUEN Port aufbauen.
-//  4. Erst nach erfolgreicher Verifikation: sshd endgültig auf den neuen Port,
-//     Port in der DB speichern und die Firewall auf den neuen Port verengen.
+//  4. Erst nach erfolgreicher Verifikation: Port in der DB speichern, sshd
+//     endgültig auf den neuen Port legen und die Firewall darauf verengen.
 //
-// Scheitert ein Schritt bis zum Speichern, stellt LCM sshd und Firewall zurück,
-// und der alte Port bleibt aktiv (abort).
+// Gespeichert wird, solange sshd noch auf beiden Ports lauscht: Endet LCM
+// mittendrin, passt der gespeicherte Port immer zu einem, der antwortet.
+//
+// Scheitert ein Schritt vor dem Verengen, stellt LCM sshd, Firewall und den
+// gespeicherten Port zurück, und der alte Port bleibt aktiv (abort).
 func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, newPort int, actor string) (string, error) {
 	server, err := s.servers.FindByID(scope, id)
 	if err != nil {
@@ -542,21 +545,20 @@ func (s *ServerService) ChangeSSHPort(scope repositories.AccessScope, id uint, n
 	}
 	// 2. sshd auf beide Ports legen (Übergang), Root-Login-Zustand erhalten.
 	if err := change.step("sshd: Übergang (alt+neu)", plan.transition); err != nil {
-		return change.abort(fmt.Errorf("sshd-übergangskonfiguration: %w", err))
+		return change.abort(change.explainSELinux(fmt.Errorf("sshd-übergangskonfiguration: %w", err)))
 	}
 	// 3. Verifizieren: erreicht LCM den Server auf dem neuen Port? Beim Agent
 	// gibt es keine SSH-Verbindung von LCM - dort zählt, dass sshd auf dem
 	// Server selbst auf dem neuen Port lauscht.
 	if err := s.verifySSHPortFor(conn, server, newPort); err != nil {
-		return change.abort(fmt.Errorf("der neue Port %d ist nicht erreichbar: %w", newPort, err))
+		return change.abort(change.explainSELinux(fmt.Errorf("der neue Port %d ist nicht erreichbar: %w", newPort, err)))
 	}
-	// 4. Übernehmen: sshd endgültig auf den neuen Port, DB aktualisieren.
+	// 4. Übernehmen: DB aktualisieren, dann sshd endgültig auf den neuen Port.
+	if err := change.savePort(); err != nil {
+		return change.abort(fmt.Errorf("neuen Port speichern: %w", err))
+	}
 	if err := change.step("sshd: endgültig auf neuen Port", plan.final); err != nil {
 		return change.abort(fmt.Errorf("sshd-endkonfiguration: %w", err))
-	}
-	moved := onSSHPort(server, newPort)
-	if err := s.servers.UpdateFields(id, map[string]any{"ssh_port": newPort, "own_host": moved.OwnHost && !s.inContainer()}); err != nil {
-		return change.abort(fmt.Errorf("neuen Port speichern: %w", err))
 	}
 	s.audit.Log(actor, "server.ssh-port", "server", id, fmt.Sprintf("%s: SSH-Port %d → %d", server.Name, oldPort, newPort))
 	// Firewall auf den neuen Port verengen (alten Port schließen) - volle
@@ -581,7 +583,24 @@ type sshPortChange struct {
 	plan      sshPortPlan
 	closePort string // siehe firewallClose
 	conn      sshx.Conn
+	saved     bool // der neue Port steht schon in der DB
 	log       strings.Builder
+}
+
+// savePort speichert den neuen Port.
+func (c *sshPortChange) savePort() error {
+	moved := onSSHPort(c.server, c.plan.newPort)
+	err := c.s.servers.UpdateFields(c.server.ID, map[string]any{"ssh_port": c.plan.newPort, "own_host": moved.OwnHost && !c.s.inContainer()})
+	c.saved = err == nil
+	return err
+}
+
+// unsavePort speichert wieder den alten Port.
+func (c *sshPortChange) unsavePort() error {
+	if !c.saved {
+		return nil
+	}
+	return c.s.servers.UpdateFields(c.server.ID, map[string]any{"ssh_port": c.plan.oldPort, "own_host": c.server.OwnHost})
 }
 
 // step führt einen Schritt aus. Ein leerer entfällt.
@@ -637,6 +656,8 @@ func (c *sshPortChange) redial() error {
 // blieb.
 func (c *sshPortChange) abort(cause error) (string, error) {
 	state := fmt.Sprintf("der alte Port %d bleibt aktiv", c.plan.oldPort)
+	// Zuerst der gespeicherte Port: Noch lauscht sshd auf beiden.
+	unsaved := c.unsavePort()
 	err := c.insist("sshd: Rollback auf alten Port", c.plan.rollback)
 	if err != nil && !c.onlyOldPort() {
 		// Die Freigabe des neuen Ports bleibt: sshd lauscht womöglich nur noch dort.
@@ -649,6 +670,9 @@ func (c *sshPortChange) abort(cause error) (string, error) {
 			state += fmt.Sprintf(". Port %d ist womöglich noch für alle offen, wende die Firewall-Regeln des Servers erneut an", c.plan.newPort)
 		}
 		state += fmt.Sprintf(" (%v)", err)
+	}
+	if unsaved != nil {
+		state += fmt.Sprintf(". In LCM steht noch Port %d, trage dort %d ein (%v)", c.plan.newPort, c.plan.oldPort, unsaved)
 	}
 	return c.log.String(), fmt.Errorf("portwechsel abgebrochen, %s: %w", state, cause)
 }

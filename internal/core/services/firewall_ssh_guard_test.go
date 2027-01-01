@@ -79,7 +79,7 @@ func TestFirewalldEntfernenKapptDenSSHZugangNicht(t *testing.T) {
 			server := *firewalldServer
 			server.SSHPort, server.LCMSourceIP = c.sshPort, c.lcmIP
 
-			output, after, err := closeAndReread(newBoxConn(t, box), &server, slices.Concat(carriers, harmless))
+			output, after, err := closeAndReread(newBoxConn(t, box), &server, slices.Concat(carriers, harmless), nil)
 
 			left := firewalldOpenings(after)
 			for _, o := range harmless {

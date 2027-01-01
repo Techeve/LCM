@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -76,6 +77,24 @@ func (s *ServerService) runDSMApply(job *domain.Job, server *domain.Server, keys
 		s.jobs.CompleteSkipped(job, "Demo-Gerät - DSM-Sollwerte nicht gesetzt, kein Kontakt zum Gerät.")
 		return
 	}
+	stop := newAbortWait()
+	defer stop.cancel()
+	// Vor dem Sperren: Nach einem schnellen Abbruch ruft AttachCloser Close
+	// sofort und in dieser Goroutine.
+	s.jobs.AttachCloser(job.ID, stop)
+	var log strings.Builder
+	stop.working.Lock()
+	defer func() {
+		stop.report = log.String()
+		stop.working.Unlock()
+	}()
+	// Bei einem Abbruch hat abort() den Job schon geschlossen. Complete gibt
+	// dann nur das Laufzeit-Handle zurück.
+	if err := stop.ctx.Err(); err != nil {
+		s.jobs.Complete(job, "", nil, err)
+		return
+	}
+
 	client, err := s.dsmClient(server)
 	if err != nil {
 		s.jobs.Complete(job, "", nil, err)
@@ -83,8 +102,13 @@ func (s *ServerService) runDSMApply(job *domain.Job, server *domain.Server, keys
 	}
 	defer client.Logout()
 
-	var log strings.Builder
-	failed := applyDSMKeys(client, server.DSMChecks, keys, &log)
+	set, failed := s.applyDSMKeys(stop.ctx, job.ID, client, server.DSMChecks, keys, &log)
+	if err := stop.ctx.Err(); err != nil {
+		fmt.Fprintf(&log, "\nStand beim Abbruch - gesetzt: %s; nicht mehr versucht: %s\n",
+			dsmKeyList(set), dsmKeyList(keys[len(set)+failed:]))
+		s.jobs.Complete(job, log.String(), nil, err)
+		return
+	}
 	info, checks, err := s.collectDSM(server, client)
 	if err != nil {
 		s.jobs.Complete(job, log.String(), nil, fmt.Errorf("gerät neu erfassen: %w", err))
@@ -102,21 +126,36 @@ func (s *ServerService) runDSMApply(job *domain.Job, server *domain.Server, keys
 	s.jobs.Complete(job, log.String(), ptrInt(0), nil)
 }
 
-// applyDSMKeys setzt die Schlüssel und schreibt je Schlüssel den Stand
-// vorher und das Ergebnis ins Protokoll. Liefert die Zahl der Fehlschläge.
-func applyDSMKeys(client *synology.Client, before domain.DSMChecks, keys []string, log *strings.Builder) int {
-	failed := 0
+// applyDSMKeys setzt die Schlüssel, bis ctx abbricht, und schreibt je
+// Schlüssel den Stand vorher und das Ergebnis ins Protokoll. Liefert die
+// gesetzten Schlüssel und die Zahl der Fehlschläge.
+func (s *ServerService) applyDSMKeys(ctx context.Context, jobID string, client *synology.Client,
+	before domain.DSMChecks, keys []string, log *strings.Builder,
+) (set []string, failed int) {
 	for _, key := range keys {
+		if ctx.Err() != nil {
+			break
+		}
 		fmt.Fprintf(log, "%s: vorher %s\n", key, dsmCheckState(before, key))
 		note, err := client.ApplyTarget(key)
+		s.jobs.MarkActivity(jobID)
 		if err != nil {
 			failed++
 			fmt.Fprintf(log, "  fehlgeschlagen: %v\n", err)
 			continue
 		}
+		set = append(set, key)
 		fmt.Fprintf(log, "  %s\n", note)
 	}
-	return failed
+	return set, failed
+}
+
+// dsmKeyList nennt Schlüssel in einer Zeile.
+func dsmKeyList(keys []string) string {
+	if len(keys) == 0 {
+		return "nichts"
+	}
+	return strings.Join(keys, ", ")
 }
 
 // dsmCheckState beschreibt den Stand einer Prüfung in einer Zeile.

@@ -737,7 +737,7 @@ func (ctrl *ServerController) PackageVersions(c fiber.Ctx) error {
 // hardened-paths/bulk; path-harden), path_id (path-restore), bouncer
 // (lcm-host-crowdsec-lapi), openings (firewall-close: JSON wie im Body von POST
 // firewall/openings/remove), project/service (docker-compose-update), image
-// (docker-pull, docker-image-delete), username (user-*).
+// (docker-pull, docker-image-delete), variant (docker-prune), username (user-*).
 func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 	id, err := paramID(c)
 	if err != nil {
@@ -756,6 +756,8 @@ func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 		Category: c.Query("category"),
 		CustomID: uint(queryInt(c, "id")),
 
+		ActionCommands: canReadActionCommands(c),
+
 		Port:          queryInt(c, "port"),
 		FirewallRules: c.Query("rules"),
 		SSHSources:    c.Query("ssh_sources"),
@@ -772,6 +774,7 @@ func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 		Project:       c.Query("project"),
 		Service:       c.Query("service"),
 		Image:         c.Query("image"),
+		Variant:       c.Query("variant"),
 		Username:      c.Query("username"),
 	}
 	if action == services.PreviewFirewallClose {
@@ -1335,10 +1338,19 @@ func (ctrl *ServerController) RemoveDockerImage(c fiber.Ctx) error {
 }
 
 // PruneDockerImages - POST /api/v1/servers/:id/docker/prune (servers:write)
-// Entfernt alle ungenutzten Images (docker image prune -af) auf einen Schlag.
+// Entfernt ungenutzte Images auf einen Schlag. variant: "dangling" nur die
+// namenlosen Reste, "all" alle; ohne Body wie "all".
 func (ctrl *ServerController) PruneDockerImages(c fiber.Ctx) error {
+	var req struct {
+		Variant string `json:"variant"`
+	}
+	if len(c.Body()) > 0 {
+		if err := bindBody(c, &req); err != nil {
+			return err
+		}
+	}
 	return ctrl.startPackageJob(c, func(id uint) (*domain.Job, error) {
-		return ctrl.servers.PruneDockerImages(scopeFor(c), id, actor(c))
+		return ctrl.servers.PruneDockerImages(scopeFor(c), id, req.Variant, actor(c))
 	})
 }
 
@@ -2008,7 +2020,8 @@ func (ctrl *ServerController) Decommission(c fiber.Ctx) error {
 	if err != nil {
 		return mapServerActionError(err)
 	}
-	return c.JSON(fiber.Map{"status": "removed", "output": output, "kept_accounts": services.KeptAccounts(output)})
+	return c.JSON(fiber.Map{"status": "removed", "output": output, "kept_accounts": services.KeptAccounts(output),
+		"cleanup_failures": services.CleanupFailures(output)})
 }
 
 // Volumes - GET /api/v1/servers/:id/volumes (servers:read)

@@ -682,6 +682,9 @@ func (ctrl *OpsController) GetSettings(c fiber.Ctx) error {
 		// hier entfernbar - nicht aus Umgebung oder Credential.
 		BackupPassphraseStored bool `json:"backup_passphrase_stored"`
 		BackupRecipientsSet    bool `json:"backup_recipients_set"`
+		// BackupDirWritableByOthers: Im eigenen Sicherungsordner dürfen
+		// Gruppe oder andere schreiben.
+		BackupDirWritableByOthers bool `json:"backup_dir_writable_by_others"`
 		// BrowserSessionCookieAvailable: Diese Anfrage kam über HTTPS, die
 		// Cookie-Variante ist also wählbar.
 		BrowserSessionCookieAvailable bool `json:"browser_session_cookie_available"`
@@ -696,6 +699,7 @@ func (ctrl *OpsController) GetSettings(c fiber.Ctx) error {
 		services.BackupPassphraseSet() || ctrl.settings.BackupPassphraseStored(),
 		ctrl.settings.BackupPassphraseStored(),
 		strings.TrimSpace(settings.BackupRecipients) != "",
+		ctrl.backups.OpenCustomDir() != "",
 		middlewares.RequestIsHTTPS(c), addr.Locks, addr.URLs, agentServers})
 }
 
@@ -939,6 +943,7 @@ type globalSettingsRequest struct {
 	TrustedProxies              *[]string `json:"trusted_proxies"`
 	DNSServerPresets            *string   `json:"dns_server_presets"`
 	DNSTestDomains              *string   `json:"dns_test_domains"`
+	AgentPackageSources         *string   `json:"agent_package_sources"`
 	NTPServerPresets            *string   `json:"ntp_server_presets"`
 	DefaultTimezone             *string   `json:"default_timezone"`
 	// CrowdSec-Console-Key, write-only (leer = unverändert). Die LAPIs
@@ -1008,6 +1013,7 @@ func (req globalSettingsRequest) toInput() services.GlobalSettingsInput {
 		TrustedProxies:              req.TrustedProxies,
 		DNSServerPresets:            req.DNSServerPresets,
 		DNSTestDomains:              req.DNSTestDomains,
+		AgentPackageSources:         req.AgentPackageSources,
 		NTPServerPresets:            req.NTPServerPresets,
 		DefaultTimezone:             req.DefaultTimezone,
 		CrowdSecConsoleKey:          req.CrowdSecConsoleKey,
@@ -1059,6 +1065,9 @@ func (ctrl *OpsController) UpdateSettings(c fiber.Ctx) error {
 		}
 		if conflict := publicHostConflict(err); conflict != nil {
 			return conflict
+		}
+		if errors.Is(err, services.ErrAgentSourcesInvalid) {
+			return errAgentSourcesInvalid
 		}
 		if errors.Is(err, services.ErrSettingInvalid) {
 			return errSettingInvalid.With("detail", err.Error())
@@ -1337,6 +1346,7 @@ func checkGlobalSettings(req globalSettingsRequest) error {
 		{"cve_high_weight_packages", deref(req.CVEHighWeightPackages), maxListLen},
 		{"dns_server_presets", deref(req.DNSServerPresets), maxListLen},
 		{"dns_test_domains", deref(req.DNSTestDomains), maxListLen},
+		{"agent_package_sources", deref(req.AgentPackageSources), maxListLen},
 		{"ntp_server_presets", deref(req.NTPServerPresets), maxListLen},
 	} {
 		if err := checkText(f.name, f.value, f.max); err != nil {

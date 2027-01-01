@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -70,6 +71,9 @@ type Runner struct {
 	seen      *idWindow // angenommene Befehls-IDs
 	cancelled *idWindow // abgebrochene Befehls-IDs
 	vitals    map[string]wire.Vitals
+	// held sind Ergebnisse, die sich nicht in der Ablage speichern ließen. Sie
+	// bleiben im Speicher, bis LCM sie bestätigt.
+	held map[string]wire.Result
 }
 
 // NewRunner baut den Runner mit der Job-Ablage JobsDir.
@@ -90,6 +94,7 @@ func NewRunner() *Runner {
 		seen:          newIDWindow(commandIDWindow),
 		cancelled:     newIDWindow(commandIDWindow),
 		vitals:        map[string]wire.Vitals{},
+		held:          map[string]wire.Result{},
 	}
 }
 
@@ -242,6 +247,7 @@ func (r *Runner) follow(j *job, progress func(int)) wire.Result {
 		case <-r.quit:
 			return wire.Result{ID: j.id, ExitCode: -1, Error: errDetached.Error()}
 		case <-poll.C:
+			j.resave()
 			j.trim()
 			if now := time.Now(); !now.Before(next) {
 				next = now.Add(r.progressEvery)
@@ -284,10 +290,26 @@ func (r *Runner) finish(j *job) wire.Result {
 	// serialisierte Ergebnis.
 	fitOutput(&res, head, tail, omitted, wire.MaxResultBytes)
 	if err := j.finish(res); err != nil {
-		r.log.Warn("job result could not be stored", "id", j.id, "error", err)
+		r.log.Warn("job result could not be stored - kept in memory until lcm confirms it", "id", j.id, "error", err)
+		r.hold(res)
 	}
 	r.store.prune(time.Now())
 	return res
+}
+
+// hold behält ein Ergebnis im Speicher (siehe held).
+func (r *Runner) hold(res wire.Result) {
+	r.mu.Lock()
+	r.held[res.ID] = res
+	r.mu.Unlock()
+}
+
+// heldResult liefert ein nur im Speicher behaltenes Ergebnis.
+func (r *Runner) heldResult(id string) (wire.Result, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, ok := r.held[id]
+	return res, ok
 }
 
 // forget trägt ein beendetes Kommando aus.
@@ -346,17 +368,22 @@ func (r *Runner) restoreSeen() {
 }
 
 // Pending liefert die IDs der fertigen Jobs, deren Ergebnis LCM noch nicht
-// bestätigt hat, die ältesten zuerst.
+// bestätigt hat: die der Ablage (älteste zuerst), dann die nur im Speicher.
 func (r *Runner) Pending() []string {
 	var ids []string
 	for _, j := range r.store.withState(jobFinished) {
 		ids = append(ids, j.id)
 	}
-	return ids
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.AppendSeq(ids, maps.Keys(r.held))
 }
 
-// Result liefert das gespeicherte Ergebnis eines fertigen Jobs.
+// Result liefert das Ergebnis eines fertigen Jobs.
 func (r *Runner) Result(id string) (wire.Result, bool) {
+	if res, ok := r.heldResult(id); ok {
+		return res, true
+	}
 	j, err := r.store.load(safeID(id))
 	if err != nil {
 		return wire.Result{}, false
@@ -366,7 +393,12 @@ func (r *Runner) Result(id string) (wire.Result, bool) {
 }
 
 // Ack nimmt den Job aus der Ablage: LCM hat sein Ergebnis bestätigt.
-func (r *Runner) Ack(id string) { r.store.ack(id) }
+func (r *Runner) Ack(id string) {
+	r.mu.Lock()
+	delete(r.held, id)
+	r.mu.Unlock()
+	r.store.ack(id)
+}
 
 // Vitals liefert, was der Runner zuletzt am Kommando gesehen hat (ok=false,
 // wenn keins läuft oder wartet).

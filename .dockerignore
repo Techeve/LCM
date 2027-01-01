@@ -15,13 +15,21 @@ ui/dist/
 ui/e2e/.run/
 ui/test-results/
 ui/playwright-report/
-config.json
-config.dev.json
-version.json
-*.db
-*.db-wal
-*.db-shm
-data/
+# Laufzeit-Dateien und Geheimnisse wie in .gitignore. Ohne **/ griffe ein
+# Muster hier nur auf oberster Ebene.
+**/config.json
+**/config.dev.json
+**/version.json
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/data/
+**/lcm.key
+**/lcm.key.new
+**/*.pem
+**/backup/
+**/*.lcmbak
+**/.env
 # docker/ selbst gehört nicht in den Kontext - die Dockerfiles kommen per -f
 docker/
 .dockerignore

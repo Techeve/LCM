@@ -94,6 +94,8 @@ lcm_disable_account() {
 lcm_enable_account() {
   lcm_is_local_account "$1" || { echo "LCM: $1 ist kein lokales Konto - bitte im Verzeichnisdienst (LDAP/AD) freigeben." >&2; return 1; }
   usermod -U "$1" >/dev/null 2>&1 || passwd -u "$1" >/dev/null 2>&1
+  # passwd -l unter RHEL setzt zwei "!", usermod -U nimmt je Aufruf eines weg.
+  case $(lcm_shadow_field "$1" 2) in '!'*'$'*) usermod -U "$1" >/dev/null 2>&1 || passwd -u "$1" >/dev/null 2>&1 ;; esac
   usermod -e '' "$1" >/dev/null 2>&1 || chage -E -1 "$1" >/dev/null 2>&1
   lcm_rc=0
   case $(lcm_shadow_field "$1" 2) in '!'*'$'*) echo "LCM: Das Passwort von $1 liess sich nicht entsperren." >&2; lcm_rc=1 ;; esac

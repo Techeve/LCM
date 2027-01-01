@@ -104,6 +104,9 @@ type job struct {
 
 	mu   sync.Mutex
 	meta jobMeta
+	// unsaved: meta.json auf der Platte ist nicht aktuell, das Schreiben
+	// scheiterte (etwa weil sie voll ist).
+	unsaved bool
 
 	// proc ist der selbst gestartete Prozess, nil bei einem wieder
 	// aufgenommenen Job. waited meldet, dass er beendet und eingesammelt ist.
@@ -273,7 +276,19 @@ func (j *job) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(j.path(metaFile), raw)
+	err = writeFileAtomic(j.path(metaFile), raw)
+	j.unsaved = err != nil
+	return err
+}
+
+// resave holt ein gescheitertes Speichern nach: Erst mit aktueller meta.json
+// nimmt ein neuer Agent den Job vollständig wieder auf.
+func (j *job) resave() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.unsaved {
+		_ = j.saveLocked() // bleibt unsaved, der nächste Takt versucht es wieder
+	}
 }
 
 // writeFileAtomic schreibt über eine Zwischendatei und benennt sie um.
@@ -392,11 +407,16 @@ func (j *job) finish(res wire.Result) error {
 	if err := writeFileAtomic(j.path(resultFile), raw); err != nil {
 		return err
 	}
-	err = j.update(func(m *jobMeta) { m.State, m.Finished = jobFinished, time.Now() })
+	// Ausgabe und Exit-Code dürfen erst weg, wenn "fertig" auf der Platte steht:
+	// Sonst baute ein neuer Agent aus dem scheinbar laufenden Job ein leeres
+	// Ergebnis.
+	if err := j.update(func(m *jobMeta) { m.State, m.Finished = jobFinished, time.Now() }); err != nil {
+		return err
+	}
 	for _, name := range []string{outFile, cmdFile, pidFile, exitFile} {
 		_ = os.Remove(j.path(name))
 	}
-	return err
+	return nil
 }
 
 // result liest das Ergebnis eines fertigen Jobs.

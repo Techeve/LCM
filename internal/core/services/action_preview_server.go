@@ -1,6 +1,7 @@
 package services
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -134,9 +135,15 @@ func previewFirewallClose(server *domain.Server, requested []domain.FirewallOpen
 	p := newActionPreview(PreviewFirewallClose, server)
 	for _, o := range openings {
 		p.addRoot(firewalldCloseCmd(server, o))
+		if o.Kind == domain.FirewallTarget {
+			p.addRootWhen(firewalldTargetCmd(server, "ACCEPT"), whenOnFailure)
+			p.note("preview.firewall_target")
+		}
 	}
 	p.addRoot(firewallBackendOf(server, domain.FirewallToolFirewalld).statusCmd)
-	p.note("preview.firewall_close")
+	if slices.ContainsFunc(openings, func(o domain.FirewallOpening) bool { return o.Kind != domain.FirewallTarget }) {
+		p.note("preview.firewall_close")
+	}
 	p.Duration = roughDuration(2, 0, 20, 0, 0)
 	return p, nil
 }
@@ -541,6 +548,14 @@ func (s *ServerService) previewLcmHost(server *domain.Server, action string, bou
 	return p, nil
 }
 
+// dockerPruneNote sagt, welche Images das Aufräumen trifft.
+func dockerPruneNote(variant string) string {
+	if variant == DockerPruneDangling {
+		return "preview.docker_prune_dangling"
+	}
+	return "preview.docker_prune_unused"
+}
+
 // previewDocker zeigt eine Docker-Aktion. Nach dem Skript liest der Lauf das
 // Docker-Inventar neu ein; das ist ein reiner Lesezugriff und fehlt hier.
 func (s *ServerService) previewDocker(server *domain.Server, action string, args PreviewArgs) (*ActionPreview, error) {
@@ -559,7 +574,7 @@ func (s *ServerService) previewDocker(server *domain.Server, action string, args
 		plan, err = s.planDeleteImage(server, args.Image)
 		refs = []string{args.Image}
 	default:
-		plan, err = planPruneImages(server)
+		plan, err = planPruneImages(server, args.Variant)
 	}
 	if err != nil {
 		return nil, err
@@ -580,7 +595,7 @@ func (s *ServerService) previewDocker(server *domain.Server, action string, args
 		p.note("preview.docker_image_unused")
 		p.Duration = roughDuration(1, 0, 30, 0, 0)
 	default:
-		p.note("preview.docker_prune_unused")
+		p.note(dockerPruneNote(args.Variant))
 		p.Duration = roughDuration(2, 0, 300, 0, 0)
 	}
 	if plan.rescanCVEs {

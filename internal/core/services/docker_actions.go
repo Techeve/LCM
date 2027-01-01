@@ -330,26 +330,33 @@ func (s *ServerService) planDeleteImage(server *domain.Server, image string) (do
 	return dockerPlan{name: "Image löschen: " + image, script: dockerRemoveImageScript(image)}, nil
 }
 
-// PruneDockerImages entfernt ALLE ungenutzten Images auf einen Schlag
-// (docker image prune -af) - von keinem Container referenzierte Images.
-// Bequemer als das einzelne Löschen, wenn viele Altbestände anfallen.
-func (s *ServerService) PruneDockerImages(scope repositories.AccessScope, id uint, actor string) (*domain.Job, error) {
+// PruneDockerImages entfernt ungenutzte Images auf einen Schlag, je nach
+// Variante nur die namenlosen Reste oder alle (dockerPruneScript). Bequemer als
+// das einzelne Löschen, wenn viele Altbestände anfallen.
+func (s *ServerService) PruneDockerImages(scope repositories.AccessScope, id uint, variant, actor string) (*domain.Job, error) {
 	server, err := s.servers.FindByID(scope, id)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := planPruneImages(server)
+	plan, err := planPruneImages(server, variant)
 	if err != nil {
 		return nil, err
 	}
 	return s.startDockerJob(server, plan, actor)
 }
 
-func planPruneImages(server *domain.Server) (dockerPlan, error) {
+func planPruneImages(server *domain.Server, variant string) (dockerPlan, error) {
+	if !validPruneVariant(variant) {
+		return dockerPlan{}, ErrInvalidPruneVariant
+	}
 	if !server.HasDocker && !server.IsDemo {
 		return dockerPlan{}, ErrDockerUnavailable
 	}
-	return dockerPlan{name: "Ungenutzte Images aufräumen", script: dockerPruneScript()}, nil
+	name := "Ungenutzte Images aufräumen"
+	if variant == DockerPruneDangling {
+		name = "Namenlose Image-Reste aufräumen"
+	}
+	return dockerPlan{name: name, script: dockerPruneScript(variant)}, nil
 }
 
 // RefreshDocker liest das Docker-Inventar eines Servers neu ein (reiner

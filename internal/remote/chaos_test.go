@@ -569,6 +569,30 @@ func TestChaosSubscribeNeverAcknowledged(t *testing.T) {
 	a.requireReady(3*fastKeepAlive + fastPingTimeout + 3*time.Second)
 }
 
+// TestChaosKommandoVorDemAbonnement: LCM führt den Agent schon beim Aufbau der
+// Sitzung als online, sein Kommando-Topic abonniert er erst danach. Ein Kommando
+// dazwischen darf nicht verloren gehen.
+func TestChaosKommandoVorDemAbonnement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("fehlerinjektion (echter broker, echte wartezeiten)")
+	}
+	e, hook := newFaultyEnv(t)
+	hook.stall.Store(1)
+	a := e.newAgent()
+	a.start(true)
+	waitUntil(t, 5*time.Second, "agent ist online", func() bool { return e.currentHub().Online(a.server.AgentID) })
+
+	marker := filepath.Join(t.TempDir(), "lief")
+	done := runInBackground(a, "echo x >> "+marker+"; echo fertig", 10*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	hook.Release()
+
+	requireResult(t, done, "fertig\n")
+	if runs, err := os.ReadFile(marker); err != nil || string(runs) != "x\n" {
+		t.Fatalf("das kommando lief nicht genau einmal: %q (%v)", runs, err)
+	}
+}
+
 // TestChaosRandomCutCycles: 200 zufällige Abbrüche in Folge. Danach ist der
 // Agent bereit, und die Zahl der Goroutinen ist über die Abbrüche nicht
 // gewachsen.

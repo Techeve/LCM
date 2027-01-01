@@ -87,8 +87,9 @@ Umschalter *In der Ampel* je Container.
   [Status-Berechnung](/guides/status/)); der Umschalter macht einen Container
   ausdrücklich relevant, wenn sein Image z. B. direkt von außen erreichbar ist.
 - **Löschen** (am ungenutzten Image) - einzeln per Button (`docker rmi`).
-- **Aufräum-Regel** - die Gruppen-Regel „Docker: ungenutzte Images aufräumen“
-  (`docker-prune`) räumt zeitgesteuert per `docker image prune -af` auf.
+- **Aufräumen** - **Ungenutzte aufräumen** (auf einen Schlag) und die
+  Gruppen-Regel „Docker: ungenutzte Images aufräumen“ (`docker-prune`,
+  zeitgesteuert) kennen zwei [Varianten](#zwei-varianten-beim-aufräumen).
 
 Alle Aktionen laufen als protokollierter SSH-Job mit anschließendem
 Inventar-Rescan.
@@ -99,6 +100,17 @@ alle fünf Images pauschal als CVE-relevant zu behandeln, genügt es, den
 einen `nginx`-Container zu markieren - seine CVEs zählen dann voll in die
 Ampel, die übrigen vier Images bleiben außen vor, solange niemand sie
 ebenfalls markiert.
+
+## Zwei Varianten beim Aufräumen
+
+| Variante | Was gelöscht wird | Befehl |
+|---|---|---|
+| Nur namenlose Reste (`dangling`) | Images ohne Tag, die kein Container nutzt, meist alte Stände, die ein neuer Pull abgelöst hat. | `docker image prune -f` |
+| Alle ungenutzten Images (`all`) | Jedes Image, das kein Container nutzt, auch benannte Stände, die du vielleicht zum Zurückrollen behältst. | `docker image prune -af` |
+
+Beim Aufräumen von Hand ist **Nur namenlose Reste** vorausgewählt. Auch eine neu
+angelegte Regel beginnt damit. Regeln, die es schon gab, löschen weiter alle
+ungenutzten Images; das gilt auch für API-Aufrufe ohne Angabe.
 
 ## Überholte Images und Update-Regeln
 
@@ -157,6 +169,10 @@ Hand (Compose-Update, Image-Pull, „Alle Images aktualisieren“) noch über ei
 Regel (`docker-update-unused`). Die Aktionen werden abgelehnt, ein Regellauf
 über eine Gruppe überspringt den Server mit einem Vermerk im Protokoll statt
 fehlzuschlagen.
+
+Auch die Aufräum-Regel (`docker-prune`) überspringt den Server ganz, damit alte
+Stände zum Zurückrollen erhalten bleiben. Von Hand darfst du dort weiter
+aufräumen.
 
 **Das Monitoring bleibt vollständig:** Inventar, verfügbare Updates und der
 Image-CVE-Scan laufen weiter. Abgeschaltet ist das Einspielen, nicht das

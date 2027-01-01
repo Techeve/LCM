@@ -40,6 +40,11 @@ aufbewahren, an einem Ort, der das Backup überlebt (Passwortmanager, Tresor,
 zwei Personen).
 :::
 
+Herunterladen kann ein Archiv, wer das Recht `backups:manage` hat, im Browser
+oder mit einem API-Schlüssel, der **lesen und ändern** darf. Ein Schlüssel, der
+nur lesen darf, sieht Liste und Status, bekommt aber kein Archiv (403,
+`auth.key_read_only_backup`).
+
 ![Backup-Einstellungen: automatisches Backup, erstellte Archive, Wiederherstellen](./img/backups-settings.png)
 
 ## Backup jetzt erstellen
@@ -156,6 +161,10 @@ Weitere Einstellungen:
   selbst ins neue Verzeichnis verschiebt, kommt ebenfalls weiter heran. Ist
   das bisherige Verzeichnis nicht erreichbar, bleiben die Einträge stehen, bis
   es wieder da ist (notfalls leer anlegen und dann löschen).
+  Bei einem **eigenen** Ordner warnt LCM hier und beim Start im Protokoll
+  (`backup.directory-open`), wenn Gruppe oder andere darin schreiben dürfen. Die
+  Rechte ändert es nicht, das bleibt bei NAS und Freigaben deine Sache. Den
+  Standardordner hält LCM selbst verschlossen.
 
 ### Überfällige Backups werden nachgeholt
 
@@ -278,6 +287,20 @@ Host gilt: `trivy_path`, `trivy_url`, `trivy_token`, `acme_dns_exec`, `log_file`
 `backup_dir`, `tls_ca_cert`, `tls_ca_key` und `tls_certificates` bleiben auf dem
 Stand der Instanz, in die du wiederherstellst. Beim Umzug auf einen neuen Host
 trägst du eigene Werte dort erneut ein.
+
+Auch das **Verzeichnis** aus *Einstellungen → Backups* bleibt: Nach der
+Wiederherstellung sichert LCM weiter in den Ordner, der vorher auf diesem Server
+galt, nicht in den aus der Sicherung. Auf einem frischen Server ohne Datenbank
+gilt die Vorgabe (`backup_dir` aus config.json, sonst
+`<Datenverzeichnis>/backups`). Das Journal nennt den Ordner der Sicherung, wenn
+er abweicht. Lässt sich die bisherige Datenbank nicht lesen, gilt ebenfalls die
+Vorgabe; trage deinen Ordner dann neu ein.
+
+Jeder Eintrag der Backup-Liste merkt sich seinen Ordner. Aus der Sicherung
+übernimmt LCM nur Ordner, die dieser Server selbst schon kannte. Alle anderen
+Vermerke leert es, damit Löschen und Aufbewahrung keine Archive eines anderen
+Servers treffen, etwa auf einem gemeinsamen Netzlaufwerk. Die Dateien solcher
+Einträge sucht LCM nur noch im aktuellen Verzeichnis.
 
 :::tip
 Nach dem Anstoßen einer Wiederherstellung meldet die UI dich automatisch ab -

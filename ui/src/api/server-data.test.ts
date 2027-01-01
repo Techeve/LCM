@@ -16,6 +16,13 @@ describe('Serverliste normalisieren', () => {
   it('nimmt auch ein nacktes Array', () => {
     expect(normaliseServers([{ id: 1 }]).total).toBe(1);
   });
+
+  it('meldet eine Zone, die alles erlaubt', () => {
+    const open = (openings: unknown) => normaliseServers([{ id: 1, firewall_active: true, firewall_openings: openings }]).items[0]?.firewall_all_open;
+    expect(open([{ kind: 'target', entry: 'ACCEPT' }])).toBe(true);
+    expect(open([{ kind: 'protocol', entry: 'gre' }])).toBe(false);
+    expect(open(null)).toBe(false);
+  });
 });
 
 describe('Reiter je Servertyp', () => {

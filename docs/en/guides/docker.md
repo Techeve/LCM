@@ -77,8 +77,9 @@ toggle per container.
   container as relevant, e.g. when its image is directly reachable from
   outside.
 - **Delete** (on an unused image) - individually via button (`docker rmi`).
-- **Cleanup rule** - the group rule "Docker: prune unused images"
-  (`docker-prune`) cleans up on a schedule via `docker image prune -af`.
+- **Cleanup** - **Clean up unused** (all at once) and the group rule "Docker:
+  prune unused images" (`docker-prune`, on a schedule) come in two
+  [variants](#two-cleanup-variants).
 
 All actions run as a logged SSH job with a subsequent
 inventory rescan.
@@ -88,6 +89,17 @@ only `nginx:1.25` is exposed externally (port 80/443). Instead of treating
 all five images as CVE-relevant, it's enough to mark just the `nginx`
 container - its CVEs then count fully toward the traffic light, while the
 other four images stay excluded unless someone marks them too.
+
+## Two cleanup variants
+
+| Variant | What gets deleted | Command |
+|---|---|---|
+| Only unnamed leftovers (`dangling`) | Untagged images no container uses, mostly old versions that a newer pull replaced. | `docker image prune -f` |
+| All unused images (`all`) | Every image no container uses, including tagged versions you may keep for a rollback. | `docker image prune -af` |
+
+When cleaning up by hand, **Only unnamed leftovers** is preselected. A newly
+created rule starts with it too. Rules that already existed keep deleting all
+unused images, and so do API calls that do not name a variant.
 
 ## Superseded images and update rules
 
@@ -144,6 +156,9 @@ LCM no longer pulls new image versions on this server - neither manually
 (compose update, image pull, "update all images") nor through a rule
 (`docker-update-unused`). The actions are rejected, and a rule running across
 a group skips the server with a note in the log instead of failing.
+
+The cleanup rule (`docker-prune`) also skips the server entirely, so older
+versions stay available for a rollback. You can still clean up there by hand.
 
 **Monitoring stays complete:** inventory, available updates and the image CVE
 scan keep running. What is switched off is the applying, not the looking - you

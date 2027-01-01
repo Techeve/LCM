@@ -270,6 +270,22 @@ output and SSH logs mask passwords and keys in common notations.
 
 **Removing a server** affects every group the server belongs to - including its history and, with cleanup, their accounts. A manager may therefore only do this when they manage all groups of the server (the System group does not count); otherwise it is reserved for an administrator.
 
+Besides accounts and LCM access, the cleanup also removes leftovers that carry
+credentials or point into your infrastructure:
+
+- the LCM APT cache setting (`/etc/apt/apt.conf.d/02lcm-apt-cache`),
+- the access to a central CrowdSec LAPI that is registered in LCM
+  (`/etc/crowdsec/local_api_credentials.yaml`) and the keys of bouncers that talk
+  to it directly. CrowdSec and the bouncers that cannot work without that access
+  are stopped and disabled. A standalone CrowdSec with its LAPI on the same server
+  stays as it is.
+
+Firewall rules, packages and all other services stay. If something cannot be
+removed, the server is removed anyway and LCM shows what is left. All servers sign
+in to the central LAPI with the same machine account, so LCM deregisters nothing
+there. If you no longer trust a removed server, set a new password on the central
+LAPI. Delete bouncer keys there with `cscli bouncers delete`.
+
 **Linux users of the System group** reach a server that was connected by someone without the admin role only after an admin approves them: that person has root there and could capture passwords and keys. The same applies again on reconnect with a different host key. Only an admin issues a new agent token for a server that holds such accounts. The rules of the System group apply right away (see [Approval for the System group](/en/guides/linux-users/#approval-for-the-system-group)).
 
 **The right `system:endpoints`** manages LCM's endpoints: allowed networks per service and certificates (upload, removal, reload, Let's Encrypt). It belongs to **`admin` alone** and is part of neither `settings:manage` nor the manager's rights: whoever changes it decides who can reach LCM and whom browsers and agents accept LCM from.
@@ -296,7 +312,7 @@ For processes without a browser (CI, cron, other services) there are API keys (`
 - Each key runs in the permission context of the user who created it - RBAC applies unchanged.
 - Keys can expire (`expires_in_days`) and be revoked.
 
-**Scopes:** when creating a key you choose `"scope": "read"`, `"readwrite"` (default) or `"mcp"`. A `read` key may only use `GET`/`HEAD`/`OPTIONS` - any writing method is rejected with **403** in the `Authenticate` middleware, *before* controller code runs and in addition to the RBAC check. This lets you issue, for example, monitoring keys that cannot change anything even in an admin context. An `mcp` key is strictly isolated: it works **only** on the separate MCP listener (see below) and is rejected on the regular REST API/UI. Migration 1 automatically sets keys from older versions to `readwrite` (previous behavior).
+**Scopes:** when creating a key you choose `"scope": "read"`, `"readwrite"` (default) or `"mcp"`. A `read` key may only use `GET`/`HEAD`/`OPTIONS` - any writing method is rejected with **403** in the `Authenticate` middleware, *before* controller code runs and in addition to the RBAC check. This lets you issue, for example, monitoring keys that cannot change anything even in an admin context. One exception for reading: a `read` key cannot download backups (**403**, `auth.key_read_only_backup`), even if an admin created it - an archive holds the whole database including the master key. The backup list and status stay readable. An `mcp` key is strictly isolated: it works **only** on the separate MCP listener (see below) and is rejected on the regular REST API/UI. Migration 1 automatically sets keys from older versions to `readwrite` (previous behavior).
 
 **Rate limiting:** `api_key_rate_limit_per_minute` in config.json (default 120, `0` = off) limits requests **per API key per minute** (fixed window, in-memory). The limit applies before key validation - even brute-force attempts with invalid keys are throttled. On exceeding it: **429** with a `Retry-After` header. Browser sessions are not affected. For multi-instance deployments the limit belongs in the reverse proxy or a shared store.
 
@@ -319,6 +335,7 @@ The package inventory of all servers, centrally recorded in the DB, is checked d
 - **Status effect:** critical CVE → red light, high CVE → yellow (with an insight explanation).
 - **Graceful degrade:** if Trivy is not installed on the LCM host, the feature disables itself cleanly (notice in the UI and job log); everything else runs normally. Trivy is set up separately (see Installation).
 - **Alerts:** the "Vulnerabilities (CVE)" alert rule notifies from a configurable minimum severity (see Settings → Alerts).
+- **Known limit of the image scan:** LCM checks the address of a registry before it starts Trivy, and Trivy then resolves the name again on its own. A compromised server with its own DNS name could trigger a request to the LCM host this way, without seeing its response.
 - Code: `internal/core/services/cvescan.go` (SBOM/PURL building), `internal/infrastructure/trivy/` (CLI binding).
 
 ## Restricted mode of the management user
@@ -651,6 +668,8 @@ Stored encrypted are, among others (full list in `internal/storage/rotate.go`):
 Large console output (job/SSH output) as well as the server host/name go through a GORM serializer (`aesgcm`); the server name additionally carries a **blind index** derived from the master key for searching without storing the plaintext.
 
 Values of 512 bytes and more are compressed with zstd **before** encryption - encrypted data cannot be compressed afterwards, and console output shrinks to about a sixth. The price: the length of a value reveals something about its content. Following the CRIME/BREACH pattern, this is only exploitable if an attacker can place their own text next to a secret in the **same** field and observe the length repeatedly. Console output is redacted before storage and kept at rest; no such observation channel exists.
+
+**Plaintext leftovers:** installations from before field encryption may still hold old output in plaintext in free pages of the database file. The nightly log cleanup therefore compacts the database once per installation (`VACUUM`) and truncates the write-ahead log. If there is not enough free disk space (about twice the database), a warning is logged and LCM tries again on the next run.
 
 **Rotation:** the subcommand `lcm rotate-db-key` generates a new master key and re-encrypts all registered fields in **one** transaction - the DB never ends up in a mixed state. The server-name blind index is recomputed with the new key. Newly introduced encrypted columns must be registered in `encryptedColumns` (or `serializerColumns`) so that rotation picks them up.
 

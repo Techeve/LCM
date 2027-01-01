@@ -45,8 +45,17 @@ async function click(): Promise<LcmDialog> {
 }
 
 describe('lcm-srv-agent-update', () => {
+  it('nennt die fremde Paketquelle und sperrt die Bestätigung', async () => {
+    fetchPlan.mockResolvedValue({ action: 'none', reason: 'foreign_source', installed: '2.2.0', target: '', server_version: '2.3.0', available: [], warnings: [], foreign_sources: ['https://pakete.example.org/apt'] });
+    await mount();
+    const dialog = await click();
+
+    expect(dialog.message).toContain('https://pakete.example.org/apt');
+    expect(dialog.confirmDisabled).toBe(true);
+  });
+
   it('zeigt „von → nach“ und startet das Update erst nach der Bestätigung', async () => {
-    fetchPlan.mockResolvedValue({ action: 'update', reason: '', installed: '2.2.0', target: '2.3.0', server_version: '2.3.0', available: ['2.3.0'], warnings: [] });
+    fetchPlan.mockResolvedValue({ action: 'update', reason: '', installed: '2.2.0', target: '2.3.0', server_version: '2.3.0', available: ['2.3.0'], warnings: [], foreign_sources: [] });
     startUpdate.mockResolvedValue({ status: 'started', job_id: 'job-1', job_name: 'Agent aktualisieren @ web01' });
     await mount();
     const dialog = await click();
@@ -67,7 +76,7 @@ describe('lcm-srv-agent-update', () => {
     ['none', 'no_version'],
     ['unsupported', 'not_packaged'],
   ])('bietet bei „%s“ nichts zum Bestätigen an', async (action, reason) => {
-    fetchPlan.mockResolvedValue({ action, reason, installed: '2.3.0', target: '', server_version: '2.3.0', available: [], warnings: [] });
+    fetchPlan.mockResolvedValue({ action, reason, installed: '2.3.0', target: '', server_version: '2.3.0', available: [], warnings: [], foreign_sources: [] });
     await mount();
     const dialog = await click();
     expect(dialog.confirmDisabled).toBe(true);
@@ -78,7 +87,7 @@ describe('lcm-srv-agent-update', () => {
   });
 
   it('zeigt einen Fehler des Starts im Dialog', async () => {
-    fetchPlan.mockResolvedValue({ action: 'update', reason: '', installed: '2.2.0', target: '2.3.0', server_version: '2.3.0', available: [], warnings: [] });
+    fetchPlan.mockResolvedValue({ action: 'update', reason: '', installed: '2.2.0', target: '2.3.0', server_version: '2.3.0', available: [], warnings: [], foreign_sources: [] });
     startUpdate.mockRejectedValue(new Error('Auf diesem Server läuft schon ein Job'));
     await mount();
     const dialog = await click();

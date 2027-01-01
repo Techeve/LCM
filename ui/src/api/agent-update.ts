@@ -27,13 +27,15 @@ const ACTIONS: readonly AgentUpdateAction[] = ['update', 'current', 'newer', 'no
 
 export interface AgentUpdatePlan {
   action: AgentUpdateAction;
-  /** Kennung des Grundes bei `none` und `unsupported`: no_manager, not_packaged, no_version, unknown_lcm_version. */
+  /** Kennung des Grundes bei `none` und `unsupported`: no_manager, not_packaged, no_version, unknown_lcm_version, foreign_source. */
   reason: string;
   installed: string;
   target: string;
   server_version: string;
   available: string[];
   warnings: string[];
+  /** Bei `foreign_source`: die fremden Paketquellen. */
+  foreign_sources: string[];
 }
 
 export function normaliseAgentUpdatePlan(raw: unknown): AgentUpdatePlan {
@@ -47,6 +49,7 @@ export function normaliseAgentUpdatePlan(raw: unknown): AgentUpdatePlan {
     server_version: text(r.server_version),
     available: strings(r.available),
     warnings: strings(r.warnings),
+    foreign_sources: strings(r.foreign_sources),
   };
 }
 
@@ -62,6 +65,7 @@ export function agentPlanNoteKey(plan: AgentUpdatePlan): string {
     case 'unsupported':
       return plan.reason === 'no_manager' ? 'agentUpdate.plan.noManager' : 'agentUpdate.plan.notPackaged';
     default:
+      if (plan.reason === 'foreign_source') return 'agentUpdate.plan.foreignSource';
       return plan.reason === 'unknown_lcm_version' ? 'agentUpdate.plan.unknownLcm' : 'agentUpdate.plan.noVersion';
   }
 }

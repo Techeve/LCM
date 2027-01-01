@@ -3,6 +3,7 @@ package services_test
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1097,5 +1098,57 @@ func TestJoinInstalliertSudoNichtUnnoetig(t *testing.T) {
 	joinTestServer(t, env, "web01")
 	if all := strings.Join(env.Dialer.Commands, "\n"); strings.Contains(all, "install -y sudo") {
 		t.Errorf("sudo ist vorhanden und darf nicht installiert werden:\n%s", all)
+	}
+}
+
+// TestLcmHostNacharbeit: Die Einstellung folgt nur auf eine gelungene
+// Einrichtung. Lässt sie sich nicht speichern, steht das am Job.
+func TestLcmHostNacharbeit(t *testing.T) {
+	env := newTestEnv(t)
+	env.Dialer.Responses = stdScanResponses()
+	env.Dialer.Responses["apt-get dnf zypper"] = sshx.FakeResponse{Output: "apt-get\n"}
+	self, err := env.Servers.Join(services.JoinRequest{
+		Scope: repositories.ScopeAll(), Name: "lcm-host", Host: "localhost", Port: 22, LoginUser: "root",
+		LoginPassword: "secret", ConfirmedFingerprint: env.Dialer.Fingerprint, Actor: "admin",
+	})
+	if err != nil {
+		t.Fatalf("join localhost: %v", err)
+	}
+	var calls atomic.Int32
+	env.Servers.WithLcmHostConfig(
+		func() error { calls.Add(1); return errors.New("einstellung nicht speicherbar") },
+		func(string) error { calls.Add(1); return errors.New("einstellung nicht speicherbar") },
+	)
+	scope := repositories.ScopeAll()
+	installs := map[string]func() (*domain.Job, error){
+		"Trivy":         func() (*domain.Job, error) { return env.Servers.InstallTrivy(scope, self.ID, "admin") },
+		"apt-cacher-ng": func() (*domain.Job, error) { return env.Servers.InstallAptCacher(scope, self.ID, "admin") },
+	}
+	for name, install := range installs {
+		job, err := install()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		waitFor(t, func() bool {
+			done := waitForJob(t, env, job.ID)
+			return strings.Contains(done.Output, "einstellung nicht speicherbar")
+		})
+	}
+
+	calls.Store(0)
+	env.Dialer.Responses["install -y"] = sshx.FakeResponse{Output: "E: nicht gefunden\n", ExitCode: 100}
+	for name, install := range installs {
+		job, err := install()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if done := waitForJob(t, env, job.ID); done.Status != domain.JobStatusFailed {
+			t.Fatalf("%s: Job ist %s:\n%s", name, done.Status, done.Output)
+		}
+	}
+	// Die Nacharbeit fragt den Job in Abständen ab.
+	time.Sleep(time.Second)
+	if n := calls.Load(); n != 0 {
+		t.Errorf("Einstellung %d-mal gesetzt, obwohl die Einrichtung gescheitert ist", n)
 	}
 }

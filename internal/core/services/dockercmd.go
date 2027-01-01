@@ -34,7 +34,38 @@ var (
 	// neuer Image-Versionen abgeschaltet. Betrifft nur verändernde Aktionen -
 	// Inventar und Update-Anzeige laufen weiter.
 	ErrDockerUpdatesDisabled = errors.New("docker-updates sind für diesen server abgeschaltet - das inventar wird weiter erfasst, eingespielt wird nichts")
+	ErrInvalidPruneVariant   = errors.New("ungültige variante - erwartet wird dangling (nur namenlose reste), all (alle ungenutzten) oder leer")
 )
+
+// Varianten des Aufräumens. Dangling sind Images ohne Tag, meist alte Stände,
+// die ein Pull abgelöst hat. All nimmt auch benannte Images ohne Container mit,
+// die jemand vielleicht zum Zurückrollen behält. Leer heißt All: So verhielten
+// sich Regeln und API-Aufrufe schon vor der Wahl.
+const (
+	DockerPruneDangling = "dangling"
+	DockerPruneAll      = "all"
+)
+
+func validPruneVariant(variant string) bool {
+	switch variant {
+	case "", DockerPruneDangling, DockerPruneAll:
+		return true
+	}
+	return false
+}
+
+// changedPruneVariant ist die Variante nach dem Ändern einer Regel. Ohne Angabe
+// bleibt die gespeicherte: Ein bloßes Umbenennen darf nicht mehr löschen lassen.
+func changedPruneVariant(stored, requested string) (string, error) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return stored, nil
+	}
+	if !validPruneVariant(requested) {
+		return "", ErrInvalidPruneVariant
+	}
+	return requested, nil
+}
 
 // composeUpdateScript baut das Update-Skript eines Compose-Projekts:
 // neue Images ziehen und die Container neu erstellen (`pull && up -d`).
@@ -121,8 +152,11 @@ func dockerRemoveImageScript(ref string) string {
 	return "docker rmi " + shellQuote(ref)
 }
 
-// dockerPruneScript entfernt ALLE ungenutzten Images (von keinem Container
-// referenziert) - für die Gruppen-Regel „ungenutzte Images aufräumen".
-func dockerPruneScript() string {
+// dockerPruneScript entfernt Images, die kein Container nutzt: mit Dangling nur
+// die ohne Tag, sonst alle.
+func dockerPruneScript(variant string) string {
+	if variant == DockerPruneDangling {
+		return "docker image prune -f"
+	}
 	return "docker image prune -af"
 }

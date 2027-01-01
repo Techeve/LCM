@@ -401,7 +401,7 @@ type Server struct {
 	// CI/CD, Anbieter-Wartung): LCM soll dort zusehen, nicht eingreifen.
 	// Das Inventar wird weiter erfasst und verfügbare Updates werden
 	// weiterhin angezeigt - abgeschaltet ist das Einspielen, nicht das
-	// Hinsehen.
+	// Hinsehen. Auch die Regel zum Aufräumen von Images lässt den Server aus.
 	DockerUpdatesDisabled bool `gorm:"default:false" json:"docker_updates_disabled"`
 	// DockerCVEsIgnored: Die CVE-Funde aus Container-Images dieses Servers
 	// bleiben vollständig außen vor - sie zählen weder für Ampel und Alarme

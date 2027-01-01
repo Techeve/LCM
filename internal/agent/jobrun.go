@@ -164,7 +164,8 @@ func (r *Runner) detectSystemdRun() (string, error) {
 	return path, nil
 }
 
-// spawn startet den Wrapper des Jobs. stdin läuft über eine Pipe: Es kann ein
+// spawn startet den Wrapper des Jobs. Ein Fehler heißt: Das Kommando läuft
+// nicht. stdin läuft über eine Pipe: Es kann ein
 // Passwort sein und gehört nicht auf die Platte, und ein Leser ohne Schreiber
 // sieht nur das Ende der Eingabe, kein SIGPIPE.
 func (r *Runner) spawn(j *job, stdin string) error {
@@ -194,7 +195,13 @@ func (r *Runner) spawn(j *job, stdin string) error {
 	}
 	j.proc = proc
 	j.meta.PIDStart = procStartTime(proc.Process.Pid)
-	return j.save()
+	// Ab hier läuft das Kommando. Ein Speicherfehler darf den Job nicht verwerfen,
+	// sonst liefe es unbemerkt und nicht abbrechbar weiter; follow holt das
+	// Speichern nach.
+	if err := j.save(); err != nil {
+		r.log.Warn("job state could not be stored - the command runs on, storing is retried", "id", j.id, "error", err)
+	}
+	return nil
 }
 
 // exited liefert einen Kanal, der schließt, sobald das Kommando zu Ende ist.

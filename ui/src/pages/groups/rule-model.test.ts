@@ -8,6 +8,7 @@ import {
   firewallErrors,
   firewallRules,
   firewallSummary,
+  formFromRule,
   hasFirewallErrors,
   mergeProtocols,
   parseFirewall,
@@ -18,6 +19,7 @@ import {
   withTrigger,
   withType,
 } from './rule-model';
+import type { Rule } from '../../api/groups';
 
 describe('types per trigger', () => {
   it('offers only the four baseline types for baseline rules', () => {
@@ -212,6 +214,16 @@ describe('rule form', () => {
     expect(ruleBody({ ...emptyRuleForm(3), name: ' Update ', command: 'ignored' })).toEqual({ name: 'Update', type: 'update', command: '', trigger: 3 });
     const fw = ruleBody({ ...emptyRuleForm('enforce'), name: 'fw' });
     expect(fw).toMatchObject({ type: 'firewall', command: '[]', trigger: 'enforce' });
+  });
+
+  it('starts new prune rules with the untagged leftovers and keeps existing rules on all images', () => {
+    expect(withType(emptyRuleForm(3), 'docker-prune').command).toBe('dangling');
+    expect(ruleBody({ ...withType(emptyRuleForm(3), 'docker-prune'), name: 'x' }).command).toBe('dangling');
+    const stored = (command: string) => formFromRule({ id: 1, name: 'x', type: 'docker-prune', command, enforce: false, schedule_id: 3 } as Rule);
+    expect(stored('').command).toBe('all');
+    expect(stored('dangling').command).toBe('dangling');
+    expect(ruleBody(stored('')).command).toBe('all');
+    expect(withType(withType(emptyRuleForm(3), 'docker-prune'), 'update').command).toBe('');
   });
 
   it('summarises effects', () => {

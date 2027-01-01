@@ -202,7 +202,8 @@
         "retention": "Retention (count)",
         "dir": "Directory",
         "dirPlaceholder": "<data>/backups",
-        "dirHint": "Empty uses the default directory."
+        "dirHint": "Empty uses the default directory.",
+        "dirOpen": "Other users or groups on the server may also write to your backup folder. They could delete or replace backups. LCM does not change the permissions. Allow only the LCM service to write there."
       },
       "keys": {
         "title": "Encryption",
@@ -568,7 +569,9 @@
         "off": "The agent interface is turned off.",
         "toAddresses": "Turn it on under Public addresses",
         "statusOn": "On",
-        "statusOff": "Off"
+        "statusOff": "Off",
+        "sources": "More agent sources",
+        "sourcesHint": "Agent updates only come from repo.techeve.de. If you run your own mirror, enter its host name here, one per line."
       }
     },
     "service": {
@@ -776,6 +779,8 @@
         "reapplyHelp": "Rewrites the package source of the active channel, for enterprise also the credentials. Needed for hosts switched before this version.",
         "meaning": "The next LCM updates come from this channel. The process runs as a job.",
         "unavailable": "Not available: the LCM host is not registered as an apt server. Check the self-registration.",
+        "expired": "The subscription has expired. LCM updates come from the community channel. After renewing, switch the channel to enterprise here yourself.",
+        "revertPending": "Enterprise access has ended, and the switch back to the community channel is still outstanding. LCM retries it daily.",
         "confirmTitle": "Switch to {channel}?",
         "confirmAction": "Switch",
         "confirm": {
@@ -2260,6 +2265,7 @@
       "csrf_invalid": "The request could not be verified – please reload the page",
       "forbidden": "You are missing the permission for this ({permission})",
       "invalid_credentials": "Wrong user name or password",
+      "key_read_only_backup": "A read-only API key cannot download backups",
       "key_read_only": "The API key is read-only",
       "language_invalid": "This language code is invalid",
       "login_locked": "Too many failed sign-in attempts – please try again later",
@@ -2279,7 +2285,7 @@
       "totp_setup_required": "Two-factor authentication is mandatory for your role – set it up first"
     },
     "backup": {
-      "database_path": "The archive places the database outside the data directory, so LCM does not restore it.",
+      "database_path": "The archive places the database outside the data directory or onto a file LCM needs, so LCM does not restore it.",
       "directory_unavailable": "The directory of this backup is not available. Create or mount it and delete again.",
       "failed": "The backup failed",
       "foreign_key": "The key in LCM_ENCRYPTION_KEY does not match this backup, nothing was changed. To restore it, use a fresh installation, either without the variable or with the key of the backup.",
@@ -2351,6 +2357,7 @@
       "image_unknown": "The image is not known on this server",
       "invalid_compose_name": "Invalid compose project or service name",
       "invalid_image_ref": "Invalid image reference",
+      "invalid_prune_variant": "Invalid variant, expected “dangling” or “all”",
       "no_images_to_update": "There are no used, tagged registry images on this server – nothing to update",
       "unavailable": "Docker is not available on the server",
       "updates_disabled": "Docker updates are disabled for this server"
@@ -2591,7 +2598,8 @@
       "mailer_incomplete": "The SMTP configuration is incomplete – host and sender are required",
       "mailer_no_recipients": "No admin recipients are set for the standard email sending",
       "public_host_conflict": "Each service needs its own name on the shared port: {host} is set for both {first} and {second}",
-      "session_cookie_needs_https": "The session cookie is only available when LCM is opened over HTTPS"
+      "session_cookie_needs_https": "The session cookie is only available when LCM is opened over HTTPS",
+      "agent_sources_invalid": "Agent sources: one host name or IP address per line, without http://, port or path."
     },
     "snap": {
       "invalid_name": "Invalid snap name",
@@ -3790,7 +3798,7 @@
       },
       "dockerPrune": {
         "label": "Docker: prune unused images",
-        "help": "Deletes unused Docker images (docker image prune -af)."
+        "help": "Deletes Docker images no container uses. The rule skips servers with “Do not apply Docker updates”."
       },
       "deepScan": {
         "label": "Deep scan",
@@ -4052,12 +4060,13 @@
       "done": "{name} was removed",
       "purge": {
         "label": "Also delete the LCM access on the server",
-        "on": "On: LCM's access and the distributed Linux accounts are also removed from the server.",
+        "on": "On: LCM's access and the distributed Linux accounts are also removed from the server. The LCM APT cache setting and the access to a central CrowdSec registered in LCM are removed too.",
         "off": "Off: The server is only deleted from LCM. LCM's access and the distributed accounts with their keys, passwords and sudo rights stay on it.",
         "agentLabel": "Also delete the distributed accounts on the server",
-        "agentOn": "On: Distributed accounts and profiles are removed through the agent, which has to be connected. The agent stays, remove it there with “lcm-agent uninstall”.",
+        "agentOn": "On: Distributed accounts and profiles are removed through the agent, which has to be connected. The LCM APT cache setting and the access to a central CrowdSec registered in LCM are removed too. The agent stays, remove it there with “lcm-agent uninstall”.",
         "agentOff": "Off: The server is only deleted from LCM. The distributed accounts with their keys, passwords and sudo rights stay on it, and so does the agent.",
-        "kept": "These accounts stayed on the server, LCM finds no trace of itself there"
+        "kept": "These accounts stayed on the server, LCM finds no trace of itself there",
+        "leftovers": "Not everything on the server was cleaned up"
       }
     },
     "tabs": {
@@ -6013,7 +6022,18 @@
       },
       "prune": {
         "label": "Clean up unused",
-        "help": "Removes every image no container uses, including superseded and untagged ones (docker image prune -af). Frees space; a pull brings them back when needed.",
+        "help": "Deletes Docker images no container uses and frees space. Before it starts you choose: only unnamed leftovers or all unused images.",
+        "variant": {
+          "label": "What should be deleted?",
+          "dangling": {
+            "label": "Only unnamed leftovers",
+            "text": "Deletes only untagged images no container uses, mostly old versions that were replaced."
+          },
+          "all": {
+            "label": "All unused images",
+            "text": "Deletes every image no container uses, including tagged ones you may keep for a rollback."
+          }
+        },
         "heading": "Clean up unused images on {name}?"
       },
       "relevant": {
@@ -6501,7 +6521,7 @@
       "docker": "Docker",
       "docker_updates_disabled": {
         "label": "Do not apply Docker updates",
-        "on": "On: LCM applies no new image versions here, neither by hand nor by rule. Updates are still shown.",
+        "on": "On: LCM applies no new image versions here, neither by hand nor by rule. The rule that prunes images skips this server. Updates are still shown.",
         "off": "Off: LCM may update container images.",
         "short": "LCM applies no new image versions here."
       },
@@ -6623,7 +6643,8 @@
       "noManager": "LCM finds no package manager on this server that it can update the agent with (apt, dnf, zypper, apk or pacman). Update the lcm-agent package there yourself.",
       "notPackaged": "The agent is not installed as a package on this server (for example copied by hand). It cannot be updated through the package manager – install it as a package (package source repo.techeve.de, see the setup) or replace the program by hand.",
       "noVersion": "The server's package sources offer no lcm-agent version that fits this LCM ({server}).",
-      "unknownLcm": "This LCM is a development build without a version number. LCM cannot determine a matching agent version."
+      "unknownLcm": "This LCM is a development build without a version number. LCM cannot determine a matching agent version.",
+      "foreignSource": "LCM only updates the agent from the Techeve source. The matching version would come from another source: {sources}. Remove it on the server. Or add it under Settings → General if you trust it."
     },
     "warn": {
       "enterprisePin": "An older enterprise channel setup also blocks lcm-agent on this server. The update may fail because of it – remove lcm-agent from /etc/apt/preferences.d/lcm-enterprise.pref."
@@ -6882,7 +6903,7 @@
       },
       "agentToken": {
         "label": "Renew agent token",
-        "effect": "The agent connection drops until the agent is enrolled with the new token.",
+        "effect": "The agent connection drops until the agent is enrolled with the new token. A running job then counts as failed, but its command may keep running on the server.",
         "title": "New agent token",
         "once": "The token is shown only now. LCM stores only a hash of it.",
         "enroll": "Enroll again on the server, the command asks for the token:",
@@ -7058,7 +7079,13 @@
         "view": "View",
         "remove": "Remove",
         "removeHelp": "Removes exactly this opening from the server, immediately and permanently.",
-        "confirm": "Remove the opening on {name}?"
+        "confirm": "Remove the opening on {name}?",
+        "target": "All ports are open: the zone allows everything",
+        "openAll": "Everything is open",
+        "openAllHint": "The firewalld zone allows everything (target ACCEPT). LCM’s rules do not restrict anything here.",
+        "reset": "Reset",
+        "resetHelp": "Sets the zone target to default. After that only what you allowed stays open.",
+        "resetConfirm": "Reset the zone on {name} to default?"
       },
       "ownRules": "own rules",
       "ownRulesHint": "Your own nftables rules already block everything they do not allow. LCM does not manage them. If you enable the firewall here, the rules of LCM apply in addition."
@@ -7435,11 +7462,13 @@
       "docker_pull_no_recreate": "Running containers are not recreated; the new image takes effect at the next start.",
       "docker_image_unused": "No container uses this image.",
       "docker_prune_unused": "Removes all images no container uses. Running containers are not affected.",
+      "docker_prune_dangling": "Removes only untagged images no container uses. Tagged images stay.",
       "docker_cve_rescan": "LCM then checks the images again for updates and CVEs.",
       "user_lock": "{user} can no longer log in, not even with a key.",
       "user_unlock": "{user} can log in again.",
       "user_remove_home": "The account {user} is deleted together with its home directory.",
-      "firewall_close": "Only this opening is removed, immediately and permanently. What ran through it is no longer reachable afterwards, and LCM cannot restore it."
+      "firewall_close": "Only this opening is removed, immediately and permanently. What ran through it is no longer reachable afterwards, and LCM cannot restore it.",
+      "firewall_target": "firewalld is reloaded. After that only what you allowed is reachable. Rules that existed only at runtime are lost. If LCM can no longer get in, it sets the zone back to ACCEPT."
     }
   }
 }

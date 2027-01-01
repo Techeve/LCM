@@ -128,7 +128,7 @@ func stopOnSignal(client *agent.Client, log *slog.Logger) {
 		s := <-sig
 		// Warn, damit die gewollte Trennung auch bei log_level warn im Journal steht.
 		log.Warn("signal received - disconnecting from lcm", "reason", "signal "+s.String())
-		client.Stop()
+		client.StopOnRequest()
 	}()
 }
 

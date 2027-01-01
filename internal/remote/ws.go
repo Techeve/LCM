@@ -71,7 +71,9 @@ func WSHandler(hub *Hub, trust *netfilter.ProxyTrustHolder) fiber.Handler {
 			defer ws.Close()
 			ws.SetReadLimit(wire.MaxPacketSize)
 			// Blockiert bis zum Disconnect; Fehler loggt der Broker selbst.
-			_ = hub.HandleConn(&wsNetConn{Conn: ws.NetConn(), ws: ws, remote: remote})
+			conn := newWSNetConn(ws, remote)
+			defer conn.release()
+			_ = hub.HandleConn(conn)
 		})
 		if err != nil {
 			return errUpgradeFailed
@@ -243,16 +245,43 @@ func (l *upgradeLimiter) sweep(now time.Time) {
 
 // wsNetConn adaptiert die WebSocket-Verbindung auf net.Conn für den Broker
 // (MQTT-Pakete als Binary-Messages) - 1:1 nach dem Muster von mochis
-// eigenem websocket-Listener. Deadlines/Adressen laufen über die
-// eingebettete rohe Verbindung (ws.NetConn()).
+// eigenem websocket-Listener. Deadlines, Adressen und Close laufen über die
+// eingebettete rohe Verbindung, nicht über ws.NetConn(): Das ist ein Objekt,
+// das fasthttp nach dem Ende des Handlers an die nächste Verbindung vergibt.
 type wsNetConn struct {
 	net.Conn
 	ws *websocket.Conn
+
+	// writeMu schützt ws beim Schreiben; released: fasthttp bekommt sein
+	// Objekt zurück, ab jetzt darf niemand mehr über ws schreiben.
+	writeMu  sync.Mutex
+	released bool
+
 	// remote ist die Adresse, die der Hub als Gegenstelle kennt.
 	remote net.Addr
 
 	// r ist der Reader der aktuell angebrochenen Message (nil = keine).
 	r io.Reader
+}
+
+func newWSNetConn(ws *websocket.Conn, remote net.Addr) *wsNetConn {
+	raw := ws.NetConn()
+	if u, ok := raw.(interface{ UnsafeConn() net.Conn }); ok {
+		raw = u.UnsafeConn()
+	}
+	return &wsNetConn{Conn: raw, ws: ws, remote: remote}
+}
+
+// release beendet das Schreiben, bevor der Hijack-Handler zurückkehrt. Der
+// Broker sendet in einer eigenen Goroutine, die ihn überleben kann. Ohne diese
+// Sperre griffe sie auf ein freigegebenes Objekt zu (Absturz) oder auf eines,
+// das schon zu einem anderen Agent gehört. Das Close vorweg löst einen
+// Schreiber, der an einer vollen Leitung hängt.
+func (c *wsNetConn) release() {
+	_ = c.Close()
+	c.writeMu.Lock()
+	c.released = true
+	c.writeMu.Unlock()
 }
 
 // clientAddr ist die Gegenadresse, die der Hub für die Verbindung festhält:
@@ -306,23 +335,23 @@ func (c *wsNetConn) Read(p []byte) (int, error) {
 }
 
 func (c *wsNetConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.released {
+		return 0, net.ErrClosed
+	}
 	if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
 }
 
+// Close schließt die rohe Verbindung. Das Close von fasthttp wäre ein No-op
+// (aufgeräumt wird erst, wenn der Hijack-Handler zurückkehrt), ein blockierter
+// Broker-Read bliebe damit bis zum nächsten Client-Paket hängen und
+// DisconnectClient (Token-Revocation, Shutdown) griffe erst beim Keepalive.
+// Die abgelaufene Lesefrist weckt ihn sofort.
 func (c *wsNetConn) Close() error {
-	// fasthttp liefert für gekaperte Verbindungen einen hijackConn, dessen
-	// Close() ein No-op ist (aufgeräumt wird erst, wenn der Hijack-Handler
-	// zurückkehrt). Ein blockierter Broker-Read bliebe damit bis zum
-	// nächsten Client-Paket hängen - DisconnectClient (Token-Revocation,
-	// Shutdown) würde erst beim Keepalive greifen. Deshalb: Read-Deadline
-	// in die Vergangenheit setzen (entblockt NextReader sofort) und die
-	// rohe TCP-Verbindung schließen, wo fasthttp sie freigibt.
 	_ = c.Conn.SetReadDeadline(time.Now())
-	if u, ok := c.Conn.(interface{ UnsafeConn() net.Conn }); ok {
-		_ = u.UnsafeConn().Close()
-	}
 	return c.Conn.Close()
 }

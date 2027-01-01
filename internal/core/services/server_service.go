@@ -131,6 +131,12 @@ type ServerService struct {
 	// aptCacheURL liefert die Adresse eines APT-Caches aus Einstellungen →
 	// APT-Cache (0 = der einzige; ErrNoAptCacheURL, wenn keiner). Optional.
 	aptCacheURL func(cacheID uint) (string, error)
+	// crowdsecLapis nennt die Zentralen aus den Einstellungen; die Bereinigung
+	// trennt einen Server nur von ihnen.
+	crowdsecLapis func() ([]domain.CrowdSecLapi, error)
+	// agentSourceHosts nennt die freigegebenen Quellen für lcm-agent (nil =
+	// allein die Techeve-Quelle).
+	agentSourceHosts func() AgentSourceHosts
 	// cveScanEnabled meldet, ob der CVE-Scan global aktiviert ist - steuert die
 	// automatische CVE-Neubewertung nach Paket-Updates. Optional; nil = an.
 	cveScanEnabled func() bool
@@ -226,6 +232,30 @@ func (s *ServerService) disableSelfRegistration() error {
 		return nil
 	}
 	return s.selfRegisterOff()
+}
+
+// WithCrowdSecLapis verdrahtet die Liste der CrowdSec-Zentralen.
+func (s *ServerService) WithCrowdSecLapis(fn func() ([]domain.CrowdSecLapi, error)) *ServerService {
+	s.crowdsecLapis = fn
+	return s
+}
+
+// sharedLapis sind die Adressen der Zentralen, von denen die Bereinigung trennt.
+func (s *ServerService) sharedLapis() []string {
+	if s.crowdsecLapis == nil {
+		return nil
+	}
+	lapis, err := s.crowdsecLapis()
+	if err != nil {
+		slog.Warn("decommission: crowdsec lapis could not be read, access stays on the server", "error", err)
+	}
+	return lapiAddresses(lapis)
+}
+
+// WithAgentSourceHosts verdrahtet die freigegebenen Quellen für lcm-agent.
+func (s *ServerService) WithAgentSourceHosts(fn func() AgentSourceHosts) *ServerService {
+	s.agentSourceHosts = fn
+	return s
 }
 
 // WithAptCacheURL verdrahtet die Auflösung der APT-Caches (für die Aktion
@@ -647,7 +677,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 
 	// 3.-7. Service-User provisionieren, einzigartiges Keypair erzeugen,
 	// Key-Login verifizieren, Private Key verschlüsseln und System scannen.
-	acc, err := s.establishAccess(conn, req.Host, req.Port, fp, req.Name, req.LoginUser, req.LoginPassword, req.Actor, "join:"+req.Name, req.RestrictedAccess)
+	acc, err := s.establishAccess(conn, req.Host, req.Port, fp, req.Name, req.LoginUser, req.LoginPassword, req.Actor, "join:"+req.Name, "", req.RestrictedAccess)
 	if err != nil {
 		return nil, err
 	}
@@ -873,7 +903,7 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	defer conn.Close()
 
 	// 3.-7. Wie beim Join: Service-User + neues Zertifikat + Scan.
-	acc, err := s.establishAccess(conn, host, port, fp, server.Name, loginUser, req.LoginPassword, req.Actor, "reconnect:"+server.Name, req.RestrictedAccess)
+	acc, err := s.establishAccess(conn, host, port, fp, server.Name, loginUser, req.LoginPassword, req.Actor, "reconnect:"+server.Name, server.PublicKey, req.RestrictedAccess)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,14 +1031,17 @@ func unlockAccountScript(svcUser string) string {
 // eine Sperre "!", "!!", "*"): "*" ist dann ein unbrauchbares Hash - der
 // Schlüssel-Login geht, eine Passwort-Anmeldung bleibt unmöglich. Ein echter
 // Hash bleibt unangetastet, damit ein am Server gesetztes Passwort den nächsten
-// Abgleich übersteht. "!$hash" (vom Sperren gesetzt) wird nur entsperrt, der
-// Hash bleibt erhalten. Auf BusyBox ohne usermod setzt `chpasswd -e` denselben
+// Abgleich übersteht. "!$hash" (usermod -L) und "!!$hash" (passwd -l unter RHEL)
+// werden nur entsperrt, der Hash bleibt erhalten. usermod -U nimmt je Aufruf
+// nur ein "!" weg. Auf BusyBox ohne usermod setzt `chpasswd -e` denselben
 // Wert; `passwd -u` ist der letzte Rückfall. Schlägt alles fehl, ist das kein
 // Abbruchgrund - der anschließende Key-Login-Test entscheidet.
 func accountUnlockFragment(nameExpr string) string {
 	return fmt.Sprintf(
 		`lcm_hash=$(awk -F: -v u=%[1]s '$1==u{print $2}' /etc/shadow 2>/dev/null); `+
-			`case "$lcm_hash" in \$*) ;; !\$*) usermod -U %[1]s >/dev/null 2>&1 || passwd -u %[1]s >/dev/null 2>&1 || true ;; `+
+			`case "$lcm_hash" in \$*) ;; `+
+			`!\$*|!!\$*) usermod -U %[1]s >/dev/null 2>&1 || passwd -u %[1]s >/dev/null 2>&1 || true; `+
+			`case "$lcm_hash" in !!*) usermod -U %[1]s >/dev/null 2>&1 || passwd -u %[1]s >/dev/null 2>&1 || true ;; esac ;; `+
 			`*) if command -v usermod >/dev/null 2>&1; then usermod -p '*' %[1]s >/dev/null 2>&1 || true; `+
 			`else printf '%%s:*\n' %[1]s | chpasswd -e >/dev/null 2>&1 || passwd -u %[1]s >/dev/null 2>&1 || true; fi ;; esac`,
 		nameExpr)
@@ -1024,10 +1057,11 @@ func accountUnlockFragment(nameExpr string) string {
 // im Provisionierungs-Mitschnitt.
 //
 // Gab es das Konto schon (existed), gehört es zu einem laufenden Server: Dann
-// kommt der gemerkte Zugang zurück, statt das Konto zu löschen.
-func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, existed bool, log *strings.Builder) {
+// kommt der gemerkte Zugang zurück, statt das Konto zu löschen. Geliefert wird
+// cause, ergänzt um den Hinweis, wenn dieser Zugang nicht zurückkam.
+func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, existed bool, cause error, log *strings.Builder) error {
 	if esc == nil {
-		return
+		return cause
 	}
 	script := strings.Join([]string{
 		fmt.Sprintf("rm -f /etc/sudoers.d/%s", svcUser),
@@ -1040,16 +1074,27 @@ func cleanupProvisioning(conn sshx.Conn, esc *rootEscalation, svcUser string, ex
 		script = restoreAccessScript(svcUser)
 	}
 	cmd, stdin := esc.wrap(script)
-	out, _, err := conn.RunStdin(cmd, stdin)
+	out, code, err := conn.RunStdin(cmd, stdin)
 	log.WriteString("### Rücknahme der Provisionierung\n$ " + cmd + "\n" + out + "\n")
-	if err != nil {
-		log.WriteString("Rücknahme unvollständig: " + err.Error() + "\n")
-		slog.Warn("provisioning rollback failed - check service user",
-			"service_user", svcUser, "error", err)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit-code %d", code)
 	}
+	if err == nil {
+		return cause
+	}
+	log.WriteString("Rücknahme unvollständig: " + err.Error() + "\n")
+	slog.Warn("provisioning rollback failed - check service user",
+		"service_user", svcUser, "error", err)
+	if !existed {
+		return cause
+	}
+	reason := strings.TrimSpace(err.Error() + " " + lastLines(out, 1))
+	return fmt.Errorf("%w\n\nDer bisherige Zugang ließ sich nicht wiederherstellen (%s). "+
+		"Er liegt gesichert auf dem Server unter %s, ein weiterer Versuch überschreibt ihn nicht",
+		cause, reason, savedAccessDir)
 }
 
-func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, fp, name, loginUser, loginPassword, actor, purpose string, restricted bool) (*accessResult, error) {
+func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, fp, name, loginUser, loginPassword, actor, purpose, storedKey string, restricted bool) (*accessResult, error) {
 	var log strings.Builder
 	// must führt einen Provisionierungs-Schritt aus. stdin speist bei
 	// passwort-pflichtigem sudo das Passwort ein (steht NICHT in der
@@ -1116,20 +1161,20 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	if err := ensureSudo(conn, esc, host, &log); err != nil {
 		return nil, withProvisionLog(err, log.String())
 	}
-	existed, err := saveAccess(conn, esc, svcUser, &log)
+	existed, err := saveAccess(conn, esc, svcUser, storedKey, &log)
 	if err != nil {
 		return nil, withProvisionLog(err, log.String())
 	}
 	sudoCmd, sudoStdin := esc.wrap(provision)
 	if err := must("service-user provisionieren", sudoCmd, sudoStdin); err != nil {
-		cleanupProvisioning(conn, esc, svcUser, existed, &log)
+		err = cleanupProvisioning(conn, esc, svcUser, existed, err, &log)
 		return nil, provisionSudoError(loginUser, withProvisionLog(err, log.String()))
 	}
 
 	rawKeyConn, err := s.dialer.DialKey(host, port, svcUser, privPEM, fp)
 	if err != nil {
-		cleanupProvisioning(conn, esc, svcUser, existed, &log)
-		return nil, fmt.Errorf("zertifikats-login des service-users fehlgeschlagen: %w", err)
+		err = fmt.Errorf("zertifikats-login des service-users fehlgeschlagen: %w", err)
+		return nil, cleanupProvisioning(conn, esc, svcUser, existed, err, &log)
 	}
 	keyConn := s.recorder.Record(rawKeyConn, SessionContext{
 		Actor: actor, Purpose: purpose + " (scan)", Host: host, User: svcUser,
@@ -1141,7 +1186,7 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	// als scheinbar gesund in der Übersicht landen.
 	failVerification := func(err error) (*accessResult, error) {
 		keyConn.Close()
-		cleanupProvisioning(conn, esc, svcUser, existed, &log)
+		err = cleanupProvisioning(conn, esc, svcUser, existed, err, &log)
 		return nil, withProvisionLog(err, log.String())
 	}
 
@@ -1199,8 +1244,7 @@ func (s *ServerService) establishAccess(conn sshx.Conn, host string, port int, f
 	}
 
 	if existed {
-		dropCmd, dropStdin := esc.wrap("rm -rf " + savedAccessDir)
-		_, _, _ = conn.RunStdin(dropCmd, dropStdin)
+		discardSavedAccess(conn, esc, &log)
 	}
 
 	return &accessResult{
@@ -1762,7 +1806,8 @@ func (s *ServerService) dropQueuedRuns(id uint) {
 }
 
 // purgeTarget entfernt auf dem Zielserver alle von LCM angelegten Spuren:
-// die provisionierten Linux-Benutzer (Account + sudoers) sowie die Zugänge
+// die provisionierten Linux-Benutzer (Account + sudoers), APT-Cache-Einstellung
+// und CrowdSec-Zugang (cleanupSteps) sowie die Zugänge
 // des Service-Users (authorized_keys zuerst - damit die Credentials selbst
 // dann garantiert weg sind, falls userdel den eingeloggten User nicht
 // entfernen kann). Bleibt das Konto des Service-Users bestehen, ist das ein
@@ -1779,7 +1824,7 @@ func (s *ServerService) purgeTarget(server *domain.Server, actor string) (string
 	if err != nil {
 		return "", err
 	}
-	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, accounts), "\n")))
+	out, code, runErr := conn.Run(privRun(server, strings.Join(purgeSteps(server, accounts, s.sharedLapis()), "\n")))
 	if runErr == nil && code != 0 {
 		runErr = fmt.Errorf("unvollständig (exit %d): %s", code, summarize(out))
 	}
@@ -1846,7 +1891,7 @@ func (s *ServerService) accountsToPurge(server *domain.Server) ([]purgeAccount, 
 // über den Helper. Bleibt ein verteiltes Konto zurück, endet der Lauf vor dem
 // Entfernen des LCM-Zugangs: Server und Zugang bleiben, und die Bereinigung
 // lässt sich wiederholen.
-func purgeSteps(server *domain.Server, accounts []purgeAccount) []string {
+func purgeSteps(server *domain.Server, accounts []purgeAccount, lapis []string) []string {
 	svc := server.ServiceUser
 	steps := []string{"LCM_RC=0"}
 	if !server.RestrictedSudo {
@@ -1861,6 +1906,7 @@ func purgeSteps(server *domain.Server, accounts []purgeAccount) []string {
 			removeAccountCmd(server, account), account.name))
 	}
 	steps = append(steps, `[ "$LCM_RC" = 0 ] || exit 1`)
+	steps = append(steps, cleanupSteps(server.RestrictedSudo, lapis)...)
 	switch {
 	// Beim Agent ist der Service-User root selbst, da ist nichts zu entfernen.
 	case svc == "" || server.IsAgent():

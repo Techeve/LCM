@@ -2860,6 +2860,7 @@ paths:
                   type: string
                 command:
                   type: string
+                  description: 'Je nach Regeltyp. docker-prune: dangling oder all; leer lässt die gespeicherte Variante stehen.'
                 schedule_id:
                   type: string
                 enforce:
@@ -3605,6 +3606,7 @@ paths:
                   type: string
                 command:
                   type: string
+                  description: 'Je nach Regeltyp. docker-prune: dangling (nur Images ohne Tag) oder all (alle ungenutzten); leer gilt beim Anlegen als all.'
                 schedule_id:
                   type: string
                 enforce:
@@ -4681,6 +4683,13 @@ paths:
         description: ID der Custom-Aktion (custom).
         schema:
           type: integer
+      - name: variant
+        in: query
+        required: false
+        description: Variante des Aufräumens (Aktion docker-prune). Ohne Angabe wie all.
+        schema:
+          type: string
+          enum: [dangling, all]
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -4936,8 +4945,8 @@ paths:
       - Server
       summary: Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem Löschen.
       operationId: serverCtrl_Decommission
-      description: 'Body {purge:true} bereinigt zusätzlich den Zielserver (User + LCM-Zugänge) vor dem
-        Löschen. Auf Agent-Servern entfernt purge die verteilten Konten und Profile über den Agent,
+      description: 'Body {purge:true} bereinigt zusätzlich den Zielserver (User, LCM-Zugänge, APT-Cache-Einstellung
+        und CrowdSec-Zugang) vor dem Löschen. Auf Agent-Servern entfernt purge die verteilten Konten und Profile über den Agent,
         der dafür verbunden sein muss; der Agent selbst bleibt installiert. Ohne purge wird der Server nur aus dem LCM entfernt. Wer nicht alle Gruppen des
         Servers verwaltet (außer der System-Gruppe), bekommt 403 `server.shared_groups`.
 
@@ -4964,7 +4973,8 @@ paths:
       responses:
         '200':
           description: Erfolgreich. `kept_accounts` nennt Konten, die ohne Spur von LCM auf dem Server
-            geblieben sind (sonst `null`).
+            geblieben sind (sonst `null`), `cleanup_failures`, was die Bereinigung von APT-Cache-Einstellung
+            und CrowdSec-Zugang nicht entfernen konnte (sonst `null`).
         '401':
           description: Nicht angemeldet.
         '403':
@@ -6135,9 +6145,9 @@ paths:
     post:
       tags:
       - Server
-      summary: Entfernt alle ungenutzten Images (docker image prune -af) auf einen Schlag.
+      summary: Entfernt ungenutzte Images auf einen Schlag, nur die namenlosen Reste oder alle.
       operationId: serverCtrl_PruneDockerImages
-      description: 'Entfernt alle ungenutzten Images (docker image prune -af) auf einen Schlag.
+      description: 'Entfernt ungenutzte Images auf einen Schlag, nur die namenlosen Reste oder alle.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -6147,6 +6157,17 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                variant:
+                  type: string
+                  enum: [dangling, all]
+                  description: 'dangling: nur Images ohne Tag (docker image prune -f). all: alle ungenutzten (docker image prune -af). Ohne Angabe wie all.'
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -6322,7 +6343,7 @@ paths:
       - Server
       summary: Fremde Freigaben der firewalld-Zone entfernen.
       operationId: serverCtrl_RemoveFirewallOpenings
-      description: 'Body {openings:[{kind,entry}]} mit kind forward-port|source-port|protocol und entry wie firewall-cmd ihn ausgibt - GET /servers/{id} nennt sie unter firewall_openings. Entfernt genau diese, dauerhaft und zur Laufzeit; eine Weiterleitung des SSH-Ports lehnt LCM ab. Asynchroner Job, Antwort 202 {status, job_id, job_name}.
+      description: 'Body {openings:[{kind,entry}]} mit kind forward-port|source-port|protocol|target und entry wie firewall-cmd ihn ausgibt - GET /servers/{id} nennt sie unter firewall_openings. Entfernt genau diese, dauerhaft und zur Laufzeit; eine Weiterleitung des SSH-Ports lehnt LCM ab. target mit entry ACCEPT stellt das Ziel der Zone auf default und lädt firewalld neu; ohne eigene SSH-Freigabe bleibt es stehen. Asynchroner Job, Antwort 202 {status, job_id, job_name}.
 
 
         Benötigte Berechtigung: `servers:write`.'
@@ -7169,7 +7190,7 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
-          description: 'Der Plan: action (update, current, newer, none, unsupported), installed, target, server_version, available.'
+          description: 'Der Plan: action (update, current, newer, none, unsupported), installed, target, server_version, available. Es zählen nur Versionen aus der Techeve-Quelle oder einem freigegebenen Spiegel; käme die gesuchte aus einer fremden Quelle, ist action none, reason foreign_source, und foreign_sources nennt sie.'
         '409':
           description: Der Agent ist nicht verbunden oder der Server ist kein Agent-Server.
         '401':
@@ -7358,6 +7379,8 @@ paths:
           description: Nicht angemeldet.
         '403':
           description: Keine Berechtigung.
+        '404':
+          description: Der Benutzer gehört nicht zu diesem Server.
   /api/v1/servers/{id}/repositories:
     get:
       tags:
@@ -9027,7 +9050,9 @@ paths:
       - sessionAuth: []
       - apiKeyAuth: []
       description: 'Benötigte Berechtigung: `settings:manage`. `browser_session_cookie_available` sagt,
-        ob diese Anfrage über HTTPS kam (die Cookie-Variante also wählbar ist).'
+        ob diese Anfrage über HTTPS kam (die Cookie-Variante also wählbar ist),
+        `backup_dir_writable_by_others`, ob Gruppe oder andere in den eigenen Sicherungsordner schreiben
+        dürfen.'
       responses:
         '200':
           description: Erfolgreich.
@@ -9099,6 +9124,9 @@ paths:
                 browser_session_mode_confirmed:
                   type: boolean
                   description: Der Betreiber hat die Wahl bewusst getroffen (Frage nach den Pflichtschritten).
+                agent_package_sources:
+                  type: string
+                  description: 'Hostnamen eigener Spiegel, aus denen ein Agent-Update lcm-agent nehmen darf, je Zeile einer (leer = nur repo.techeve.de). Ohne Schema, Port und Pfad, sonst 400 `settings.agent_sources_invalid`.'
                 job_idle_timeout_minutes:
                   type: integer
                 job_idle_timeout_slow_minutes:
@@ -9772,7 +9800,8 @@ paths:
       description: 'Liefert das verschlüsselte .lcmbak-Archiv zum Herunterladen.
 
 
-        Benötigte Berechtigung: `backups:manage`.'
+        Benötigte Berechtigung: `backups:manage`. Ein API-Schlüssel, der nur lesen darf, bekommt 403
+        `auth.key_read_only_backup`.'
       parameters:
       - name: name
         in: path

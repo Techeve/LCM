@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { enterpriseAllowed, readAptChannels, readSubscription } from '../../../api/settings';
-import { displayVersion, featureBehind, featureLabel, returnBlocked, subscriptionState } from './subscription-model';
+import { channelNotice, displayVersion, featureBehind, featureLabel, returnBlocked, subscriptionState } from './subscription-model';
 
 const base = readSubscription({ configured: true, status: 'active', days_left: 200, apt_channel: 'beta' });
 
@@ -29,6 +29,27 @@ describe('Subscription-Zustand', () => {
     expect(enterpriseAllowed(base)).toBe(true);
     expect(enterpriseAllowed({ ...base, status: 'expired' })).toBe(false);
     expect(enterpriseAllowed({ ...base, configured: false })).toBe(false);
+  });
+});
+
+describe('Hinweis zum Paketkanal', () => {
+  const pending = { tone: 'warn', key: 'settings.subscription.apt.revertPending' };
+  const at = (over: Partial<typeof base>) => channelNotice({ ...base, ...over });
+
+  it('meldet die ausstehende Rückstellung, solange der beendete Zugang noch am Enterprise-Kanal hängt', () => {
+    expect(at({ status: 'expired', aptChannel: 'enterprise' })).toEqual(pending);
+    expect(at({ status: 'revoked', aptChannel: 'enterprise' })).toEqual(pending);
+    expect(at({ configured: false, status: '', aptChannel: 'enterprise' })).toEqual(pending);
+  });
+
+  it('sagt nach dem Ablauf, dass wieder Community-Updates kommen', () => {
+    expect(at({ status: 'expired', aptChannel: 'community' })).toEqual({ tone: 'info', key: 'settings.subscription.apt.expired' });
+  });
+
+  it('schweigt bei gültigem oder unbekanntem Stand und im Beta-Kanal', () => {
+    for (const status of ['active', 'unreachable', '']) expect(at({ status, aptChannel: 'enterprise' })).toBeUndefined();
+    expect(at({ status: 'expired', aptChannel: 'beta' })).toBeUndefined();
+    expect(at({ configured: false, status: '', aptChannel: 'community' })).toBeUndefined();
   });
 });
 

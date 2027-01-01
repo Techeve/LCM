@@ -209,7 +209,7 @@ interface. Neither are the certificates you upload in LCM. More under
 
 | Field | Type | Default | Meaning | Interface |
 |---|---|---|---|---|
-| `database_path` | text | `app.db` | Path of the SQLite database, relative to the data directory or absolute. LCM refuses to restore a backup whose `database_path` lies outside the data directory. | no |
+| `database_path` | text | `app.db` | Path of the SQLite database, relative to the data directory or absolute. When restoring, LCM refuses a backup whose `database_path` lies outside the data directory or on something LCM needs itself (such as `lcm.key`, `config.json`, certificates, `version.json`, `backups/`, `tls/`, `logs/`). The path already configured on this server stays allowed. | no |
 | `backup_dir` | text | empty | Target directory of the backups (absolute). Empty means `<data directory>/backups`. The file only provides the default: at start LCM writes it into the settings if nothing is there yet. | wins (*Settings → Backups*, field *Directory*) |
 
 ### CVE scan (Trivy)

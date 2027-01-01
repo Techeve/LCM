@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readAptChannels, readSubscription } from '../../api/settings';
+import { t } from '../../lib/i18n';
 
 const live = vi.hoisted(() => ({ subscription: undefined as unknown, channels: undefined as unknown }));
 const activateSubscription = vi.fn();
@@ -130,5 +131,20 @@ describe('Subscription als Einstellungsseite', () => {
     await activate(page);
     expect(root(page).querySelector('[data-field="recommend"]')).toBeNull();
     expect(radio(page, 0).checked).toBe(true);
+  });
+
+  it.each([
+    ['community', 'settings.subscription.apt.expired'],
+    ['enterprise', 'settings.subscription.apt.revertPending'],
+  ])('erklärt bei abgelaufener Subscription den Paketkanal (%s)', async (aptChannel, key) => {
+    live.subscription = subscription({ configured: true, status: 'expired', apt_channel: aptChannel });
+    const page = await mount(false);
+    expect(root(page).querySelector('[data-field="channel-notice"]')?.textContent).toContain(t(key));
+  });
+
+  it('zeigt mit aktiver Subscription keinen Hinweis zum Paketkanal', async () => {
+    live.subscription = subscription({ configured: true, status: 'active', apt_channel: 'enterprise' });
+    const page = await mount(false);
+    expect(root(page).querySelector('[data-field="channel-notice"]')).toBeNull();
   });
 });

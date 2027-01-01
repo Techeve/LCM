@@ -2,6 +2,7 @@
 // Die Antworten werden tolerant gelesen; was die API nicht liefert, bleibt leer und wird nicht erfunden.
 
 import { api } from '../lib/api';
+import type { PruneVariant } from '../lib/prune-variants';
 import { SERVERS_URL, type StartedJob } from './servers';
 
 type Raw = Record<string, unknown>;
@@ -39,7 +40,7 @@ export const opsApi = {
   dockerPullAll: (id: number) => job(`${opsDockerUrl(id)}/pull-all`),
   composeUpdate: (id: number, project: string, service = '') => job(`${opsDockerUrl(id)}/compose-update`, { project, service }),
   dockerRemoveImage: (id: number, image: string) => job(`${opsDockerUrl(id)}/remove-image`, { image }),
-  dockerPrune: (id: number) => job(`${opsDockerUrl(id)}/prune`),
+  dockerPrune: (id: number, variant: PruneVariant) => job(`${opsDockerUrl(id)}/prune`, { variant }),
   cveRelevance: (id: number, name: string, relevant: boolean) => api.post<unknown>(`${opsDockerUrl(id)}/cve-relevance`, { name, relevant }),
   usersRefresh: (id: number) => api.post<unknown>(`${opsUsersUrl(id)}/refresh`),
   userDisable: (id: number, username: string) => api.post<unknown>(`${opsUsersUrl(id)}/disable`, { username }),

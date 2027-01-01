@@ -299,6 +299,15 @@ Key und Zugangsschlüssel liegen AES-GCM-verschlüsselt in der Datenbank. Beim
 Umstellen geht der Zugangsschlüssel über die Standardeingabe und steht in keinem
 Befehl.
 
+Endet der Zugang - die Subscription ist abgelaufen, widerrufen oder entfernt -
+und hängt der LCM-Host am Enterprise-Kanal, stellt LCM ihn auf den
+Community-Kanal zurück, sobald es davon erfährt. Eine Karenz gibt es nicht, weil
+der Repository-Server den Zugang mit dem Ablauf sperrt. Scheitert die
+Rückstellung, etwa weil der Host gerade nicht erreichbar ist, versucht LCM es
+täglich erneut; jeder Versuch steht in der Jobliste. Ist nur der
+Subscription-Dienst nicht erreichbar, bleibt der Kanal, wie er ist. Nach der
+Verlängerung stellst du den Kanal selbst wieder auf Enterprise.
+
 ### Beta-Kanal: ohne Subscription, ohne Konsole
 
 Der Beta-Kanal ist offen - für ihn braucht es **keine Subscription**. Die

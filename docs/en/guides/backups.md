@@ -39,6 +39,10 @@ backup cannot be restored - keep it somewhere that outlives the backup
 (password manager, vault, two people).
 :::
 
+An archive can be downloaded with the `backups:manage` permission, in the
+browser or with an API key that may **read and write**. A read-only key sees the
+list and status but gets no archive (403, `auth.key_read_only_backup`).
+
 ![Backup settings: automatic backup, created archives, restore](./img/backups-settings.png)
 
 ## Create a backup now
@@ -152,6 +156,10 @@ Further settings:
   directory yourself works as well. If the previous directory is not
   available, the entries remain until it is back (create it empty if need be,
   then delete).
+  For a **custom** folder LCM warns here, and in the log at start
+  (`backup.directory-open`), when group or others may write to it. It does not
+  change the permissions; on a NAS or share that stays your job. LCM keeps the
+  default folder closed itself.
 
 ### Overdue backups are caught up
 
@@ -268,6 +276,19 @@ particular host: `trivy_path`, `trivy_url`, `trivy_token`, `acme_dns_exec`,
 `log_file`, `backup_dir`, `tls_ca_cert`, `tls_ca_key` and `tls_certificates`
 stay as they are on the instance you restore into. When moving to a new host,
 enter your own values there again.
+
+The **Directory** from *Settings → Backups* stays as well: after the restore LCM
+keeps backing up to the folder that was in effect on this server before, not to
+the one from the backup. On a fresh server without a database the default
+applies (`backup_dir` from config.json, otherwise `<data-dir>/backups`). The
+journal names the backup's folder if it differs. If the previous database cannot
+be read, the default applies too; enter your folder again in that case.
+
+Every entry in the backup list remembers its folder. From the backup LCM only
+takes over folders this server already knew. It clears all other notes, so that
+deleting and retention never hit the archives of another server, for example on
+a shared network drive. The files of such entries are only searched in the
+current directory.
 
 :::tip
 After triggering a restore, the UI logs you out automatically -

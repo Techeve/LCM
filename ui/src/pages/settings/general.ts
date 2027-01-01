@@ -32,6 +32,7 @@ const FIELDS: FieldSpec[] = [
   ...ADDRESS_FIELDS,
   choice('browser_session_mode', () => 'memory'),
   int('session_ttl_minutes', 0, 43200),
+  text('agent_package_sources', LIMITS.list, 'text'),
   int('job_idle_timeout_minutes', 0, 1440),
   int('job_idle_timeout_slow_minutes', 0, 1440),
   int('packages_stale_warn_hours', 24, 720),
@@ -105,6 +106,7 @@ export class SettingsGeneral extends SettingsForm {
 
   protected override fieldForCode(code: string): string | undefined {
     if (code === 'settings.mail_password_renew') return 'mail_password';
+    if (code === 'settings.agent_sources_invalid') return 'agent_package_sources';
     return code === 'settings.mailer_incomplete' ? 'mail_host' : undefined;
   }
 
@@ -186,12 +188,18 @@ export class SettingsGeneral extends SettingsForm {
   #agentMode(settings: GlobalSettings, draft: Draft): TemplateResult {
     const address = shownUrls(draft, settings).agent;
     const { checked, lock } = switchState(draft, settings, 'agent');
-    return html`<lcm-card level="3" variant="inset" collapsible data-card="agent" heading=${t('settings.general.agent.title')} subtitle=${t('settings.general.agent.subtitle')}>
+    return html`<lcm-card level="3" variant="inset" collapsible ?open=${'agent_package_sources' in this._errors} data-card="agent" heading=${t('settings.general.agent.title')} subtitle=${t('settings.general.agent.subtitle')}>
       <lcm-status slot="actions" data-field="agent-status" level=${checked ? 'ok' : 'unknown'} label=${t(checked ? 'settings.general.agent.statusOn' : 'settings.general.agent.statusOff')}></lcm-status>
       <div class="fields">
         <p class="muted">${t('settings.general.agent.text')}</p>
         ${checked ? nothing : this.#agentOff(lock === 'noName')}
         ${address ? html`<lcm-copy-field label=${t('settings.general.agent.address')} value=${address}></lcm-copy-field>` : nothing}
+        ${this.area('agent_package_sources', t('settings.general.agent.sources'), {
+          rows: 3,
+          width: 'l',
+          placeholder: 'mirror.example.org',
+          hint: t('settings.general.agent.sourcesHint'),
+        })}
         <div class="row">
           <lcm-button variant="outline" icon="server" href="/servers/join?mode=agent">${t('settings.general.agent.join')}</lcm-button>
         </div>

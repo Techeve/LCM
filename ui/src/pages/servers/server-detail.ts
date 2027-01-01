@@ -474,7 +474,7 @@ export class ServerDetail extends LitElement {
             data-tour="firewall"
             icon="firewall"
             @click=${() => (server.proxmox_type ? void router.navigate(serverPath(server.id, 'security')) : router.setQuery({ modal: 'firewall' }))}
-            >${t('servers.bar.firewall.label')}${server.firewall_active ? ' ✓' : ''}</lcm-button
+            >${t('servers.bar.firewall.label')}${server.firewall_active && !server.firewall_all_open ? ' ✓' : ''}</lcm-button
           >`
         : nothing}
       ${write
@@ -624,6 +624,9 @@ export class ServerDetail extends LitElement {
       toast({ tone: 'ok', title: t('servers.remove.done', { name: server.name }) });
       if (result.kept_accounts?.length) {
         toast({ tone: 'warn', title: t('servers.remove.purge.kept'), message: result.kept_accounts.join(', '), duration: 0 });
+      }
+      if (result.cleanup_failures?.length) {
+        toast({ tone: 'warn', title: t('servers.remove.purge.leftovers'), message: result.cleanup_failures.join(' · '), duration: 0 });
       }
       this._remove = false;
       refreshServer(server.id);

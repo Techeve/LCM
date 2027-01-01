@@ -280,6 +280,23 @@ Passwörter und Schlüssel in gängigen Schreibweisen.
 
 **Server entfernen** wirkt für jede Gruppe, in der der Server liegt - samt Historie und, mit Bereinigung, deren Konten. Ein Manager darf das deshalb nur, wenn er alle Gruppen des Servers verwaltet (die System-Gruppe zählt nicht); sonst bleibt es einem Administrator vorbehalten.
 
+Die Bereinigung entfernt neben Konten und LCM-Zugang auch Reste mit Zugangsdaten
+oder Verweisen auf deine Infrastruktur:
+
+- die APT-Cache-Einstellung von LCM (`/etc/apt/apt.conf.d/02lcm-apt-cache`),
+- den Zugang zu einer zentralen CrowdSec-LAPI, die in LCM eingetragen ist
+  (`/etc/crowdsec/local_api_credentials.yaml`) und die Schlüssel von Bouncern, die
+  direkt an ihr hängen. CrowdSec und die Bouncer, die ohne diesen Zugang nicht
+  arbeiten, werden angehalten und abgeschaltet. Ein eigenständiges CrowdSec und
+  eine Zentrale, die LCM nicht kennt, bleiben, wie sie sind.
+
+Firewall-Regeln, Pakete und alle übrigen Dienste bleiben. Lässt sich etwas davon
+nicht entfernen, wird der Server trotzdem entfernt, und LCM zeigt, was geblieben
+ist. Alle Server melden sich mit demselben Maschinenkonto an der Zentrale an, LCM
+meldet dort deshalb nichts ab. Ist einem entfernten Server nicht mehr zu trauen,
+vergib an der Zentrale ein neues Passwort. Schlüssel von Bouncern löschst du dort
+mit `cscli bouncers delete`.
+
 **Linux-Benutzer der System-Gruppe** kommen auf einen Server, den jemand ohne Admin-Rolle angebunden hat, erst nach der Freigabe durch einen Admin: Diese Person hat dort root und könnte Passwörter und Schlüssel abgreifen. Das gilt erneut beim neu Verbinden mit anderem Host-Key. Ein neues Agent-Token für einen Server mit solchen Konten stellt nur ein Admin aus. Die Regeln der System-Gruppe gelten sofort (siehe [Freigabe für die System-Gruppe](/guides/linux-users/#freigabe-für-die-system-gruppe)).
 
 **Das Recht `system:endpoints`** verwaltet die Endpunkte von LCM: erlaubte Netzbereiche je Dienst und Zertifikate (Hochladen, Entfernen, Neuladen, Let's Encrypt). Es liegt **allein bei `admin`** und gehört weder zu `settings:manage` noch zu den Rechten des Managers: Wer das ändert, bestimmt, wer LCM erreicht und wem Browser und Agenten LCM abnehmen.
@@ -306,7 +323,7 @@ Für Prozesse ohne Browser (CI, Cron, andere Dienste) gibt es API-Keys (`X-API-K
 - Jeder Key läuft im Rechte-Kontext des erstellenden Users - RBAC gilt unverändert.
 - Keys können ablaufen (`expires_in_days`) und widerrufen werden.
 
-**Scopes:** Beim Erstellen wählt man `"scope": "read"`, `"readwrite"` (Default) oder `"mcp"`. Ein `read`-Key darf nur `GET`/`HEAD`/`OPTIONS` - jede schreibende Methode wird in der `Authenticate`-Middleware mit **403** abgelehnt, *bevor* Controller-Code läuft und zusätzlich zur RBAC-Prüfung. Damit lassen sich z.B. Monitoring-Keys ausgeben, die selbst im Admin-Kontext nichts verändern können. Ein `mcp`-Key ist strikt isoliert: Er funktioniert **ausschließlich** auf dem separaten MCP-Listener (siehe unten) und wird auf der regulären REST-API/UI abgewiesen. Migration 1 setzt Keys aus älteren Versionen automatisch auf `readwrite` (bisheriges Verhalten).
+**Scopes:** Beim Erstellen wählt man `"scope": "read"`, `"readwrite"` (Default) oder `"mcp"`. Ein `read`-Key darf nur `GET`/`HEAD`/`OPTIONS` - jede schreibende Methode wird in der `Authenticate`-Middleware mit **403** abgelehnt, *bevor* Controller-Code läuft und zusätzlich zur RBAC-Prüfung. Damit lassen sich z.B. Monitoring-Keys ausgeben, die selbst im Admin-Kontext nichts verändern können. Eine Ausnahme beim Lesen: Ein `read`-Key lädt keine Sicherungen herunter (**403**, `auth.key_read_only_backup`), auch wenn ihn ein Admin angelegt hat - ein Archiv enthält die ganze Datenbank samt Master-Key. Liste und Status der Sicherungen bleiben lesbar. Ein `mcp`-Key ist strikt isoliert: Er funktioniert **ausschließlich** auf dem separaten MCP-Listener (siehe unten) und wird auf der regulären REST-API/UI abgewiesen. Migration 1 setzt Keys aus älteren Versionen automatisch auf `readwrite` (bisheriges Verhalten).
 
 **Rate-Limiting:** `api_key_rate_limit_per_minute` in der config.json (Default 120, `0` = aus) begrenzt Requests **pro API-Key und Minute** (Fixed-Window, in-memory). Das Limit greift vor der Key-Validierung - auch Brute-Force mit ungültigen Keys wird gedrosselt. Bei Überschreitung: **429** mit `Retry-After`-Header. Browser-Sitzungen sind nicht betroffen. Für Multi-Instanz-Deployments gehört das Limit in den Reverse-Proxy oder einen geteilten Store.
 
@@ -329,6 +346,7 @@ Der zentral in der DB erfasste Paketbestand aller Server wird täglich (Cron ein
 - **Status-Wirkung:** kritische CVE → Ampel rot, hohe CVE → gelb (mit Insight-Begründung).
 - **Graceful Degrade:** Ist Trivy auf dem LCM-Host nicht installiert, deaktiviert sich das Feature sauber (Hinweis in UI und Job-Log); alles andere läuft normal. Trivy wird separat eingerichtet (siehe Installation).
 - **Alarme:** Die Alarm-Regel „Sicherheitslücken (CVE)" benachrichtigt ab einer konfigurierbaren Mindest-Schwere (siehe Einstellungen → Alarme).
+- **Bekannte Grenze beim Image-Scan:** LCM prüft die Adresse einer Registry, bevor es Trivy startet, Trivy löst den Namen danach selbst noch einmal auf. Ein übernommener Server mit eigenem DNS-Namen könnte so eine Anfrage an den LCM-Host auslösen, ohne deren Antwort zu sehen.
 - Code: `internal/core/services/cvescan.go` (SBOM/PURL-Bau), `internal/infrastructure/trivy/` (CLI-Anbindung).
 
 ## Eingeschränkter Modus des Management-Benutzers
@@ -679,6 +697,8 @@ Verschlüsselt gespeichert werden u.&nbsp;a. (vollständige Liste in `internal/s
 Großvolumige Konsolen-Ausgaben (Job-/SSH-Output) sowie der Server-Host/-Name laufen über einen GORM-Serializer (`aesgcm`); der Servername trägt zusätzlich einen aus dem Master-Key abgeleiteten **Blindindex** für die Suche, ohne den Klartext zu speichern.
 
 Werte ab 512 Byte komprimiert der Serializer **vor** dem Verschlüsseln mit zstd - verschlüsselte Daten lassen sich hinterher nicht mehr komprimieren, und Konsolen-Ausgaben schrumpfen dabei auf etwa ein Sechstel. Der Preis: Die Länge eines Werts verrät etwas über seinen Inhalt. Ausnutzbar ist das nach dem Muster von CRIME/BREACH nur, wenn ein Angreifer eigenen Text neben ein Geheimnis in **dasselbe** Feld bringt und die Länge wiederholt beobachten kann. Konsolen-Ausgaben werden vor dem Speichern redigiert und liegen at rest; ein solcher Beobachtungskanal besteht nicht.
+
+**Klartext-Reste:** Installationen aus der Zeit vor der Feldverschlüsselung können in freien Seiten der Datenbankdatei noch alte Ausgaben im Klartext haben. Die nächtliche Log-Bereinigung verdichtet die Datenbank deshalb einmal je Installation (`VACUUM`) und kürzt dabei das Write-Ahead-Log. Reicht der freie Plattenplatz nicht (etwa das Doppelte der Datenbank), steht eine Warnung im Protokoll, und LCM versucht es beim nächsten Lauf erneut.
 
 **Rotation:** Das Unterkommando `lcm rotate-db-key` erzeugt einen neuen Master-Key und verschlüsselt alle registrierten Felder in **einer** Transaktion neu - die DB bleibt nie in einem gemischten Zustand. Der Blindindex des Servernamens wird dabei mit dem neuen Schlüssel neu berechnet. Neu eingeführte verschlüsselte Spalten müssen in `encryptedColumns` (bzw. `serializerColumns`) registriert werden, damit die Rotation sie erfasst.
 

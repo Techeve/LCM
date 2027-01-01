@@ -812,7 +812,7 @@ func New(deps Deps) *fiber.App {
 	// Vor den Routen mit :name - sonst läse DELETE den Pfad als Dateinamen.
 	api.Get("/system/backups/staged-restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.StagedRestore)
 	api.Delete("/system/backups/staged-restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DiscardStagedRestore)
-	api.Get("/system/backups/:name/download", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DownloadBackup)
+	api.Get("/system/backups/:name/download", middlewares.RequirePermission(domain.PermBackupsManage), middlewares.DenyBackupToReadOnlyKey(), opsCtrl.DownloadBackup)
 	api.Delete("/system/backups/:name", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.DeleteBackup)
 	api.Post("/system/backups/:name/restore", middlewares.RequirePermission(domain.PermBackupsManage), opsCtrl.RestoreBackup)
 

@@ -115,7 +115,7 @@ func TestDockerAktionWarntBeiUnlesbaremBestand(t *testing.T) {
 		env.Dialer.Responses[k] = v
 	}
 
-	if _, err := env.Servers.PruneDockerImages(repositories.ScopeAll(), id, "admin"); err != nil {
+	if _, err := env.Servers.PruneDockerImages(repositories.ScopeAll(), id, "", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	job := waitServerJob(t, env, id, domain.RuleTypeDockerUpdate)

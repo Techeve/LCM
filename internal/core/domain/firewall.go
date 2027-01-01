@@ -86,10 +86,12 @@ const (
 
 // Arten der Freigaben einer firewalld-Zone, die LCM nie selbst setzt. Die Werte
 // heißen wie die Optionen von firewall-cmd (--remove-forward-port=…).
+// FirewallTarget ist das Ziel der Zone: Steht es auf ACCEPT, ist alles offen.
 const (
 	FirewallForwardPort = "forward-port"
 	FirewallSourcePort  = "source-port"
 	FirewallProtocol    = "protocol"
+	FirewallTarget      = "target"
 )
 
 // FirewallOpening ist eine solche Freigabe, so wie firewall-cmd sie ausgibt.

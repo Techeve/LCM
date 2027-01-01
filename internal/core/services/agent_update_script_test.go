@@ -65,8 +65,8 @@ func TestAgentVersionsSkriptLiestInstalliertUndVerfuegbar(t *testing.T) {
 	if got.Installed != "2.2.0" || len(got.Available) != 3 {
 		t.Fatalf("ausgewertet: %+v\nausgabe:\n%s", got, out)
 	}
-	if got.Sources["2.3.0"] != "https://repo.techeve.de community/main amd64 Packages" {
-		t.Errorf("quelle der 2.3.0 = %q", got.Sources["2.3.0"])
+	if src := got.Origins["2.3.0"]; len(src) == 0 || src[0] != "https://repo.techeve.de community/main amd64 Packages" {
+		t.Errorf("quelle der 2.3.0 = %q", got.Origins["2.3.0"])
 	}
 	// Mit refresh: erst die Paketlisten erneuern (apt-get update), dann lesen.
 	log, _ := os.ReadFile(calls)

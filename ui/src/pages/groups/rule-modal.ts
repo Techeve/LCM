@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from 'lit';
+import '../../components/lcm-choice';
 import '../../components/lcm-input';
 import '../../components/lcm-select';
 import type { Option } from '../../components/lcm-select';
@@ -22,6 +23,7 @@ import {
 import { auth } from '../../lib/auth';
 import { I18nController } from '../../lib/controllers';
 import { errorText, t } from '../../lib/i18n';
+import { pruneChoices } from '../../lib/prune-variants';
 import { store } from '../../lib/store';
 import { LIMITS } from '../../lib/validate';
 import { cronText } from './cron-describe';
@@ -255,6 +257,8 @@ export class LcmGroupsRuleModal extends LitElement {
         return this.#aptCacheField();
       case 'docker-scope':
         return this.#dockerScopeField(message);
+      case 'docker-prune':
+        return this.#dockerPruneField();
       case 'dns-domains':
         return this.#dnsDomainsField(message);
       case 'firewall':
@@ -324,6 +328,16 @@ export class LcmGroupsRuleModal extends LitElement {
       hint=${t('rules.form.dockerScopeHint')}
       @lcm-input=${(e: CustomEvent<{ value: string }>) => this.#command(e.detail.value)}
     ></lcm-input>`;
+  }
+
+  #dockerPruneField() {
+    return html`<lcm-choice
+      stacked
+      label=${t('serverOps.docker.prune.variant.label')}
+      .options=${pruneChoices()}
+      value=${this._form.command}
+      @lcm-change=${(e: CustomEvent<{ value: string }>) => this.#command(e.detail.value)}
+    ></lcm-choice>`;
   }
 
   #dnsDomainsField(message: string) {

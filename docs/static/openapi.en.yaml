@@ -2773,6 +2773,7 @@ paths:
                   type: string
                 command:
                   type: string
+                  description: 'Depends on the rule type. docker-prune: dangling or all; empty keeps the stored variant.'
                 schedule_id:
                   type: string
                 enforce:
@@ -3496,6 +3497,7 @@ paths:
                   type: string
                 command:
                   type: string
+                  description: 'Depends on the rule type. docker-prune: dangling (only untagged images) or all (every unused image); empty means all when creating.'
                 schedule_id:
                   type: string
                 enforce:
@@ -4568,6 +4570,13 @@ paths:
         description: ID of the custom action (custom).
         schema:
           type: integer
+      - name: variant
+        in: query
+        required: false
+        description: Variant of the image cleanup (action docker-prune). Omitted means all.
+        schema:
+          type: string
+          enum: [dangling, all]
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -4836,7 +4845,7 @@ paths:
       summary: Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion.
       operationId: serverCtrl_Decommission
       description: |-
-        Body {purge:true} additionally cleans up the target server (user + LCM access) before deletion. On agent servers, purge removes the distributed accounts and profiles through the agent, which must be connected for that; the agent itself stays installed. Without purge, the server is only removed from LCM. Callers who do not manage all groups of the server (other than the System group) get 403 `server.shared_groups`.
+        Body {purge:true} additionally cleans up the target server (users, LCM access, APT cache setting and CrowdSec access) before deletion. On agent servers, purge removes the distributed accounts and profiles through the agent, which must be connected for that; the agent itself stays installed. Without purge, the server is only removed from LCM. Callers who do not manage all groups of the server (other than the System group) get 403 `server.shared_groups`.
 
         Required permission: `servers:write`.
       parameters:
@@ -4860,7 +4869,8 @@ paths:
       responses:
         '200':
           description: Successful. `kept_accounts` lists accounts left on the server because they carry no
-            trace of LCM (otherwise `null`).
+            trace of LCM (otherwise `null`), `cleanup_failures` what the cleanup of the APT cache setting and
+            the CrowdSec access could not remove (otherwise `null`).
         '401':
           description: Not signed in.
         '403':
@@ -5910,10 +5920,10 @@ paths:
     post:
       tags:
       - Servers
-      summary: Removes all unused images (docker image prune -af) in one go.
+      summary: Removes unused images in one go, only unnamed leftovers or all of them.
       operationId: serverCtrl_PruneDockerImages
       description: |-
-        Removes all unused images (docker image prune -af) in one go.
+        Removes unused images in one go, only unnamed leftovers or all of them.
 
         Required permission: `servers:write`.
       parameters:
@@ -5922,6 +5932,17 @@ paths:
         required: true
         schema:
           type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                variant:
+                  type: string
+                  enum: [dangling, all]
+                  description: 'dangling: only untagged images (docker image prune -f). all: every unused image (docker image prune -af). Omitted means all.'
       security:
       - sessionAuth: []
       - apiKeyAuth: []
@@ -6089,7 +6110,7 @@ paths:
       - Server
       summary: Remove other openings of the firewalld zone.
       operationId: serverCtrl_RemoveFirewallOpenings
-      description: 'Body {openings:[{kind,entry}]} with kind forward-port|source-port|protocol and entry as firewall-cmd prints it - GET /servers/{id} lists them in firewall_openings. Removes exactly these, permanently and at runtime; LCM refuses a forward of the SSH port. Asynchronous job, response 202 {status, job_id, job_name}.
+      description: 'Body {openings:[{kind,entry}]} with kind forward-port|source-port|protocol|target and entry as firewall-cmd prints it - GET /servers/{id} lists them in firewall_openings. Removes exactly these, permanently and at runtime; LCM refuses a forward of the SSH port. target with entry ACCEPT sets the zone target to default and reloads firewalld; without an SSH release of its own it stays. Asynchronous job, response 202 {status, job_id, job_name}.
 
 
         Required permission: `servers:write`.'
@@ -6899,7 +6920,7 @@ paths:
       - apiKeyAuth: []
       responses:
         '200':
-          description: 'The plan: action (update, current, newer, none, unsupported), installed, target, server_version, available.'
+          description: 'The plan: action (update, current, newer, none, unsupported), installed, target, server_version, available. Only versions from the Techeve source or an allowed mirror count; if the wanted one would come from another source, action is none, reason foreign_source and foreign_sources names it.'
         '409':
           description: The agent is not connected or this is not an agent server.
         '401':
@@ -7082,6 +7103,8 @@ paths:
           description: Not signed in.
         '403':
           description: No permission.
+        '404':
+          description: The user does not belong to this server.
   /api/v1/servers/{id}/repositories:
     get:
       tags:
@@ -8678,7 +8701,7 @@ paths:
       security:
       - sessionAuth: []
       - apiKeyAuth: []
-      description: 'Required permission: `settings:manage`. `browser_session_cookie_available` tells whether this request came in over HTTPS (so the cookie variant can be selected).'
+      description: 'Required permission: `settings:manage`. `browser_session_cookie_available` tells whether this request came in over HTTPS (so the cookie variant can be selected), `backup_dir_writable_by_others` whether group or others may write to a custom backup folder.'
       responses:
         '200':
           description: Successful.
@@ -8745,6 +8768,9 @@ paths:
                 browser_session_mode_confirmed:
                   type: boolean
                   description: The operator made the choice deliberately (question about the mandatory steps).
+                agent_package_sources:
+                  type: string
+                  description: 'Host names of own mirrors an agent update may take lcm-agent from, one per line (empty = only repo.techeve.de). Without scheme, port or path, otherwise 400 `settings.agent_sources_invalid`.'
                 job_idle_timeout_minutes:
                   type: integer
                 job_idle_timeout_slow_minutes:
@@ -9402,7 +9428,7 @@ paths:
       description: |-
         Returns the encrypted .lcmbak archive for download.
 
-        Required permission: `backups:manage`.
+        Required permission: `backups:manage`. A read-only API key gets 403 `auth.key_read_only_backup`.
       parameters:
       - name: name
         in: path

@@ -658,7 +658,9 @@ func TestPreviewMatchesRunDocker(t *testing.T) {
 				return e.Servers.DeleteDockerImage(scope, id, "nginx:1.25", "admin")
 			}},
 		{"aufräumen", services.PreviewDockerPrune, services.PreviewArgs{}, nil,
-			func(e *testEnv, id uint) (*domain.Job, error) { return e.Servers.PruneDockerImages(scope, id, "admin") }},
+			func(e *testEnv, id uint) (*domain.Job, error) {
+				return e.Servers.PruneDockerImages(scope, id, "", "admin")
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

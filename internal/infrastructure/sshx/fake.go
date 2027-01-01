@@ -25,6 +25,10 @@ type FakeDialer struct {
 	// meldet. Leer = die Gegenstelle gibt keines preis (wird als „unbekannt"
 	// behandelt, nicht als „unsicher").
 	Kex string
+	// Handler beantwortet ein Kommando vor Responses; false: nicht
+	// zuständig. Für Tests, in denen ein Kommando den Stand des Servers ändert,
+	// den ein späteres liest.
+	Handler func(host, cmd string) (FakeResponse, bool)
 	// Responses bildet Kommando-Substrings auf (Output, ExitCode) ab.
 	// Das erste passende Präfix gewinnt; Default ist ("", 0).
 	Responses map[string]FakeResponse
@@ -117,7 +121,7 @@ func (d *FakeDialer) DialPassword(host string, port int, user, password, expecte
 		return nil, ErrHostKeyMismatch
 	}
 	d.openConn()
-	return &fakeConn{dialer: d}, nil
+	return &fakeConn{dialer: d, host: host}, nil
 }
 
 func (d *FakeDialer) DialKey(host string, port int, user, privateKeyPEM, expectedFingerprint string) (Conn, error) {
@@ -138,11 +142,12 @@ func (d *FakeDialer) DialKey(host string, port int, user, privateKeyPEM, expecte
 		return nil, ErrHostKeyMismatch
 	}
 	d.openConn()
-	return &fakeConn{dialer: d}, nil
+	return &fakeConn{dialer: d, host: host}, nil
 }
 
 type fakeConn struct {
 	dialer     *FakeDialer
+	host       string
 	closed     bool
 	dropped    bool // siehe FakeDialer.DropAt
 	onActivity func()
@@ -187,6 +192,11 @@ func (c *fakeConn) RunStdin(cmd, stdin string) (string, int, error) {
 	}
 	if d := c.dialer.Delay; d > 0 {
 		time.Sleep(d)
+	}
+	if handle := c.dialer.Handler; handle != nil {
+		if resp, ok := handle(c.host, cmd); ok {
+			return resp.Output, resp.ExitCode, nil
+		}
 	}
 	best, found := "", false
 	for pattern := range c.dialer.Responses {

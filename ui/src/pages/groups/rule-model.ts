@@ -3,9 +3,10 @@
 // (`internal/core/services/group_service.go`); die Oberfläche bietet nur an, was dort durchgeht.
 
 import type { Rule, RuleBody } from '../../api/groups';
+import { pruneVariantOf } from '../../lib/prune-variants';
 import { LIMITS, charCount, hasControlChars, invalidDomains, invalidPackages, isAddressOrNet, isComposeName, isPort, splitList } from '../../lib/validate';
 
-export type RuleField = 'none' | 'script' | 'packages' | 'firewall' | 'custom' | 'apt-proxy' | 'docker-scope' | 'dns-domains';
+export type RuleField = 'none' | 'script' | 'packages' | 'firewall' | 'custom' | 'apt-proxy' | 'docker-scope' | 'docker-prune' | 'dns-domains';
 export type RuleCategory = 'packages' | 'restart' | 'docker' | 'checks' | 'config' | 'own';
 /** Was die Regel auf dem Server bewirkt: nur lesen, Zustand abgleichen, Pakete/Container ändern, neu starten. */
 export type RuleEffect = 'read' | 'config' | 'change' | 'maybe-reboot' | 'reboot';
@@ -32,7 +33,7 @@ export const RULE_TYPES: RuleTypeInfo[] = [
   { id: 'docker-compose-update', key: 'rules.type.dockerComposeUpdate', field: 'docker-scope', category: 'docker', effect: 'change' },
   { id: 'docker-container-update', key: 'rules.type.dockerContainerUpdate', field: 'docker-scope', category: 'docker', effect: 'change' },
   { id: 'docker-update-unused', key: 'rules.type.dockerUpdateUnused', field: 'none', category: 'docker', effect: 'change' },
-  { id: 'docker-prune', key: 'rules.type.dockerPrune', field: 'none', category: 'docker', effect: 'change' },
+  { id: 'docker-prune', key: 'rules.type.dockerPrune', field: 'docker-prune', category: 'docker', effect: 'change' },
   { id: 'deep-scan', key: 'rules.type.deepScan', field: 'none', category: 'checks', effect: 'read' },
   { id: 'dns-test', key: 'rules.type.dnsTest', field: 'dns-domains', category: 'checks', effect: 'read' },
   { id: 'health', key: 'rules.type.health', field: 'none', category: 'checks', effect: 'read' },
@@ -274,14 +275,24 @@ export interface RuleForm {
   type: string;
   /** Beim Anlegen frei wählbar, beim Bearbeiten fest. `null`: noch nicht gewählt. */
   trigger: Trigger | null;
-  /** Kommando für Skript, Pakete, Custom-Aktion (ID), APT-Cache (ID), Docker-Auswahl und Test-Domains. */
+  /** Kommando für Skript, Pakete, Custom-Aktion (ID), APT-Cache (ID), Docker-Auswahl, Aufräum-Variante und Test-Domains. */
   command: string;
   firewall: FirewallRow[];
 }
 
+/** Womit ein neu gewählter Typ beginnt: Neue Aufräum-Regeln löschen nur die namenlosen Reste. */
+function defaultCommand(type: string): string {
+  return type === 'docker-prune' ? 'dangling' : '';
+}
+
 export function emptyRuleForm(trigger: Trigger | null): RuleForm {
-  const first = typesFor(trigger)[0];
-  return { id: null, name: '', type: first?.id ?? 'update', trigger, command: '', firewall: [] };
+  const type = typesFor(trigger)[0]?.id ?? 'update';
+  return { id: null, name: '', type, trigger, command: defaultCommand(type), firewall: [] };
+}
+
+function formCommand(rule: Rule): string {
+  if (rule.type === 'firewall') return '';
+  return rule.type === 'docker-prune' ? pruneVariantOf(rule.command) : rule.command;
 }
 
 export function formFromRule(rule: Rule): RuleForm {
@@ -290,7 +301,7 @@ export function formFromRule(rule: Rule): RuleForm {
     name: rule.name,
     type: rule.type,
     trigger: rule.enforce ? 'enforce' : rule.schedule_id,
-    command: rule.type === 'firewall' ? '' : rule.command,
+    command: formCommand(rule),
     firewall: rule.type === 'firewall' ? parseFirewall(rule.command) : [],
   };
 }
@@ -299,11 +310,11 @@ export function formFromRule(rule: Rule): RuleForm {
 export function withTrigger(form: RuleForm, trigger: Trigger | null): RuleForm {
   const allowed = typesFor(trigger);
   const type = allowed.some((entry) => entry.id === form.type) ? form.type : (allowed[0]?.id ?? form.type);
-  return type === form.type ? { ...form, trigger } : { ...form, trigger, type, command: '', firewall: [] };
+  return type === form.type ? { ...form, trigger } : { ...form, trigger, type, command: defaultCommand(type), firewall: [] };
 }
 
 export function withType(form: RuleForm, type: string): RuleForm {
-  return type === form.type ? form : { ...form, type, command: '', firewall: [] };
+  return type === form.type ? form : { ...form, type, command: defaultCommand(type), firewall: [] };
 }
 
 export interface RuleFormErrors {

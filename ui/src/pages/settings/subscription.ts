@@ -25,7 +25,7 @@ import './system/copy-field';
 import { helpLabels } from './system/help';
 import { watchJob } from '../../lib/job-watch';
 import { settingsStyles } from './system/settings-styles';
-import { displayVersion, featureLabel, returnBlocked, subscriptionState } from './system/subscription-model';
+import { channelNotice, displayVersion, featureLabel, returnBlocked, subscriptionState } from './system/subscription-model';
 
 type Confirm = { kind: 'remove' } | { kind: 'channel'; channel: AptChannel };
 
@@ -356,6 +356,12 @@ export class SettingsSubscription extends LitElement {
     return (channel === 'enterprise' && !enterpriseOk) || lock === 'behind' || lock === 'unknown';
   }
 
+  #channelNotice(subscription: Subscription) {
+    const notice = channelNotice(subscription);
+    if (!notice) return nothing;
+    return html`<lcm-notice tone=${notice.tone} class="spaced-bottom" data-field="channel-notice">${t(notice.key)}</lcm-notice>`;
+  }
+
   #channels(subscription: Subscription) {
     const allowed = enterpriseAllowed(subscription);
     const picked = this.#picked;
@@ -363,6 +369,7 @@ export class SettingsSubscription extends LitElement {
     // Ohne bekannte Stände bleibt jeder Wechsel zu, wie im Backend; neu anwenden geht immer.
     const pickedLocked = !same && (!this.#channelData.data || this.#locked(picked, allowed));
     return html`<lcm-card level="2" heading=${t('settings.subscription.apt.title')} subtitle=${t('settings.subscription.apt.subtitle')}>
+      ${this.#channelNotice(subscription)}
       ${subscription.aptAvailable
         ? html`<div class="fields">
             ${this._recommend ? html`<lcm-notice tone="ok" data-field="recommend">${t('settings.subscription.apt.recommend')}</lcm-notice>` : nothing}

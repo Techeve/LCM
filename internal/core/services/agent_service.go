@@ -80,8 +80,11 @@ type AgentConnector interface {
 	Conn(server *domain.Server) (sshx.Conn, error)
 	// Online meldet, ob der Agent mit der ID aktuell verbunden ist.
 	Online(agentID string) bool
-	// Disconnect trennt eine aktive Agent-Session (Token-Revocation).
+	// Disconnect trennt eine aktive Agent-Session (Server entfernt).
 	Disconnect(agentID string)
+	// DisconnectForNewToken ist Disconnect nach dem Erneuern des Tokens; die
+	// Jobs des Servers nennen diesen Grund.
+	DisconnectForNewToken(agentID string)
 	// LinkStats liefert die Verbindungsbilanz des Agents seit dem Start von LCM.
 	LinkStats(agentID string) domain.AgentLink
 }
@@ -315,7 +318,7 @@ func (s *ServerService) RegenerateAgentToken(scope repositories.AccessScope, id 
 	}
 	// Aktive Session trennen - der alte Token darf nicht weiterlaufen.
 	if s.agents != nil {
-		s.agents.Disconnect(server.AgentID)
+		s.agents.DisconnectForNewToken(server.AgentID)
 	}
 	s.audit.Log(actor, "server.agent_token_regenerate", "server", server.ID, "Agent-ID "+server.AgentID)
 	return s.agentToken(server.AgentID, secret, browserHost), nil

@@ -1,6 +1,7 @@
-import { LitElement, html, nothing, type TemplateResult } from 'lit';
+import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import '../../components/lcm-badge';
 import '../../components/lcm-card';
+import '../../components/lcm-choice';
 import '../../components/lcm-data-table';
 import type { Column } from '../../components/lcm-data-table';
 import { baseStyles } from '../../components/shared';
@@ -8,6 +9,7 @@ import type { ServerItem } from '../../api/servers';
 import { imageActions, opsApi, shortDigest, type CheckStatus, type OpsImage } from '../../api/servers-ops';
 import { I18nController } from '../../lib/controllers';
 import { t } from '../../lib/i18n';
+import { pruneChoices, type PruneVariant } from '../../lib/prune-variants';
 import '../security/sec-cell';
 import './set-action';
 import { tabStyles } from './srv-styles';
@@ -31,14 +33,24 @@ export class OpsDockerImages extends LitElement {
     canWrite: { type: Boolean, attribute: 'can-write' },
     hasDocker: { type: Boolean, attribute: 'has-docker' },
     updatesOff: { type: Boolean, attribute: 'updates-off' },
+    _pruneVariant: { state: true },
   };
-  static override styles = [baseStyles, tabStyles];
+  static override styles = [
+    baseStyles,
+    tabStyles,
+    css`
+      lcm-choice {
+        margin-top: var(--space-3);
+      }
+    `,
+  ];
 
   declare server: ServerItem;
   declare images: OpsImage[];
   declare canWrite: boolean;
   declare hasDocker: boolean;
   declare updatesOff: boolean;
+  declare _pruneVariant: PruneVariant;
 
   constructor() {
     super();
@@ -46,6 +58,7 @@ export class OpsDockerImages extends LitElement {
     this.canWrite = false;
     this.hasDocker = false;
     this.updatesOff = false;
+    this._pruneVariant = 'dangling';
     new I18nController(this);
   }
 
@@ -123,6 +136,7 @@ export class OpsDockerImages extends LitElement {
   #renderPrune(): TemplateResult | typeof nothing {
     if (!this.canWrite || !this.hasDocker) return nothing;
     const s = this.server;
+    const variant = this._pruneVariant;
     return html`<lcm-set-action
       slot="actions"
       variant="outline"
@@ -131,11 +145,21 @@ export class OpsDockerImages extends LitElement {
       server-id=${s.id}
       server-name=${s.name}
       action="docker-prune"
+      .params=${{ variant }}
       label=${t('serverOps.docker.prune.label')}
       help=${t('serverOps.docker.prune.help')}
       heading=${t('serverOps.docker.prune.heading', { name: s.name })}
-      .run=${() => opsApi.dockerPrune(s.id)}
-    ></lcm-set-action>`;
+      .run=${() => opsApi.dockerPrune(s.id, variant)}
+      @lcm-open=${() => (this._pruneVariant = 'dangling')}
+    >
+      <lcm-choice
+        stacked
+        label=${t('serverOps.docker.prune.variant.label')}
+        .options=${pruneChoices()}
+        value=${variant}
+        @lcm-change=${(e: CustomEvent<{ value: PruneVariant }>) => (this._pruneVariant = e.detail.value)}
+      ></lcm-choice>
+    </lcm-set-action>`;
   }
 
   override render() {

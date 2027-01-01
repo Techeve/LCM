@@ -11,7 +11,8 @@
 # State below /var/lib/lcm-agent/update (plain files, also written by the agent):
 #   bin-id        identity (inode:size:mtime) of /usr/bin/lcm-agent the state belongs to
 #   starts        starts in a row that did not reach "healthy" (the agent writes 0
-#                 once it was ready and stable; after a failed health check, 3)
+#                 once it was ready and stable; after a failed health check, 3; if
+#                 someone stops the service, it takes its own start off again)
 #   mode          normal | prev - which binary runs
 #   cycles        how often both binaries failed one after the other (for the backoff)
 #   fail-reason   set by the agent when it gave up itself (not-ready)

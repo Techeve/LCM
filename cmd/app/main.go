@@ -598,6 +598,7 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	if err := backupService.RememberBackupDirs(); err != nil {
 		slog.Warn("recording the directories of existing backups failed", "error", err)
 	}
+	backupService.WarnOpenDir()
 	// R2-027: Das geplante Backup war ab Werk aktiv, konnte aber ohne
 	// Passphrase PRINZIPBEDINGT nie laufen - 13 stille Fehlversuche im
 	// Langzeittest. Konnte es nie laufen, wird es abgeschaltet und das laut
@@ -818,6 +819,8 @@ func run(configPath, dataDir string, debug, demo, dev, demoPublic bool) error {
 	serverService.WithIPAllowlists(settingsService.ExpandIPAllowlists)
 	serverService.WithCrowdSecConfig(settingsService.CrowdSecConfig)
 	serverService.WithAptCacheURL(settingsService.AptCacheURL)
+	serverService.WithCrowdSecLapis(settingsService.ListCrowdSecLapis)
+	serverService.WithAgentSourceHosts(settingsService.AgentSourceHosts)
 	executor.WithAptCaches(settingsService.AptCacheURL)
 	alertService.WithAptCacheChecker(settingsService.CheckAptCaches)
 	// Bis 1.46 gab es genau eine APT-Cache-URL in den Einstellungen - sie

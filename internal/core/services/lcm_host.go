@@ -224,7 +224,9 @@ func (s *ServerService) InstallTrivy(scope repositories.AccessScope, id uint, ac
 		}
 		s.recheckSandbox("after trivy install")
 		if s.enableCVEScan != nil {
-			_ = s.enableCVEScan()
+			if err := s.enableCVEScan(); err != nil {
+				s.noteFollowUpFailed(jobID, "Trivy ist installiert, der CVE-Scan ließ sich aber nicht einschalten", err)
+			}
 		}
 	})
 	return job, nil
@@ -337,12 +339,24 @@ func (s *ServerService) InstallAptCacher(scope repositories.AccessScope, id uint
 	if s.setAptCacheURL != nil && cacheURL != "" {
 		jobID, url := job.ID, cacheURL
 		safego.Go("lcm-host:set-apt-cache-url", func() {
-			if s.waitJobTerminal(jobID) {
-				_ = s.setAptCacheURL(url)
+			if !s.waitJobTerminal(jobID) {
+				return
+			}
+			if err := s.setAptCacheURL(url); err != nil {
+				s.noteFollowUpFailed(jobID, "apt-cacher-ng ist installiert, die Cache-Adresse ließ sich aber nicht speichern", err)
 			}
 		})
 	}
 	return job, nil
+}
+
+// noteFollowUpFailed hält fest, dass nach einer gelungenen Einrichtung die
+// zugehörige Einstellung fehlt - im Protokoll und am Job.
+func (s *ServerService) noteFollowUpFailed(jobID, what string, cause error) {
+	slog.Warn("lcm host setup: setting not applied", "job", jobID, "error", cause)
+	if err := s.jobs.AppendNote(jobID, "HINWEIS: "+what+": "+cause.Error()); err != nil {
+		slog.Warn("lcm host setup: note not added to job", "job", jobID, "error", err)
+	}
 }
 
 // requireLcmHostApt stellt sicher, dass der Server der LCM-Host mit apt ist, und

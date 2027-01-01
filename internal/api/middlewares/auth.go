@@ -25,6 +25,21 @@ func CurrentAPIKeyPrefix(c fiber.Ctx) string {
 	return p
 }
 
+// readOnlyKeyContextKey markiert einen Request mit Nur-Lesen-Schlüssel.
+const readOnlyKeyContextKey = "lcm.readOnlyKey"
+
+// DenyBackupToReadOnlyKey sperrt den Archiv-Download für Nur-Lesen-Schlüssel:
+// Ein Archiv enthält die ganze Datenbank samt Master-Key, also weit mehr, als
+// ein solcher Schlüssel sonst lesen kann.
+func DenyBackupToReadOnlyKey() fiber.Handler {
+	return func(c fiber.Ctx) error {
+		if readOnly, _ := c.Locals(readOnlyKeyContextKey).(bool); readOnly {
+			return errKeyNoBackup
+		}
+		return c.Next()
+	}
+}
+
 // rejectedAuthContextKey hält den ABGEWIESENEN Anmeldeweg ("apikey" oder
 // "session") samt Key-Prefix. Ohne diese Markierung war ein ungültiger
 // API-Key im Log von einem abgelaufenen Sitzungs-Token ununterscheidbar -
@@ -97,6 +112,7 @@ func Authenticate(auth *services.AuthService, apiKeys *services.APIKeyService) f
 				}
 				c.Locals(userContextKey, user)
 				c.Locals(apiKeyContextKey, key.Prefix)
+				c.Locals(readOnlyKeyContextKey, key.IsReadOnly())
 			} else {
 				// Abgewiesener Key: fürs Access-Log markieren (R2-049) -
 				// sonst sieht der 401 aus wie eine abgelaufene Sitzung.

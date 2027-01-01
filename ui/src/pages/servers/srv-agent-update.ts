@@ -128,7 +128,7 @@ export class SrvAgentUpdate extends LitElement {
     return html`<lcm-dialog
       ?open=${this._open}
       heading=${t('agentUpdate.dialog.heading', { name: this.serverName })}
-      message=${t(agentPlanNoteKey(plan), { from: plan.installed, to: plan.target, server: plan.server_version })}
+      message=${t(agentPlanNoteKey(plan), { from: plan.installed, to: plan.target, server: plan.server_version, sources: plan.foreign_sources.join(', ') })}
       .impacts=${this.#impacts(plan)}
       confirm-label=${t('agentUpdate.dialog.confirm')}
       cancel-label=${update ? t('servers.confirm.cancel') : t('agentUpdate.dialog.close')}

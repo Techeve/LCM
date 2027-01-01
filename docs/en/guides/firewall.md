@@ -100,8 +100,8 @@ than `8080:80`).
   service or Cockpit) are removed as well - they would leave more open than
   configured; the job output lists what was removed (`LCM: entfernt - …`).
   Forward ports, source ports and protocols stay in place
-  ([see below](#other-openings-with-firewalld)). LCM does not touch the zone
-  target, masquerading or other zones. A single `--reload` activates everything
+  ([see below](#other-openings-with-firewalld)), and so does the zone target.
+  LCM does not touch masquerading or other zones. A single `--reload` activates everything
   at once.
 - **nftables** - LCM owns its **own table `inet lcm`** and never touches
   foreign tables (Docker, fail2ban, …). The ruleset is replaced atomically
@@ -142,6 +142,25 @@ itself. They still let traffic through, for example a forward from port 80 to
   lock yourself out; otherwise apply the firewall rules first.
 - A forward that covers the **SSH port** is shown but not removed: LCM may reach
   the server through it. It does not turn the server yellow.
+
+### Zone target ACCEPT
+
+If the target of the default zone is `ACCEPT`, **every port is open**. LCM's
+rules then restrict nothing. `default`, `DROP` and `%%REJECT%%` are fine.
+
+- LCM reads the target at runtime and in the permanent configuration. If either
+  is `ACCEPT`, the firewall window warns you.
+- Applying and baseline rules never change the target. They list it as open in
+  the job output.
+- **Reset** sets the target to `default` after a confirmation with a command
+  preview and reloads firewalld. Rules that existed only at runtime are lost.
+- The SSH port has to be released on its own first, at runtime and permanently.
+  Otherwise the target stays: apply the firewall rules first.
+- Afterwards LCM opens a new SSH connection. If that fails, it sets the target
+  back to `ACCEPT`.
+
+LCM only checks the default zone. Zones to which you bound interfaces or
+sources yourself are not covered.
 
 In restricted mode this needs a current `lcm-helper`. If it is outdated,
 reconnect the server.

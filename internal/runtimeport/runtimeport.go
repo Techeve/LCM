@@ -14,12 +14,13 @@ import (
 // FileName ist die Datei im Datenverzeichnis.
 const FileName = "ui-port"
 
-// Write schreibt den Port der Oberfläche atomar. Die Datei hält nur eine Zahl
-// und ist für alle lesbar (lcm-probe läuft unter einem anderen Benutzer).
+// Write schreibt den Port der Oberfläche atomar, mit den Rechten, die die
+// Rechteprüfung (internal/perms) im Datenverzeichnis verlangt. Sonst meldete sie
+// bei jedem Start eine Korrektur.
 func Write(dataDir string, port int) error {
 	path := filepath.Join(dataDir, FileName)
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(port)+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(port)+"\n"), 0o640); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

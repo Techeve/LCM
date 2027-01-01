@@ -20,6 +20,7 @@ import (
 type fakeHub struct {
 	online        map[string]bool
 	disconnected  []string
+	newTokenCuts  int
 	connRequested []string
 	links         map[string]domain.AgentLink
 }
@@ -28,8 +29,12 @@ func (f *fakeHub) Conn(server *domain.Server) (sshx.Conn, error) {
 	f.connRequested = append(f.connRequested, server.AgentID)
 	return nil, services.ErrAgentOffline
 }
-func (f *fakeHub) Online(agentID string) bool                { return f.online[agentID] }
-func (f *fakeHub) Disconnect(agentID string)                 { f.disconnected = append(f.disconnected, agentID) }
+func (f *fakeHub) Online(agentID string) bool { return f.online[agentID] }
+func (f *fakeHub) Disconnect(agentID string)  { f.disconnected = append(f.disconnected, agentID) }
+func (f *fakeHub) DisconnectForNewToken(agentID string) {
+	f.newTokenCuts++
+	f.Disconnect(agentID)
+}
 func (f *fakeHub) LinkStats(agentID string) domain.AgentLink { return f.links[agentID] }
 
 // TestAgentDownloadPin: Ohne Pin (nicht verdrahtet oder Zertifikat nicht
@@ -217,6 +222,9 @@ func TestRegenerateAgentToken(t *testing.T) {
 	// Aktive Session wird getrennt (Revocation).
 	if len(hub.disconnected) != 1 || hub.disconnected[0] != server.AgentID {
 		t.Fatalf("session nicht getrennt: %v", hub.disconnected)
+	}
+	if hub.newTokenCuts != 1 {
+		t.Errorf("laufende Jobs erfahren den Grund nicht: %d Trennungen wegen neuen Tokens", hub.newTokenCuts)
 	}
 	// Der alte Hash ist ersetzt.
 	parsedNew, _ := services.ParseAgentToken(newToken)

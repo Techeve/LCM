@@ -25,7 +25,9 @@ type hubStub struct {
 }
 
 func (h *hubStub) ConnectedPeers() []domain.AgentPeer { return h.peers }
-func (h *hubStub) Disconnect(agentID string)          { h.disconnected = append(h.disconnected, agentID) }
+func (h *hubStub) DisconnectForNetwork(agentID string) {
+	h.disconnected = append(h.disconnected, agentID)
+}
 
 // networkApp baut die App mit den Netzbereichen. Der Test-Harness meldet
 // 0.0.0.0 als Gegenstelle; sie gilt als Proxy, sodass X-Forwarded-For die

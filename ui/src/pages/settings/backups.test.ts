@@ -78,3 +78,24 @@ describe('gespeicherte Passphrase', () => {
     expect(await removeButton({ backup_passphrase_set: true, backup_passphrase_stored: false })).toBeNull();
   });
 });
+
+describe('offener Sicherungsordner', () => {
+  async function warning(open: boolean): Promise<Element | null> {
+    class Dir extends SettingsBackups {
+      override render(): TemplateResult<1> {
+        return this.renderForm({ backup_dir_writable_by_others: open } as never) as TemplateResult<1>;
+      }
+    }
+    const tag = `lcm-settings-backups-dir-${String(open)}`;
+    customElements.define(tag, Dir);
+    const page = document.createElement(tag) as Dir;
+    document.body.append(page);
+    await page.updateComplete;
+    return page.shadowRoot!.querySelector('lcm-notice.dir-open');
+  }
+
+  it('warnt nur, wenn andere darin schreiben dürfen', async () => {
+    expect(await warning(true)).not.toBeNull();
+    expect(await warning(false)).toBeNull();
+  });
+});

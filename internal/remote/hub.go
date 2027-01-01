@@ -59,6 +59,10 @@ const defaultMaxSilence = 24 * time.Hour
 // bekommen. Nur die Wartezeit bei GETRENNTEM Agent reicht bis maxSilence.
 const defaultJobSilence = 5 * wire.ProgressInterval
 
+// defaultReadyWait: Zwischen dem Aufbau der Sitzung und dem Inventar liegen nur
+// zwei Abonnements. Was nach dieser Zeit noch fehlt, kommt nicht bald.
+const defaultReadyWait = 30 * time.Second
+
 // maxQueuedCancels begrenzt die Abbrüche je Agent, die auf seine Rückkehr
 // warten.
 const maxQueuedCancels = 256
@@ -78,6 +82,10 @@ var ErrAgentOffline = errors.New("Agent nicht verbunden - der Server ist offline
 // mehr auf das Ergebnis wartet. Ob das Kommando noch läuft oder fertig ist,
 // weiß LCM nicht; angehalten hat es nichts.
 var ErrResultUnknown = errors.New("ergebnis unbekannt - der Agent hat sich lange nicht gemeldet; das Kommando wurde nicht angehalten, ein später eintreffendes Ergebnis wird im Job nachgetragen")
+
+// errAgentNotReady: Der Agent ist verbunden, hat sein Kommando-Topic aber noch
+// nicht sicher abonniert. Gesendet wurde nichts.
+var errAgentNotReady = errors.New("der Agent ist verbunden, aber noch nicht bereit - das Kommando wurde nicht gesendet; bitte erneut versuchen")
 
 // JobTracker verbindet die Kommandos des Hubs mit den LCM-Jobs, für die sie
 // laufen. So findet ein Ergebnis, das erst nach dem Ende des Jobs eintrifft
@@ -114,6 +122,9 @@ type Hub struct {
 	// meldet sich alle wire.ProgressInterval, solange der Agent verbunden ist;
 	// bleibt das aus, kennt der Agent das Kommando nicht.
 	jobSilence time.Duration
+	// readyWait ist die Zeit, die ein Kommando höchstens darauf wartet, dass der
+	// verbundene Agent sein Inventar schickt (defaultReadyWait).
+	readyWait time.Duration
 	// onOnline wird nach dem Connect eines Agents asynchron aufgerufen,
 	// sobald sein Inventar eintrifft (= cmd-Topic sicher abonniert) - z.B.
 	// für den Erst-Scan eines frisch enrollten Servers. Optional.
@@ -134,6 +145,13 @@ type Hub struct {
 	// connectedAt ist der Zeitpunkt, zu dem der Agent seine jüngste Verbindung
 	// aufgebaut hat.
 	connectedAt map[string]time.Time
+	// ready hält je AgentID die Verbindung, deren Inventar da ist: Erst dann hat
+	// der Agent sein Kommando-Topic abonniert. Was LCM vorher sendet, verwirft der
+	// Broker.
+	ready map[string]*mqtt.Client
+	// readyChanged schließt (und wird ersetzt), wenn eine Verbindung bereit wird
+	// oder endet.
+	readyChanged chan struct{}
 	// inventories zählt die Inventare der aktuellen Verbindung je AgentID.
 	inventories map[string]inventoryCount
 	pending     map[string]*pendingReq // Request-ID → Warteplatz
@@ -210,6 +228,7 @@ func New(servers *repositories.ServerRepository, log *slog.Logger) *Hub {
 		knownIPs:    newKnownAgentIPs(),
 		online:      map[string]*mqtt.Client{},
 		connectedAt: map[string]time.Time{},
+		ready:       map[string]*mqtt.Client{},
 		inventories: map[string]inventoryCount{},
 		pending:     map[string]*pendingReq{},
 		conns:       map[string]map[*agentConn]struct{}{},
@@ -225,6 +244,8 @@ func New(servers *repositories.ServerRepository, log *slog.Logger) *Hub {
 		links:        newLinkBook(),
 		maxSilence:   defaultMaxSilence,
 		jobSilence:   defaultJobSilence,
+		readyWait:    defaultReadyWait,
+		readyChanged: make(chan struct{}),
 		done:         make(chan struct{}),
 	}
 }
@@ -362,7 +383,18 @@ func (h *Hub) shutdown() {
 var errHubClosed = errors.New("lcm wird beendet")
 
 // errAgentAccessOff: Der Agent-Zugang ist ausgeschaltet.
-var errAgentAccessOff = errors.New("agent access is switched off")
+var errAgentAccessOff = errors.New("der Agent-Zugang ist ausgeschaltet")
+
+// LCM hält beim Trennen nichts an: Ein gestartetes Kommando läuft auf dem Server
+// zu Ende, der Job soll das sagen.
+var (
+	errCutByAccessOff = fmt.Errorf("LCM hat die Verbindung zum Agent getrennt, weil %w - "+
+		"das Kommando kann auf dem Server weiterlaufen", errAgentAccessOff)
+	errCutByNewToken = errors.New("LCM hat die Verbindung zum Agent getrennt, weil das Agent-Token erneuert wurde - " +
+		"das Kommando kann auf dem Server weiterlaufen")
+	errCutByNetwork = errors.New("LCM hat die Verbindung zum Agent getrennt, weil seine Adresse nicht mehr in den erlaubten Netzen liegt - " +
+		"das Kommando kann auf dem Server weiterlaufen")
+)
 
 // SetAccepting schaltet den Agent-Zugang (Einstellung agent_enabled). Aus
 // trennt alle verbundenen Agenten und weist neue Verbindungen ab, auf welchem
@@ -383,10 +415,12 @@ func (h *Hub) SetAccepting(on bool) {
 		waiters = h.takeAllPending()
 	}
 	h.mu.Unlock()
+	// Erst die Aufrufe mit ihrem Grund beenden: Das Schließen meldet die Agenten
+	// als getrennt, und dieser Grund käme ihm sonst zuvor.
+	failWaiters(waiters, errCutByAccessOff)
 	for _, c := range open {
 		_ = c.Close()
 	}
-	failWaiters(waiters, errAgentAccessOff)
 }
 
 // expectDropOfOnline vermerkt für alle verbundenen Agenten, warum LCM sie gleich
@@ -471,26 +505,51 @@ func (h *Hub) ConnectedPeers() []domain.AgentPeer {
 	return peers
 }
 
-// Disconnect trennt eine aktive Agent-Session (Token-Revocation,
-// Server-Löschung). No-op, wenn der Agent nicht verbunden ist.
+// Disconnect trennt eine aktive Agent-Session (Server-Löschung).
+// No-op, wenn der Agent nicht verbunden ist.
 //
 // Das Trennen ist gewollt, der Agent kommt nicht wieder: Wartende Aufrufe
 // scheitern, statt auf eine Rückkehr zu warten. Auch offene Verbindungen enden,
 // sie sprächen sonst mit dem, der sich als Nächstes unter dieser ID meldet.
 func (h *Hub) Disconnect(agentID string) {
+	h.disconnect(agentID, ErrAgentOffline)
+}
+
+// DisconnectForNewToken ist Disconnect nach dem Erneuern des Agent-Tokens.
+func (h *Hub) DisconnectForNewToken(agentID string) {
+	h.disconnect(agentID, errCutByNewToken)
+}
+
+// DisconnectForNetwork ist Disconnect, wenn die Netzliste den Agent nicht mehr
+// zulässt.
+func (h *Hub) DisconnectForNetwork(agentID string) {
+	h.disconnect(agentID, errCutByNetwork)
+}
+
+func (h *Hub) disconnect(agentID string, cause error) {
 	if h.broker == nil {
 		return
 	}
+	// Vor dem Trennen: Sonst käme die Meldung des Brokers dem Grund zuvor.
+	h.failPending(agentID, cause)
 	if cl, ok := h.broker.Clients.Get(agentID); ok {
 		h.links.expect(agentID, domain.DropRevoked)
 		_ = h.broker.DisconnectClient(cl, packets.ErrNotAuthorized)
 	}
+	// Noch einmal, für Aufrufe, die während des Trennens begannen.
+	h.failPending(agentID, cause)
 	h.mu.Lock()
-	waiters := h.takePending(agentID)
 	conns := h.takeConns(agentID)
 	h.mu.Unlock()
-	failWaiters(waiters, ErrAgentOffline)
 	markAllDead(conns)
+}
+
+// failPending lässt die wartenden Aufrufe eines Agents mit cause scheitern.
+func (h *Hub) failPending(agentID string, cause error) {
+	h.mu.Lock()
+	waiters := h.takePending(agentID)
+	h.mu.Unlock()
+	failWaiters(waiters, cause)
 }
 
 // Conn liefert die sshx.Conn zum Agent des Servers - Fehler, wenn der
@@ -715,6 +774,39 @@ func (h *Hub) countInventory(agentID string) (first, ok bool) {
 	return count.n == 1, count.n <= maxInventoriesPerConn
 }
 
+// markReady vermerkt, dass die Verbindung cl Kommandos annimmt. Eine überholte
+// Verbindung zählt nicht.
+func (h *Hub) markReady(agentID string, cl *mqtt.Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cl == nil || h.online[agentID] != cl || h.ready[agentID] == cl {
+		return
+	}
+	h.ready[agentID] = cl
+	h.wakeReadyWaiters()
+}
+
+// readyLocked meldet, ob die aktuelle Verbindung des Agents Kommandos annimmt
+// (h.mu gehalten).
+func (h *Hub) readyLocked(agentID string) bool {
+	cl := h.online[agentID]
+	return cl != nil && h.ready[agentID] == cl
+}
+
+// readiness liefert den Stand des Agents und den Kanal, der bei der nächsten
+// Änderung schließt.
+func (h *Hub) readiness(agentID string) (online, ready bool, changed <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.online[agentID] != nil, h.readyLocked(agentID), h.readyChanged
+}
+
+// wakeReadyWaiters weckt alle, die auf eine Bereitschaft warten (h.mu gehalten).
+func (h *Hub) wakeReadyWaiters() {
+	close(h.readyChanged)
+	h.readyChanged = make(chan struct{})
+}
+
 // handleInventory übernimmt Version/Hostinfo eines frisch verbundenen Agents. cl
 // ist die Verbindung, über die das Inventar kam.
 func (h *Hub) handleInventory(cl *mqtt.Client, pk packets.Packet) {
@@ -741,11 +833,12 @@ func (h *Hub) handleInventory(cl *mqtt.Client, pk packets.Packet) {
 	h.rememberCapabilities(agentID, agent)
 	h.failUnreachable(cl, agentID, agent, inv.KnownJobs)
 	h.startPinging(agentID, agent)
+	// Das Inventar sendet der Agent NACH dem Abonnieren des Kommando-Topics: Ab
+	// jetzt kommen Kommandos an. Wartende Aufrufe erst jetzt wecken, sie brauchen
+	// seine Fähigkeiten.
+	h.markReady(agentID, cl)
 	h.flushCancels(agentID)
-	// Erst-Scan hier (nicht schon bei OnSessionEstablished) auslösen: das
-	// Inventar sendet der Agent NACH dem Abonnieren des Kommando-Topics,
-	// die cmd-Subscription ist also garantiert aktiv (sonst ginge das erste
-	// Scan-Kommando bei CleanSession verloren).
+	// Erst-Scan hier (nicht schon bei OnSessionEstablished) auslösen.
 	if first && h.onOnline != nil && server != nil {
 		// Startet den vollständigen Scan-Pfad (RefreshAll) - der wertet
 		// Ausgaben des fremden Servers aus und gehört daher abgesichert.
@@ -877,7 +970,9 @@ func (h *Hub) agentDisconnected(cl *mqtt.Client, err error) {
 	}
 	cause := h.links.dropped(agentID, err)
 	delete(h.online, agentID)
+	delete(h.ready, agentID)
 	delete(h.pingable, agentID)
+	h.wakeReadyWaiters()
 	_, durable := h.jobs[agentID]
 	var waiters []*pendingReq
 	var deadConns []*agentConn
@@ -965,26 +1060,38 @@ func (h *Hub) failUnreachable(cl *mqtt.Client, agentID string, agent agentcaps.A
 // errAgentDowngraded: Der Agent führt keine Jobs mehr.
 var errAgentDowngraded = errors.New("der Agent wurde auf eine ältere Version zurückgesetzt - sein Kommando läuft dort nicht weiter; bitte erneut versuchen")
 
-// cancelCommand hält ein Kommando des Agents an: Ist er verbunden, geht der
-// Abbruch sofort hinaus. Sonst wartet er auf seine Rückkehr (flushCancels) -
-// ein ausdrücklicher Abbruch darf nicht verloren gehen, nur weil die Leitung
-// gerade fehlt, denn das Kommando läuft dort weiter.
+// cancelCommand hält ein Kommando des Agents an: Ist er bereit, geht der Abbruch
+// sofort hinaus. Sonst wartet er auf seine Rückkehr (flushCancels) - ein
+// ausdrücklicher Abbruch darf nicht verloren gehen, nur weil die Leitung gerade
+// fehlt, denn das Kommando läuft dort weiter.
 func (h *Hub) cancelCommand(agentID, reqID string) {
-	if h.Online(agentID) {
-		_ = h.publishCommand(agentID, wire.Command{ID: reqID, Cancel: true})
+	if h.deferCancel(agentID, reqID) {
 		return
 	}
+	_ = h.publishCommand(agentID, wire.Command{ID: reqID, Cancel: true})
+}
+
+// deferCancel stellt den Abbruch zurück, wenn der Agent ihn gerade nicht bekäme.
+func (h *Hub) deferCancel(agentID, reqID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.readyLocked(agentID) {
+		return false
+	}
 	if len(h.cancels[agentID]) < maxQueuedCancels {
 		h.cancels[agentID] = append(h.cancels[agentID], reqID)
 	}
+	return true
 }
 
-// flushCancels schickt die aufgeschobenen Abbrüche, sobald der Agent zurück ist
-// und sein Kommando-Topic abonniert hat (sein Inventar trifft erst danach ein).
+// flushCancels schickt die aufgeschobenen Abbrüche, sobald der Agent zurück und
+// bereit ist.
 func (h *Hub) flushCancels(agentID string) {
 	h.mu.Lock()
+	if !h.readyLocked(agentID) {
+		h.mu.Unlock()
+		return
+	}
 	ids := h.cancels[agentID]
 	delete(h.cancels, agentID)
 	h.mu.Unlock()
@@ -1101,25 +1208,55 @@ func (c *agentConn) markDead() {
 	}
 }
 
-func (c *agentConn) RunStdin(cmd, stdin string) (string, int, error) {
+// closedError ist der Fehler eines Aufrufs auf einer beendeten Verbindung, nil
+// solange sie offen ist.
+func (c *agentConn) closedError() error {
 	c.mu.Lock()
-	dead := c.dead
-	if c.closed {
-		c.mu.Unlock()
-		if dead {
-			return "", -1, ErrAgentOffline
-		}
-		return "", -1, errors.New("verbindung geschlossen")
+	defer c.mu.Unlock()
+	switch {
+	case c.dead:
+		return ErrAgentOffline
+	case c.closed:
+		return errors.New("verbindung geschlossen")
 	}
-	c.mu.Unlock()
-	// Ein neuer Aufruf braucht einen verbundenen Agent. (Nur laufende warten über
-	// eine Trennung hinweg, siehe wire.CapabilityJobs.)
-	if !c.hub.Online(c.agentID) {
-		return "", -1, ErrAgentOffline
-	}
+	return nil
+}
 
+// awaitReady wartet, bis die aktuelle Verbindung des Agents Kommandos annimmt,
+// höchstens readyWait. Ein neuer Aufruf braucht einen verbundenen Agent (nur
+// laufende warten über eine Trennung hinweg, siehe wire.CapabilityJobs).
+func (c *agentConn) awaitReady() error {
+	timeout := time.NewTimer(c.hub.readyWait)
+	defer timeout.Stop()
+	for {
+		online, ready, changed := c.hub.readiness(c.agentID)
+		if !online {
+			return ErrAgentOffline
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-c.done:
+			return c.closedError()
+		case <-c.hub.done:
+			return errHubClosed
+		case <-timeout.C:
+			return errAgentNotReady
+		}
+	}
+}
+
+func (c *agentConn) RunStdin(cmd, stdin string) (string, int, error) {
+	if err := c.closedError(); err != nil {
+		return "", -1, err
+	}
 	c.activity()
 	defer c.activity()
+	if err := c.awaitReady(); err != nil {
+		return "", -1, err
+	}
 
 	reqID := uuid.NewString()
 	req := c.hub.register(reqID, c.agentID)
@@ -1155,11 +1292,13 @@ var errCommandSilent = fmt.Errorf("%w", ErrCommandUnknown)
 
 // outcomeUnknown: Der Ausgang des Kommandos ist nicht bekannt - der Agent hat
 // es vielleicht ausgeführt, und ein spätes Ergebnis kann noch eintreffen. Die
-// Request-ID bleibt dann im Job stehen. (Ein Neustart von LCM und das
-// Abschalten des Agent-Zugangs beenden das Warten, nicht das Kommando.)
+// Request-ID bleibt dann im Job stehen. (Ein Neustart von LCM, ein neues Token,
+// eine engere Netzliste und das Abschalten des Agent-Zugangs beenden das Warten,
+// nicht das Kommando.)
 func outcomeUnknown(err error) bool {
 	return errors.Is(err, ErrResultUnknown) || errors.Is(err, errHubClosed) ||
-		errors.Is(err, errAgentAccessOff) || errors.Is(err, errCommandSilent)
+		errors.Is(err, errAgentAccessOff) || errors.Is(err, errCutByNewToken) ||
+		errors.Is(err, errCutByNetwork) || errors.Is(err, errCommandSilent)
 }
 
 // trackedJob liefert den Job, dem das Kommando zuzuordnen ist - leer, wenn
@@ -1235,24 +1374,20 @@ func (c *agentConn) await(reqID string, req *pendingReq, idle time.Duration) (st
 				return "", -1, errCommandSilent
 			}
 		case res := <-req.ch:
-			out := res.Output
-			if res.Truncated {
-				out += "\n[Ausgabe vom Agent gekürzt - Limit überschritten]"
-			}
-			if req.failure != nil {
-				return out, res.ExitCode, req.failure
-			}
-			if res.Error != "" {
-				return out, res.ExitCode, errors.New(res.Error)
-			}
-			return out, res.ExitCode, nil
+			return outcome(req, res)
 		case <-c.done:
 			c.mu.Lock()
 			dead := c.dead
 			c.mu.Unlock()
 			if dead {
-				// Agent getrennt - kein Cancel nötig, er ist weg.
-				return "", -1, ErrAgentOffline
+				// Agent getrennt - kein Cancel nötig, er ist weg. Liegt schon
+				// ein Grund oder ein Ergebnis vor, gilt das.
+				select {
+				case res := <-req.ch:
+					return outcome(req, res)
+				default:
+					return "", -1, ErrAgentOffline
+				}
 			}
 			// Job-Abort/Watchdog hat die Verbindung geschlossen - Kommando im
 			// Agent abbrechen (SIGTERM, nach Frist SIGKILL).
@@ -1265,6 +1400,21 @@ func (c *agentConn) await(reqID string, req *pendingReq, idle time.Duration) (st
 			return "", -1, ErrResultUnknown
 		}
 	}
+}
+
+// outcome ist das Ergebnis eines Aufrufs, wie await es zurückgibt.
+func outcome(req *pendingReq, res wire.Result) (string, int, error) {
+	out := res.Output
+	if res.Truncated {
+		out += "\n[Ausgabe vom Agent gekürzt - Limit überschritten]"
+	}
+	if req.failure != nil {
+		return out, res.ExitCode, req.failure
+	}
+	if res.Error != "" {
+		return out, res.ExitCode, errors.New(res.Error)
+	}
+	return out, res.ExitCode, nil
 }
 
 // silentWhileOnline: Der Agent ist verbunden, und das Kommando hat seit jobSilence

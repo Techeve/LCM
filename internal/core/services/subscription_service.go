@@ -2,7 +2,6 @@ package services
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,12 +48,18 @@ type SubscriptionService struct {
 	// (apt-Umstellung); after wird nach Job-Ende mit dem Erfolg gerufen.
 	// Optional - ohne Verdrahtung ist die apt-Umstellung nicht verfügbar.
 	runLcmHostScript func(name, script, secret, actor string, after func(ok bool)) (*domain.Job, error)
+	// reverting: Ein Rückstell-Job auf den Community-Kanal läuft gerade.
+	reverting atomic.Bool
+	// aptPrefFile ist die Vorrang-Regel des Enterprise-Kanals auf diesem
+	// Rechner; Tests setzen einen anderen Pfad.
+	aptPrefFile string
 }
 
 func NewSubscriptionService(settings *repositories.SettingsRepository, servers *repositories.ServerRepository, cipher *crypto.Cipher, audit *AuditService) *SubscriptionService {
 	return &SubscriptionService{
 		settings: settings, servers: servers, cipher: cipher, audit: audit,
-		client: &http.Client{Timeout: 20 * time.Second},
+		client:      &http.Client{Timeout: 20 * time.Second},
+		aptPrefFile: subAptPrefFile,
 	}
 }
 
@@ -298,17 +304,21 @@ func (s *SubscriptionService) Verify(actor string) (*domain.GlobalSettings, erro
 	if actor != "" {
 		s.audit.Log(actor, "subscription.verify", "settings", 1, "")
 	}
-	if fields["subscription_status"] == "revoked" {
-		s.leaveEnterpriseChannel(cmp.Or(actor, "system"))
-	}
+	s.leaveEnterpriseChannel(actor)
 	return s.settings.Get()
 }
 
-// RunDailyCheck ist der Scheduler-Einstieg: still, ohne Audit-Eintrag, und
-// nur wenn überhaupt eine Subscription hinterlegt ist.
+// RunDailyCheck ist der Scheduler-Einstieg: still, ohne Audit-Eintrag. Ohne
+// Subscription fragt er niemanden, holt aber eine ausstehende Rückstellung des
+// Paketkanals nach.
 func (s *SubscriptionService) RunDailyCheck() {
+	s.adoptEnterpriseChannel()
 	settings, err := s.settings.Get()
-	if err != nil || !settings.SubscriptionConfigured() {
+	if err != nil {
+		return
+	}
+	if !settings.SubscriptionConfigured() {
+		s.leaveEnterpriseChannel("")
 		return
 	}
 	if _, err := s.Verify(""); err != nil {
@@ -321,10 +331,13 @@ func (s *SubscriptionService) RunDailyCheck() {
 // käme sonst nie zu einer Prüfung.
 func (s *SubscriptionService) CheckOnStartupIfStale() {
 	settings, err := s.settings.Get()
-	if err != nil || !settings.SubscriptionConfigured() {
+	if err != nil {
 		return
 	}
 	if settings.SubscriptionLastCheckAt != nil && time.Since(*settings.SubscriptionLastCheckAt) < 24*time.Hour {
+		// Keine neue Prüfung nötig, der Kanal kann trotzdem noch offen sein.
+		s.adoptEnterpriseChannel()
+		s.leaveEnterpriseChannel("")
 		return
 	}
 	s.RunDailyCheck()

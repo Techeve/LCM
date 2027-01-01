@@ -188,21 +188,59 @@ func (s *BackupService) opensArchive(pass string) func(enc string) bool {
 	}
 }
 
-// backupDir liefert das Backup-Verzeichnis. Rangfolge: UI-Einstellung
-// (DB) → Vorgabe aus config.json → Standard <data>/backups.
-func (s *BackupService) backupDir() (string, error) {
-	dir := ""
+// effectiveBackupDir ist die Rangfolge der Backup-Verzeichnisse: UI-Einstellung
+// (DB) → Vorgabe aus config.json → Standard <data>/backups. Absolut, weil das
+// Verzeichnis je Sicherung vermerkt wird.
+func effectiveBackupDir(dataDir, setting, configDir string) (string, error) {
+	dir := setting
+	if dir == "" {
+		dir = configDir
+	}
+	if dir == "" {
+		dir = filepath.Join(dataDir, "backups")
+	}
+	return filepath.Abs(dir)
+}
+
+// wantedBackupDir ist das geltende Backup-Verzeichnis, ohne es anzulegen.
+func (s *BackupService) wantedBackupDir() (string, error) {
+	setting := ""
 	if cfg, err := s.settings.Get(); err == nil {
-		dir = cfg.BackupDir
+		setting = cfg.BackupDir
 	}
-	if dir == "" {
-		dir = s.configDir
+	return effectiveBackupDir(s.dataDir, setting, s.configDir)
+}
+
+// OpenCustomDir liefert das eigene Sicherungsverzeichnis, wenn Gruppe oder
+// andere darin schreiben dürfen, sonst "". Die Rechte bleiben, wie sie sind:
+// NAS und Freigaben verwaltet der Betreiber. Den Standardordner hält der
+// Rechte-Wächter selbst zu.
+func (s *BackupService) OpenCustomDir() string {
+	dir, err := s.wantedBackupDir()
+	if err != nil {
+		return ""
 	}
-	if dir == "" {
-		dir = filepath.Join(s.dataDir, "backups")
+	if standard, err := effectiveBackupDir(s.dataDir, "", ""); err != nil || dir == standard {
+		return ""
 	}
-	// Absolut, weil das Verzeichnis je Sicherung vermerkt wird.
-	dir, err := filepath.Abs(dir)
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm()&0o022 == 0 {
+		return ""
+	}
+	return dir
+}
+
+// WarnOpenDir nennt ein offenes Sicherungsverzeichnis im Protokoll.
+func (s *BackupService) WarnOpenDir() {
+	if dir := s.OpenCustomDir(); dir != "" {
+		slog.Warn("security", "event", "backup.directory-open", "path", dir,
+			"detail", "group or others may write to the backup directory - LCM does not change its permissions")
+	}
+}
+
+// backupDir liefert das Backup-Verzeichnis und legt es bei Bedarf an.
+func (s *BackupService) backupDir() (string, error) {
+	dir, err := s.wantedBackupDir()
 	if err != nil {
 		return "", fmt.Errorf("backup-verzeichnis bestimmen: %w", err)
 	}
