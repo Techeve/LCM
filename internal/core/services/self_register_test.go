@@ -18,6 +18,8 @@ import (
 // fakeSelfDialer liefert einen festen Host-Key, ohne wirklich zu verbinden.
 type fakeSelfDialer struct{ err error }
 
+func (d fakeSelfDialer) Guarded() sshx.Dialer { return d }
+
 func (d fakeSelfDialer) Probe(string, int) (string, string, error) {
 	if d.err != nil {
 		return "", "", d.err

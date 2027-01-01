@@ -154,7 +154,7 @@ func TestZertifikatsabfrageHatEineFrist(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	done := make(chan error, 1)
 	go func() {
-		_, err := probeFingerprint(ctx, "127.0.0.1", port)
+		_, err := probeFingerprint(ctx, "127.0.0.1", port, nil)
 		done <- err
 	}()
 	select {

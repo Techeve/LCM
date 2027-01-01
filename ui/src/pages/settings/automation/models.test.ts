@@ -4,12 +4,15 @@ import { commandLines, hasSecrets, maskSecrets, validateActionForm } from './act
 import { triggerImpacts, triggerPreview, whenText } from './schedule-model';
 
 describe('Geheimnisse maskieren', () => {
-  it('maskiert wie die Befehlsvorschau', () => {
+  it('maskiert wie das Job-Protokoll', () => {
     expect(maskSecrets('DB_PASSWORD=geheim mysqldump app')).toBe('DB_PASSWORD=•••• mysqldump app');
     expect(maskSecrets('curl -u admin:pw https://x')).toBe('curl -u admin:•••• https://x');
     expect(maskSecrets('curl -H "Authorization: Bearer abc123" https://x')).toBe('curl -H "Authorization: Bearer ••••" https://x');
     expect(maskSecrets('git clone https://user:pw@host/repo')).toBe('git clone https://user:••••@host/repo');
     expect(maskSecrets('tool --token abc')).toBe('tool --token ••••');
+    expect(maskSecrets('curl -H "Authorization: Eigen id=7, sig=abc" https://x')).toBe('curl -H "Authorization: ••••" https://x');
+    expect(maskSecrets('gpg --passphrase abc -d x')).toBe('gpg --passphrase •••• -d x');
+    expect(maskSecrets('signing_key=abc ./sign')).toBe('signing_key=•••• ./sign');
     expect(maskSecrets("echo 'pw' | sudo -S true")).toBe('echo •••• | sudo -S true');
   });
 

@@ -32,16 +32,22 @@ const MaxTTYChunk = 32 * 1024
 // (QoS 1 über eine TCP-Verbindung); reißt sie ab, enden die Sitzungen ohnehin.
 const maxHeldFrames = 256
 
-// maxHeldBytes begrenzt die Nutzdaten, die ein Sequencer insgesamt zurückhält.
-// Die Zahl der Rahmen allein reicht nicht: Ein Rahmen darf bis zur Paketgröße
-// (MaxPacketSize) reichen, 256 davon wären 2 GiB, die ein Gegenüber mit
-// absichtlich fehlender Nummer 1 aufstauen könnte. Ein ehrlicher Absender
-// schickt höchstens MaxTTYChunk je Rahmen, die Grenze liegt also genau bei
-// maxHeldFrames solchen Rahmen.
-const maxHeldBytes = maxHeldFrames * MaxTTYChunk
+// MaxTTYText begrenzt Name, Art, Terminal-Typ und Fehlertext eines Rahmens
+// zusammen. Ein ehrlicher Absender braucht davon nur einen Bruchteil.
+const MaxTTYText = 4 * 1024
+
+// maxHeldBytes begrenzt, was ein Sequencer insgesamt zurückhält, Texte
+// eingeschlossen. Die Zahl der Rahmen allein reicht nicht: Ein Rahmen darf bis
+// zur Paketgröße (MaxPacketSize) reichen, 256 davon wären 2 GiB, die ein
+// Gegenüber mit absichtlich fehlender Nummer 1 aufstauen könnte. Die Grenze
+// liegt genau bei maxHeldFrames Rahmen eines ehrlichen Absenders.
+const maxHeldBytes = maxHeldFrames * (MaxTTYChunk + MaxTTYText)
 
 // ErrTTYGap: Ein Rahmen fehlt dauerhaft, die Sitzung ist nicht mehr in Reihe.
 var ErrTTYGap = errors.New("terminal-daten unvollständig (rahmen verloren)")
+
+// ErrTTYText: Die Textfelder eines Rahmens sind größer als MaxTTYText.
+var ErrTTYText = errors.New("terminal-rahmen ungültig (text zu lang)")
 
 // TTYFrame ist ein Rahmen einer Terminal-Sitzung. Bewusst kurze Feldnamen:
 // Bei Tastatureingaben ist der Rahmen größer als die Nutzlast.
@@ -56,12 +62,18 @@ type TTYFrame struct {
 	Error   string `json:"e,omitempty"`
 }
 
+func (f TTYFrame) textBytes() int {
+	return len(f.Session) + len(f.Op) + len(f.Term) + len(f.Error)
+}
+
+func (f TTYFrame) size() int { return len(f.Data) + f.textBytes() }
+
 // Sequencer setzt die Rahmen einer Richtung wieder in Reihe. Nicht
 // nebenläufig nutzbar - der Aufrufer schützt ihn.
 type Sequencer struct {
 	next uint64
 	held map[uint64]TTYFrame
-	// bytes sind die Nutzdaten aller gehaltenen Rahmen.
+	// bytes ist die Größe aller gehaltenen Rahmen (TTYFrame.size).
 	bytes int
 }
 
@@ -75,15 +87,18 @@ func (s *Sequencer) Push(f TTYFrame) ([]TTYFrame, error) {
 	if f.Seq < s.next {
 		return nil, nil
 	}
+	if f.textBytes() > MaxTTYText {
+		return nil, ErrTTYText
+	}
 	if f.Seq > s.next {
 		if _, dup := s.held[f.Seq]; dup {
 			return nil, nil
 		}
-		if len(s.held) >= maxHeldFrames || s.bytes+len(f.Data) > maxHeldBytes {
+		if len(s.held) >= maxHeldFrames || s.bytes+f.size() > maxHeldBytes {
 			return nil, ErrTTYGap
 		}
 		s.held[f.Seq] = f
-		s.bytes += len(f.Data)
+		s.bytes += f.size()
 		return nil, nil
 	}
 	ready := []TTYFrame{f}
@@ -94,7 +109,7 @@ func (s *Sequencer) Push(f TTYFrame) ([]TTYFrame, error) {
 			return ready, nil
 		}
 		delete(s.held, s.next)
-		s.bytes -= len(held.Data)
+		s.bytes -= held.size()
 		ready = append(ready, held)
 		s.next++
 	}
@@ -110,5 +125,5 @@ func (c *Counter) Next() uint64 {
 	return c.last
 }
 
-// heldBytes sind die Nutzdaten, die der Sequencer gerade zurückhält (Tests).
+// heldBytes ist, was der Sequencer gerade zurückhält (Tests).
 func (s *Sequencer) heldBytes() int { return s.bytes }

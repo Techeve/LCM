@@ -500,9 +500,9 @@ func (s *ServerService) Probe(scope repositories.AccessScope, host string, port 
 	if err := ensureAddressAllowed(scope, host); err != nil {
 		return nil, err
 	}
-	fp, keyType, err := s.dialer.Probe(host, port)
+	fp, keyType, err := s.dialerFor(scope).Probe(host, port)
 	if err != nil {
-		return nil, err
+		return nil, addressError(err)
 	}
 	return &ProbeResult{Fingerprint: fp, KeyType: keyType}, nil
 }
@@ -556,9 +556,10 @@ func ensureLoginMethodAllowed(scope repositories.AccessScope, authMethod string)
 }
 
 // dialLogin öffnet die initiale Login-Verbindung - per Passwort oder per
-// System-Onboarding-Key, je nach authMethod. Die Berechtigung prüft es selbst,
+// System-Onboarding-Key, je nach authMethod. dialer ist der, mit dem der
+// Aufrufer den Host-Key gelesen hat. Die Berechtigung prüft es selbst,
 // damit kein Aufrufer ohne sie an den Schlüssel kommt.
-func (s *ServerService) dialLogin(scope repositories.AccessScope, authMethod, host string, port int, user, password, fp string) (sshx.Conn, error) {
+func (s *ServerService) dialLogin(dialer sshx.Dialer, scope repositories.AccessScope, authMethod, host string, port int, user, password, fp string) (sshx.Conn, error) {
 	if err := ensureLoginMethodAllowed(scope, authMethod); err != nil {
 		return nil, err
 	}
@@ -570,9 +571,9 @@ func (s *ServerService) dialLogin(scope repositories.AccessScope, authMethod, ho
 		if err != nil {
 			return nil, err
 		}
-		return s.dialer.DialKey(host, port, user, priv, fp)
+		return dialer.DialKey(host, port, user, priv, fp)
 	}
-	return s.dialer.DialPassword(host, port, user, password, fp)
+	return dialer.DialPassword(host, port, user, password, fp)
 }
 
 // Join führt das vollständige Onboarding durch:
@@ -617,9 +618,10 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	}
 
 	// 1. Fingerprint gegen den bestätigten Wert absichern (MitM-Schutz).
-	fp, _, err := s.dialer.Probe(req.Host, req.Port)
+	dialer := s.dialerFor(req.Scope)
+	fp, _, err := dialer.Probe(req.Host, req.Port)
 	if err != nil {
-		return nil, fmt.Errorf("host-key auslesen: %w", err)
+		return nil, fmt.Errorf("host-key auslesen: %w", addressError(err))
 	}
 	if err := confirmFingerprint(req.ConfirmedFingerprint, fp); err != nil {
 		return nil, err
@@ -633,7 +635,7 @@ func (s *ServerService) Join(req JoinRequest) (*domain.Server, error) {
 	}
 
 	// 2. Mit Login-Credentials verbinden (Passwort oder System-Key).
-	rawConn, err := s.dialLogin(req.Scope, req.AuthMethod, req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
+	rawConn, err := s.dialLogin(dialer, req.Scope, req.AuthMethod, req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
 	if err != nil {
 		return nil, loginError(req.Scope, err)
 	}
@@ -845,7 +847,7 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	// 1. Fingerprint erneut auslesen und abgleichen. Beim Austausch des
 	// Servers ändert sich der Host-Key - der Admin bestätigt den neuen
 	// Fingerprint im Wizard.
-	fp, _, err := s.dialer.Probe(host, port)
+	dialer, fp, err := s.probeReconnect(scope, server, host, port)
 	if err != nil {
 		return nil, fmt.Errorf("host-key auslesen: %w", err)
 	}
@@ -858,7 +860,7 @@ func (s *ServerService) Reconnect(scope repositories.AccessScope, req ReconnectR
 	}
 
 	// 2. Mit den (neuen) Login-Credentials verbinden (Passwort oder System-Key).
-	rawConn, err := s.dialLogin(scope, req.AuthMethod, host, port, loginUser, req.LoginPassword, fp)
+	rawConn, err := s.dialLogin(dialer, scope, req.AuthMethod, host, port, loginUser, req.LoginPassword, fp)
 	if err != nil {
 		if !moved {
 			return nil, fmt.Errorf("login fehlgeschlagen: %w", err)

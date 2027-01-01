@@ -34,14 +34,20 @@ func (ctrl *CustomActionController) List(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	// Befehle können Zugangsdaten enthalten. Unverdeckt sieht sie nur, wer
-	// Aktionen bearbeiten darf.
-	if !middlewares.CurrentUser(c).HasPermission(domain.PermSettingsManage) {
+	// Befehle können Zugangsdaten enthalten, und kein Muster erkennt jede
+	// Schreibweise. Wer Aktionen nur auswählt, bekommt Name und Beschreibung.
+	if !canReadActionCommands(c) {
 		for i := range actions {
-			actions[i].Commands = services.MaskSecrets(actions[i].Commands)
+			actions[i].Commands = ""
 		}
 	}
 	return c.JSON(actions)
+}
+
+// canReadActionCommands: Die Befehle eigener Aktionen liest, wer sie auch
+// bearbeiten darf.
+func canReadActionCommands(c fiber.Ctx) bool {
+	return middlewares.CurrentUser(c).HasPermission(domain.PermSettingsManage)
 }
 
 type customActionRequest struct {

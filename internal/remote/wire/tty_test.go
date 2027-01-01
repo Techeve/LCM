@@ -2,6 +2,7 @@ package wire
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -59,25 +60,51 @@ func TestSequencerLuecke(t *testing.T) {
 }
 
 // Ein Gegenüber, das Nummer 1 nie schickt, kann den Sequencer nicht beliebig
-// füllen: Die Nutzdaten der gehaltenen Rahmen sind begrenzt, nicht nur ihre Zahl
-// (vorher 256 Rahmen bis zur Paketgröße, also bis zu 2 GiB).
+// füllen: Begrenzt ist die Größe der gehaltenen Rahmen, nicht nur ihre Zahl.
+// Jedes Feld zählt, sonst bliebe der Fehlertext ein Weg bis zu 2 GiB.
 func TestSequencerHaeltNurBegrenzteDaten(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	for name, tc := range map[string]struct {
+		frame TTYFrame
+		want  error
+	}{
+		"Daten":        {TTYFrame{Data: []byte(big)}, ErrTTYGap},
+		"Fehlertext":   {TTYFrame{Error: big}, ErrTTYText},
+		"Art":          {TTYFrame{Op: big}, ErrTTYText},
+		"Terminal-Typ": {TTYFrame{Term: big}, ErrTTYText},
+		"Name":         {TTYFrame{Session: big}, ErrTTYText},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var s Sequencer
+			var err error
+			for seq := uint64(2); err == nil && seq < 100; seq++ {
+				tc.frame.Seq = seq
+				_, err = s.Push(tc.frame)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("Fehler = %v, erwartet %v", err, tc.want)
+			}
+			if s.heldBytes() > maxHeldBytes {
+				t.Errorf("hält %d Bytes", s.heldBytes())
+			}
+		})
+	}
+}
+
+// Ein ehrlicher Absender mit vollen Rahmen stößt erst an die Zahl der Rahmen,
+// nicht vorher an die Größe; danach ist der Zähler wieder leer.
+func TestSequencerVolleRahmenPassen(t *testing.T) {
 	var s Sequencer
-	big := make([]byte, 1<<20)
-	var err error
-	pushed := 0
-	for seq := uint64(2); err == nil && seq < 100; seq++ {
-		_, err = s.Push(TTYFrame{Seq: seq, Data: big})
-		pushed++
+	full := TTYFrame{Session: strings.Repeat("s", 36), Op: TTYData, Data: make([]byte, MaxTTYChunk)}
+	for i := range maxHeldFrames {
+		full.Seq = uint64(i + 2)
+		if _, err := s.Push(full); err != nil {
+			t.Fatalf("rahmen %d: %v", i, err)
+		}
 	}
-	if !errors.Is(err, ErrTTYGap) {
-		t.Fatalf("Fehler = %v, erwartet ErrTTYGap", err)
-	}
-	if pushed > maxHeldBytes/len(big)+1 {
-		t.Errorf("%d MiB-Rahmen gehalten, Grenze %d Bytes", pushed-1, maxHeldBytes)
-	}
-	if s.heldBytes() > maxHeldBytes {
-		t.Errorf("hält %d Bytes", s.heldBytes())
+	got, err := s.Push(TTYFrame{Seq: 1})
+	if err != nil || len(got) != maxHeldFrames+1 || s.heldBytes() != 0 {
+		t.Errorf("%d rahmen, hält %d, Fehler %v", len(got), s.heldBytes(), err)
 	}
 }
 

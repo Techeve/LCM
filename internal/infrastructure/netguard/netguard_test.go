@@ -71,6 +71,26 @@ func TestCheckSperrtEigenenRechnerUndLinkLocal(t *testing.T) {
 	}
 }
 
+// Control sieht die Adresse, mit der sich der Dialer wirklich verbindet.
+func TestControlPrueftDieVerbindung(t *testing.T) {
+	g := testGuard(nil, nil)
+	for address, blocked := range map[string]bool{
+		"127.0.0.1:22":          true,
+		"[::1]:22":              true,
+		"[::ffff:127.0.0.1]:22": true,
+		"[fe80::1%eth0]:22":     true,
+		"169.254.169.254:80":    true,
+		"192.168.1.5:22":        true,
+		"192.168.1.6:22":        false,
+		"203.0.113.10:22":       false,
+		"[2001:db8::7]:22":      false,
+	} {
+		if err := g.Control("tcp", address, nil); errors.Is(err, ErrBlocked) != blocked {
+			t.Errorf("%s: gesperrt erwartet %v, bekam %v", address, blocked, err)
+		}
+	}
+}
+
 func TestSameSite(t *testing.T) {
 	cases := []struct {
 		named, host string

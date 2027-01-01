@@ -863,7 +863,7 @@ paths:
       security:
       - sessionAuth: []
       - apiKeyAuth: []
-      description: 'Benötigte Berechtigung: `rules:manage`.'
+      description: 'Benötigte Berechtigung: `rules:manage`. Ohne `settings:manage` ist `commands` leer.'
       responses:
         '200':
           description: Erfolgreich.
@@ -4635,7 +4635,7 @@ paths:
         (etwa die CVE-Neubewertung bei „Erneut versuchen“), antworten mit 409 server.preview_unavailable.
 
 
-        Benötigte Berechtigung: `servers:read` (für custom zusätzlich `rules:manage`).'
+        Benötigte Berechtigung: `servers:read` (für custom zusätzlich `settings:manage`).'
       parameters:
       - name: id
         in: path

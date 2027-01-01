@@ -201,10 +201,10 @@ func TestPreviewScopeAndPermission(t *testing.T) {
 	}
 }
 
-// TestPreviewCustomNeedsRulesManageAndMasks: Das gespeicherte Skript einer
-// Custom-Aktion sieht nur, wer sie auch verwalten darf - und auch dann ohne
+// TestPreviewCustomNeedsSettingsManageAndMasks: Das gespeicherte Skript einer
+// Custom-Aktion sieht nur, wer sie auch bearbeiten darf - und auch dann ohne
 // Geheimnisse.
-func TestPreviewCustomNeedsRulesManageAndMasks(t *testing.T) {
+func TestPreviewCustomNeedsSettingsManageAndMasks(t *testing.T) {
 	app, db := buildTestApp(t, 0, nil)
 	admin := loginToken(t, app, "admin", "test-admin-passwort")
 	id := addCapabilityServer(t, db, "web01", "apt")

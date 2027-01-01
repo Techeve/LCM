@@ -21,9 +21,12 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"LCM/internal/infrastructure/netguard"
 )
 
 // syncBuffer ist ein nebenläufigkeitssicherer Puffer. x/crypto/ssh kopiert
@@ -178,12 +181,20 @@ type Dialer interface {
 	DialPassword(host string, port int, user, password, expectedFingerprint string) (Conn, error)
 	// DialKey verbindet mit einem PEM-kodierten Private Key.
 	DialKey(host string, port int, user, privateKeyPEM, expectedFingerprint string) (Conn, error)
+	// Guarded liefert denselben Dialer, der sich nie mit dem LCM-Rechner
+	// verbindet (netguard) - für Adressen, die kein Administrator eingibt.
+	Guarded() Dialer
 }
 
 // Client ist die produktive Dialer-Implementierung.
-type Client struct{}
+type Client struct {
+	// control prüft jede Adresse vor dem Verbinden; nil = keine Prüfung.
+	control func(network, address string, c syscall.RawConn) error
+}
 
 func NewClient() *Client { return &Client{} }
+
+func (c *Client) Guarded() Dialer { return &Client{control: netguard.Guard{}.Control} }
 
 // Probe verbindet sich ohne Credentials, extrahiert den Host-Key aus dem
 // Handshake und bricht dann ab. Es werden keinerlei Anmeldedaten gesendet.
@@ -200,7 +211,7 @@ func (c *Client) Probe(host string, port int) (string, string, error) {
 		},
 		Timeout: DialTimeout,
 	}
-	conn, err := dialClient(host, port, config)
+	conn, err := c.dialClient(host, port, config)
 	if err == nil {
 		conn.Close()
 	}
@@ -305,7 +316,7 @@ func (c *Client) dial(host string, port int, user string, auth []ssh.AuthMethod,
 		},
 		Timeout: DialTimeout,
 	}
-	client, err := dialClient(host, port, config)
+	client, err := c.dialClient(host, port, config)
 	if err != nil {
 		if strings.Contains(err.Error(), ErrHostKeyMismatch.Error()) {
 			return nil, ErrHostKeyMismatch
@@ -319,9 +330,10 @@ func (c *Client) dial(host string, port int, user string, auth []ssh.AuthMethod,
 // Hängt der Server danach, etwa weil sein Kernel steht, warteten Handshake und
 // Anmeldung ohne Ende und mit ihnen Jobs, Slots und Seitenaufrufe. Die Frist
 // fällt weg, sobald die Verbindung steht, damit lange Kommandos laufen dürfen.
-func dialClient(host string, port int, config *ssh.ClientConfig) (*ssh.Client, error) {
+func (c *Client) dialClient(host string, port int, config *ssh.ClientConfig) (*ssh.Client, error) {
 	target := addr(host, port)
-	netConn, err := net.DialTimeout("tcp", target, config.Timeout)
+	dialer := &net.Dialer{Timeout: config.Timeout, Control: c.control}
+	netConn, err := dialer.Dial("tcp", target)
 	if err != nil {
 		return nil, err
 	}

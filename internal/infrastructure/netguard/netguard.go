@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -183,6 +184,20 @@ func (g Guard) Check(ctx context.Context, host string, internalOK bool) error {
 
 func blocked(host string) error {
 	return fmt.Errorf("%w: %s zeigt auf den LCM-Rechner, ein lokales oder ein hier nicht erlaubtes internes Netz", ErrBlocked, host)
+}
+
+// Control ist die Prüfung für net.Dialer.Control: Der Dialer ruft sie mit jeder
+// Adresse auf, mit der er sich wirklich verbindet. So nützt ein Name nichts, der
+// bei Check woandershin zeigte. Private Netze bleiben offen.
+func (g Guard) Control(_, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if !g.permits(target.Addr(), true) {
+		return blocked(target.Addr().String())
+	}
+	return nil
 }
 
 func (g Guard) dialContext(ctx context.Context, network, address string) (net.Conn, error) {

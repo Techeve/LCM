@@ -85,9 +85,10 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 	}
 
 	// Host-Key-Fingerprint absichern (MitM-Schutz, Trust-on-First-Use).
-	fp, _, err := s.dialer.Probe(req.Host, req.Port)
+	dialer := s.dialerFor(req.Scope)
+	fp, _, err := dialer.Probe(req.Host, req.Port)
 	if err != nil {
-		return nil, fmt.Errorf("host-key auslesen: %w", err)
+		return nil, fmt.Errorf("host-key auslesen: %w", addressError(err))
 	}
 	if err := confirmFingerprint(req.ConfirmedFingerprint, fp); err != nil {
 		return nil, err
@@ -144,7 +145,7 @@ func (s *ServerService) CreateRouterOSServer(req RouterOSRequest) (*RouterOSResu
 	}
 	server.LoginPasswordEnc = enc
 
-	rawConn, err := s.dialer.DialPassword(req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
+	rawConn, err := dialer.DialPassword(req.Host, req.Port, req.LoginUser, req.LoginPassword, fp)
 	if err != nil {
 		return nil, loginError(req.Scope, err)
 	}

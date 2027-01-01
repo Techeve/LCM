@@ -50,6 +50,8 @@ type shellDialer struct {
 	shells []*quietShell
 }
 
+func (d *shellDialer) Guarded() sshx.Dialer { return d }
+
 func (d *shellDialer) DialKey(host string, port int, user, pem, fp string) (sshx.Conn, error) {
 	conn, err := d.FakeDialer.DialKey(host, port, user, pem, fp)
 	if err != nil {

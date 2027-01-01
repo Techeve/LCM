@@ -744,10 +744,10 @@ func (ctrl *ServerController) ActionPreview(c fiber.Ctx) error {
 		return err
 	}
 	action := c.Params("action")
-	// Eine Custom-Aktion zeigt ihr gespeichertes Skript - das darf nur, wer sie
-	// auch unter /custom-actions lesen darf.
-	if action == services.PreviewCustom && !middlewares.CurrentUser(c).HasPermission(domain.PermRulesManage) {
-		return apierr.Forbidden.With("permission", domain.PermRulesManage)
+	// Eine Custom-Aktion zeigt ihr gespeichertes Skript - das darf nur, wer die
+	// Befehle auch unter /custom-actions lesen darf.
+	if action == services.PreviewCustom && !canReadActionCommands(c) {
+		return apierr.Forbidden.With("permission", domain.PermSettingsManage)
 	}
 	args := services.PreviewArgs{
 		Packages: []string{c.Query("package")},

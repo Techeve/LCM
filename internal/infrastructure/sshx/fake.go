@@ -32,6 +32,9 @@ type FakeDialer struct {
 	FailProbe    error
 	FailPassword error
 	FailKey      error
+	// FailGuarded lässt jede Verbindung des geprüften Dialers (Guarded)
+	// scheitern, als zeigte der Name beim Verbinden auf den LCM-Rechner.
+	FailGuarded error
 	// FailKeyPort lässt DialKey NUR für diesen Port scheitern (0 = aus) -
 	// für den Portwechsel-Test: die Verifikation auf dem neuen Port schlägt
 	// fehl, die bestehende Verbindung auf dem alten Port bleibt möglich.
@@ -78,6 +81,14 @@ func NewFakeDialer() *FakeDialer {
 		KeyType:     "ssh-ed25519",
 		Responses:   map[string]FakeResponse{},
 	}
+}
+
+// Guarded prüft nichts, denn der Fake verbindet sich nie; siehe FailGuarded.
+func (d *FakeDialer) Guarded() Dialer {
+	if d.FailGuarded == nil {
+		return d
+	}
+	return &FakeDialer{FailProbe: d.FailGuarded, FailPassword: d.FailGuarded, FailKey: d.FailGuarded}
 }
 
 func (d *FakeDialer) Probe(host string, port int) (string, string, error) {

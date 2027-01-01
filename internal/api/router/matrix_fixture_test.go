@@ -56,6 +56,8 @@ func (n *netzWache) stand() []string {
 	return append([]string(nil), n.versuche...)
 }
 
+func (n *netzWache) Guarded() sshx.Dialer { return n }
+
 func (n *netzWache) Probe(host string, _ int) (string, string, error) {
 	n.merke("probe " + host)
 	return "", "", errKeinNetz

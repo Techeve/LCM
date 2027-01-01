@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"LCM/internal/infrastructure/httperr"
@@ -85,7 +86,13 @@ type Config struct {
 	// gesetzt - DSM liefert ab Werk ein selbstsigniertes Zertifikat, eine
 	// Kettenprüfung gibt es hier also nicht.
 	CertFingerprint string
+	// Control prüft jede Adresse vor dem Verbinden (net.Dialer.Control); nil =
+	// keine Prüfung.
+	Control Control
 }
+
+// Control ist die Prüfung aus net.Dialer.Control.
+type Control func(network, address string, c syscall.RawConn) error
 
 // New baut einen Client für ein DSM-Gerät.
 func New(cfg Config) *Client {
@@ -95,6 +102,7 @@ func New(cfg Config) *Client {
 	}
 	pin := normalizeFingerprint(cfg.CertFingerprint)
 	tr := &http.Transport{
+		DialContext: (&net.Dialer{Control: cfg.Control}).DialContext,
 		TLSClientConfig: &tls.Config{
 			// Selbstsigniert ist bei DSM der Normalfall - statt der Kette
 			// prüfen wir den gepinnten Fingerprint (siehe verifyPin).
@@ -142,19 +150,22 @@ func verifyPin(pin string) func(rawCerts [][]byte, _ [][]*x509.Certificate) erro
 
 // ProbeFingerprint liest den SHA-256-Fingerprint des TLS-Zertifikats, ohne
 // ihn zu prüfen - die Grundlage für die Bestätigung im Onboarding-Dialog
-// (Trust-on-First-Use, wie beim SSH-Host-Key).
-func ProbeFingerprint(host string, port int) (string, error) {
+// (Trust-on-First-Use, wie beim SSH-Host-Key). control wie bei Config.
+func ProbeFingerprint(host string, port int, control Control) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	return probeFingerprint(ctx, host, port)
+	return probeFingerprint(ctx, host, port, control)
 }
 
 // probeFingerprint bricht mit ctx ab, auch mitten im TLS-Handshake.
-func probeFingerprint(ctx context.Context, host string, port int) (string, error) {
+func probeFingerprint(ctx context.Context, host string, port int, control Control) (string, error) {
 	if port <= 0 {
 		port = DefaultPort
 	}
-	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // genau dieser Aufruf HOLT den Fingerprint
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Control: control},
+		Config:    &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // genau dieser Aufruf HOLT den Fingerprint
+	}
 	addr := hostPort(host, port)
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {

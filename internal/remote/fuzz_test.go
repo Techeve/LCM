@@ -3,6 +3,7 @@ package remote
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -184,6 +185,26 @@ func TestBoundedInventoryKuerztUebergrosseFelder(t *testing.T) {
 	}
 	if len(caps[0]) != 1<<20 {
 		t.Error("die Eingabe wurde verändert")
+	}
+}
+
+// Neben der Ausgabe ist jedes Textfeld eines Ergebnisses begrenzt; die Ausgabe
+// kommt ungekürzt an.
+func TestErgebnisKuerztUebergrosseTexte(t *testing.T) {
+	h := fuzzHub()
+	req := h.register(fuzzReq, fuzzAgent)
+	long := strings.Repeat("ä", 1<<19)
+	payload, err := json.Marshal(wire.Result{ID: fuzzReq, Output: long, Error: long, Vitals: &wire.Vitals{Waiting: long}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.handleResult(nil, packets.Subscription{}, fuzzPacket(fuzzAgent, wire.TopicResSuf, payload))
+	res := <-req.ch
+	if len(res.Error) > maxResultText || len(res.Vitals.Waiting) > maxResultText || !utf8.ValidString(res.Error) {
+		t.Errorf("Fehlertext %d, Wartegrund %d Bytes", len(res.Error), len(res.Vitals.Waiting))
+	}
+	if res.Output != long {
+		t.Errorf("Ausgabe verändert: %d Bytes", len(res.Output))
 	}
 }
 

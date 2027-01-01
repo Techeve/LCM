@@ -610,6 +610,7 @@ func (h *Hub) handleResult(cl *mqtt.Client, sub packets.Subscription, pk packets
 	if err := json.Unmarshal(pk.Payload, &res); err != nil {
 		return
 	}
+	res = boundedResult(res)
 	agentID := wire.AgentIDFromTopic(pk.TopicName)
 	if res.Pong {
 		h.recordPong(agentID)
@@ -648,6 +649,29 @@ func (h *Hub) handleResult(cl *mqtt.Client, sub packets.Subscription, pk packets
 		return
 	}
 	req.ch <- res // gepuffert, blockiert nie
+}
+
+// maxResultText begrenzt Fehlertext, Kennung und Wartegrund eines Ergebnisses.
+// Ehrliche Werte sind ein kurzer Satz und eine UUID. Ohne Grenze schriebe ein
+// übernommener Agent mit jedem unverlangten Ergebnis ein Paket bis zur
+// Brokergrenze (wire.MaxPacketSize) ins Protokoll (lateResult).
+const maxResultText = 4 * 1024
+
+// boundedResult kürzt die Textfelder eines Ergebnisses neben der Ausgabe.
+func boundedResult(res wire.Result) wire.Result {
+	res.ID, res.Error = clipText(res.ID, maxResultText), clipText(res.Error, maxResultText)
+	if res.Vitals != nil {
+		res.Vitals.Waiting = clipText(res.Vitals.Waiting, maxResultText)
+	}
+	return res
+}
+
+// clipText kürzt auf höchstens limit Bytes, ohne ein Zeichen zu zerschneiden.
+func clipText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "")
 }
 
 // lateResult behandelt ein Ergebnis, für das niemand mehr wartet: Gehört es zu
@@ -741,12 +765,7 @@ const (
 // boundedInventory kürzt die Felder des Inventars, die gespeichert werden, auf
 // vernünftige Längen. Gültige Inventare bleiben unverändert.
 func boundedInventory(inv wire.Inventory) wire.Inventory {
-	clip := func(s string) string {
-		if len(s) <= maxInventoryField {
-			return s
-		}
-		return strings.ToValidUTF8(s[:maxInventoryField], "")
-	}
+	clip := func(s string) string { return clipText(s, maxInventoryField) }
 	inv.AgentVersion, inv.KeyPin, inv.CAPin = clip(inv.AgentVersion), clip(inv.KeyPin), clip(inv.CAPin)
 	inv.RolledBack, inv.RolledBackTo, inv.RolledBackReason = clip(inv.RolledBack), clip(inv.RolledBackTo), clip(inv.RolledBackReason)
 	if len(inv.Capabilities) > maxInventoryCapabilities {

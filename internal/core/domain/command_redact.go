@@ -47,7 +47,7 @@ const (
 	// secretOption trägt den Wert mit Leerzeichen statt '=': --password geheim,
 	// --client-secret abc. Schalter wie --no-password haben keinen Wert.
 	secretOption = `(?i:--(?:` + wordExceptNo + `[-_](?:[a-z0-9]+[-_])*)?` +
-		`(?:password|passwd|token|secret|api[-_]?key|access[-_]?key))[ \t]+`
+		`(?:password|passwd|passphrase|pass|token|secret|oauth2-bearer|api[-_]?key|access[-_]?key|secret[-_]?key))[ \t]+`
 	// wordExceptNo ist jedes Wort außer „no“.
 	wordExceptNo = `(?:[^n\W_][a-z0-9]*|n(?:[^o\W_][a-z0-9]*)?|no[a-z0-9]+)`
 )
@@ -73,8 +73,11 @@ var commandSecretPatterns = []commandSecretPattern{
 		`[A-Za-z0-9+/=]+(` + quote + `[ \t]*\|[ \t]*base64 -d)`)},
 	{has("=", "key", "secret", "token", "pass", "pwd", "credential", "auth"),
 		regexp.MustCompile(`(` + envSecretName + `)` + SecretValue)},
-	{has("--", "pass", "token", "secret", "key"),
+	{has("--", "pass", "token", "secret", "key", "bearer"),
 		regexp.MustCompile(`(` + secretOption + `)` + SecretValue)},
+	// db_pass=…, auch kleingeschrieben. Nur mit '=': „pass: 12“ steht in jeder
+	// Testausgabe.
+	{has("pass="), regexp.MustCompile(`((?i:(?:\b|_)pass=))` + SecretValue)},
 	// Passwort über stdin an sudo: echo 'geheim' | sudo -S …
 	{has("sudo", "echo", "printf"), regexp.MustCompile(`((?:echo|printf)[ \t]+(?:-n[ \t]+)?(?:` + quote + `%s\\n` + quote + `[ \t]+)?)` +
 		SecretValue + `([ \t]*\|[ \t]*sudo[ \t]+-S\b)`)},
@@ -88,10 +91,17 @@ var commandSecretPatterns = []commandSecretPattern{
 	{has("sshpass"), regexp.MustCompile(`(\bsshpass(?:[ \t]+(?:-[vh]+|-P[ \t]*[^\s]+))*[ \t]+-p[ \t]*)` + SecretValue)},
 	{has("-p", "login"), regexp.MustCompile(`(\b(?:docker|podman|nerdctl|skopeo|buildah|oras|helm)(?:[ \t]+registry)?[ \t]+login` +
 		`(?:[ \t]+[^\s;&|]+)*?[ \t]+(?:-p[ \t]*|--password[ \t=]+))` + SecretValue)},
+	{has("-cli", "redis", "valkey"), regexp.MustCompile(`(` + commandStart + `(?:redis|valkey)-cli` +
+		`(?:[ \t]+[^\s;&|]+)*?[ \t]+-a[ \t]*)` + SecretValue)},
+	{has("curl", "-b", "--cookie"), regexp.MustCompile(`(\bcurl(?:[ \t]+[^\s;&|]+)*?[ \t]+(?:-b[ \t]*|--cookie[ \t=]+))` + SecretValue)},
 	// Token als alleiniger Benutzerteil einer URL. Kurze Namen (git@, oauth2@)
 	// bleiben lesbar.
 	{has("@", "://"), regexp.MustCompile(`(\bhttps?://)[^/@\s:'"\\]{12,}(@)`)},
-	// Anmelde-Kopfzeilen, mit und ohne Verfahren.
+	// Anmelde-Kopfzeilen in Anführungszeichen oder allein auf einer Zeile: der
+	// ganze Rest, denn Verfahren und Aufbau sind beliebig.
+	{has(":", "authorization", "x-auth", "cookie"), regexp.MustCompile(`(?i)((?:^[<>*+ \t]*|['"])(?:(?:proxy-)?authorization|x-auth|(?:set-)?cookie)[ \t]*:[ \t]*` +
+		`(?:(?:bearer|basic|token|apikey|digest)[ \t]+)?)[^\s'"\\][^'"\\\r\n]*`)},
+	// Sonst das nächste Wort, mit und ohne Verfahren.
 	{has(":", "auth"), regexp.MustCompile(`(?i)(\b(?:authorization|x-auth)[ \t]*:[ \t]*(?:(?:bearer|basic|token|apikey|digest)[ \t]+)?)[^\s'"\\]+`)},
 	// Schlüssel und Signaturen in der Abfrage einer URL.
 	{has("=", "?", "&"), regexp.MustCompile(`([?&](?:key|sig|signature|auth|apikey)=)[^&\s'"\\]+`)},

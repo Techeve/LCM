@@ -264,8 +264,9 @@ servers.Get("/:id/storage-history", middlewares.RequirePermission(domain.PermSer
 
 **Visibility:** someone who only manages their own groups sees only those groups
 on a server. Without `users:read` or `linuxusers:read` the group view names other
-people without addresses and sign-in data. Without `settings:manage`, secrets in
-the commands of custom actions are masked.
+people without addresses and sign-in data. LCM returns the commands of custom
+actions only with `settings:manage`; otherwise you see name and description. Job
+output and SSH logs mask passwords and keys in common notations.
 
 **Removing a server** affects every group the server belongs to - including its history and, with cleanup, their accounts. A manager may therefore only do this when they manage all groups of the server (the System group does not count); otherwise it is reserved for an administrator.
 

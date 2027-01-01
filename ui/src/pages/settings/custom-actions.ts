@@ -154,13 +154,16 @@ export class SettingsCustomActions extends LitElement {
   }
 
   get #columns(): Column<CustomAction>[] {
+    const name: Column<CustomAction> = {
+      key: 'name',
+      label: t('settings.customActions.column.name'),
+      sortable: true,
+      render: (r) => html`<lcm-settings-cell sub=${r.description}><strong>${r.name}</strong></lcm-settings-cell>`,
+    };
+    // Ohne Schreibrecht liefert LCM keine Kommandos.
+    if (!this.#canWrite) return [name];
     return [
-      {
-        key: 'name',
-        label: t('settings.customActions.column.name'),
-        sortable: true,
-        render: (r) => html`<lcm-settings-cell sub=${r.description}><strong>${r.name}</strong></lcm-settings-cell>`,
-      },
+      name,
       {
         key: 'count',
         label: t('settings.customActions.column.count'),
@@ -201,16 +204,15 @@ export class SettingsCustomActions extends LitElement {
 
   /** Mit Geheimnissen zeigt die Fenster erst die maskierte Fassung; Klartext nur auf Wunsch (und nur zum Bearbeiten). */
   #commandsField(form: ActionForm, errors: ReturnType<typeof validateActionForm>) {
+    if (!this.#canWrite) return html`<p class="callout">${t('settings.customActions.form.commandsHidden')}</p>`;
     const count = commandLines(form.commands).length;
     const masked = this.#modal.editId !== null && !this._revealed && hasSecrets(form.commands);
-    if (masked || !this.#canWrite) {
+    if (masked) {
       return html`<div class="masked">
         <span class="label">${t('settings.customActions.form.commands')}</span>
         <pre>${maskSecrets(form.commands)}</pre>
-        ${hasSecrets(form.commands) ? html`<p class="callout">${t('settings.customActions.form.maskedHint')}</p>` : nothing}
-        ${this.#canWrite
-          ? html`<lcm-button variant="secondary" size="small" icon="eye" @click=${() => (this._revealed = true)}>${t('settings.customActions.form.reveal')}</lcm-button>`
-          : nothing}
+        <p class="callout">${t('settings.customActions.form.maskedHint')}</p>
+        <lcm-button variant="secondary" size="small" icon="eye" @click=${() => (this._revealed = true)}>${t('settings.customActions.form.reveal')}</lcm-button>
       </div>`;
     }
     return html`<lcm-textarea

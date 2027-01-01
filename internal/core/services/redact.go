@@ -2,6 +2,8 @@ package services
 
 import (
 	"regexp"
+	"slices"
+	"strings"
 
 	"LCM/internal/core/domain"
 )
@@ -28,12 +30,12 @@ var (
 	// Steht der Name selbst in Anführungszeichen (JSON, auch maskiert), wird nur
 	// die Zeichenkette dahinter verdeckt. Ein Muster für beides, weil jedes über
 	// die ganze Ausgabe läuft.
-	reKeyValueSecret = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token)(?:` +
-		`(\s*[=:]\s*)(?:` +
-		// Zuerst Werte in Anführungszeichen über mehrere Zeilen.
-		`"[^"\n]*\n[^"]*"|'[^'\n]*\n[^']*'|` + domain.SecretValue + `|\S+)` +
-		`|((?:'\\''|\\*["'])\s*:\s*)(?:` +
-		`'\\''.*?'\\''|\\"(?:\\\\\\"|\\[^"\n]|[^"\\\n])*\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))`)
+	reKeyValueSecret = keyValueSecret(`password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token`)
+
+	// Seltenere Namen. Eigenes Muster, das nur läuft, wenn einer davon vorkommt
+	// (rareSecretNames): Im Muster oben verdreifachen sie die Laufzeit.
+	// Ohne Bindestrich: „Private-Key: (2048 bit)“ ist die Ausgabe von openssl.
+	reRareKeyValueSecret = keyValueSecret(`passphrase|credentials?|secret[_-]key|(?:secret|private|preshared|signing|encryption|deploy|ssh|master)_?key`)
 
 	// Basic-Auth in URLs: https://user:pass@host -> pass unkenntlich.
 	reURLBasicAuth = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:)([^@/\s]+)(@)`)
@@ -43,6 +45,28 @@ var (
 	// Console-Key von CrowdSec. Auch in der Form '\'' der sudo-Verpackung.
 	reShellVarSecret = regexp.MustCompile(`\b(SECRET|LAPI_PW_B64|CONSOLE_KEY)=(?:'\\''|')[^']*(?:'\\''|')`)
 )
+
+// rareSecretNames sind die Namen aus reRareKeyValueSecret, kleingeschrieben.
+var rareSecretNames = []string{
+	"passphrase", "credential", "secret-key", "secret_key", "secretkey", "private_key", "privatekey",
+	"preshared_key", "presharedkey", "signing_key", "signingkey", "encryption_key", "encryptionkey",
+	"deploy_key", "deploykey", "ssh_key", "sshkey", "master_key", "masterkey",
+}
+
+// keyValueSecret baut das Schlüssel=Wert-Muster für die genannten Namen.
+func keyValueSecret(names string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(` + names + `)(?:` +
+		`(\s*[=:]\s*)(?:` +
+		// Zuerst Werte in Anführungszeichen über mehrere Zeilen.
+		`"[^"\n]*\n[^"]*"|'[^'\n]*\n[^']*'|` + domain.SecretValue + `|\S+)` +
+		`|((?:'\\''|\\*["'])\s*:\s*)(?:` +
+		`'\\''.*?'\\''|\\"(?:\\\\\\"|\\[^"\n]|[^"\\\n])*\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))`)
+}
+
+func mentionsRareSecret(s string) bool {
+	lower := strings.ToLower(s)
+	return slices.ContainsFunc(rareSecretNames, func(name string) bool { return strings.Contains(lower, name) })
+}
 
 // redactSecrets entfernt bekannte Geheimnisse aus einer Kommandozeile oder
 // deren Ausgabe. Idempotent und robust gegenüber mehreren Fundstellen.
@@ -63,6 +87,9 @@ func redactSecrets(s string) string {
 	s = domain.RedactCommandSecrets(s)
 	// Je Fundstelle ist nur eine der Gruppen 2 und 3 belegt.
 	s = reKeyValueSecret.ReplaceAllString(s, "${1}${2}${3}"+redactPlaceholder)
+	if mentionsRareSecret(s) {
+		s = reRareKeyValueSecret.ReplaceAllString(s, "${1}${2}${3}"+redactPlaceholder)
+	}
 	s = reURLBasicAuth.ReplaceAllString(s, "${1}"+redactPlaceholder+"${3}")
 	return s
 }

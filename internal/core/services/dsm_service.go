@@ -53,7 +53,8 @@ func (s *ServerService) ProbeDSM(scope repositories.AccessScope, host string, po
 	if err := ensureAddressAllowed(scope, host); err != nil {
 		return "", err
 	}
-	return synology.ProbeFingerprint(host, port)
+	fp, err := synology.ProbeFingerprint(host, port, dsmControl(scope))
+	return fp, addressError(err)
 }
 
 // CreateDSMServer legt ein Synology-DSM-Gerät an (OSID=dsm): Zertifikat
@@ -88,9 +89,10 @@ func (s *ServerService) CreateDSMServer(req DSMRequest) (*domain.Server, error) 
 
 	// Zertifikat: vorgefundenen Fingerprint holen und mit dem bestätigten
 	// abgleichen. Danach ist er gepinnt.
-	fp, err := synology.ProbeFingerprint(req.Host, req.Port)
+	control := dsmControl(req.Scope)
+	fp, err := synology.ProbeFingerprint(req.Host, req.Port, control)
 	if err != nil {
-		return nil, fmt.Errorf("DSM nicht erreichbar: %w", err)
+		return nil, fmt.Errorf("DSM nicht erreichbar: %w", addressError(err))
 	}
 	// Die Schreibweise mit Doppelpunkten und Großbuchstaben gilt auch.
 	confirmed := strings.ToLower(strings.ReplaceAll(req.ConfirmedFingerprint, ":", ""))
@@ -101,7 +103,7 @@ func (s *ServerService) CreateDSMServer(req DSMRequest) (*domain.Server, error) 
 		return nil, ErrJoinRejected
 	}
 
-	client := synology.New(synology.Config{Host: req.Host, Port: req.Port, CertFingerprint: fp})
+	client := synology.New(synology.Config{Host: req.Host, Port: req.Port, CertFingerprint: fp, Control: control})
 	if err := client.Login(req.Account, req.Password); err != nil {
 		if errors.Is(err, synology.ErrAuth) {
 			return nil, loginError(req.Scope, err)

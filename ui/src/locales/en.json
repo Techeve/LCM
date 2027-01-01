@@ -1517,6 +1517,7 @@
         "commandsHint": "One per line, in this order. {count} commands.",
         "commandsRequired": "At least one command is needed.",
         "maskedHint": "Passwords, tokens and keys are masked, as in the preview and the job log.",
+        "commandsHidden": "Only people who may edit actions see the commands. They can contain credentials.",
         "reveal": "Edit plain text",
         "rootHint": "The commands run as root, without sudo in front. If one fails, the action stops."
       },
@@ -1552,7 +1553,7 @@
         "runTitle": "How:",
         "run": "Line by line as root on every affected server. On the first error the action stops, the log is in the job.",
         "secretsTitle": "Secrets:",
-        "secrets": "Passwords in commands are stored in plain text in the LCM database. Preview, list and job log show them masked."
+        "secrets": "Passwords in commands are stored in plain text in the LCM database. The list and the job log mask common notations. Only people who may edit actions can read the commands."
       }
     },
     "notifications": {

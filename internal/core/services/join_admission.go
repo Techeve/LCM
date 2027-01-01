@@ -63,12 +63,56 @@ func ensureAddressAllowed(scope repositories.AccessScope, host string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), resolveTimeout)
 	defer cancel()
-	// Ein Name, der sich nicht auflösen lässt, führt nirgendwohin; das meldet
-	// die Verbindung selbst.
+	// Das ist die frühe, verständliche Absage. Ein Name kann beim Verbinden
+	// woandershin zeigen als jetzt, deshalb prüft ihn der Dialer erneut
+	// (dialerFor, dsmControl) - auch den, der sich hier nicht auflösen lässt.
 	if err := (netguard.Guard{}).Check(ctx, strings.TrimSpace(host), true); errors.Is(err, netguard.ErrBlocked) {
 		return ErrLoopbackAdminOnly
 	}
 	return nil
+}
+
+// dialerFor liefert den Dialer für eine eingegebene Adresse. Bei allen außer
+// Administratoren prüft er die Adresse, mit der er sich wirklich verbindet.
+func (s *ServerService) dialerFor(scope repositories.AccessScope) sshx.Dialer {
+	if scope.All {
+		return s.dialer
+	}
+	return s.dialer.Guarded()
+}
+
+// dsmControl ist dialerFor für die Web-API von Synology.
+func dsmControl(scope repositories.AccessScope) synology.Control {
+	if scope.All {
+		return nil
+	}
+	return netguard.Guard{}.Control
+}
+
+// addressError macht aus der Sperre beim Verbinden dieselbe Absage wie
+// ensureAddressAllowed.
+func addressError(err error) error {
+	if errors.Is(err, netguard.ErrBlocked) {
+		return ErrLoopbackAdminOnly
+	}
+	return err
+}
+
+// probeReconnect liest den Host-Key für das Neuverbinden und liefert den Dialer
+// für die Anmeldung danach. Hat ein Administrator den LCM-Rechner eingetragen,
+// dürfen seine Verwalter ihn weiter neu verbinden - aber nur genau ihn: Ein
+// anderer Schlüssel heißt, dass der Name inzwischen woandershin zeigt.
+func (s *ServerService) probeReconnect(scope repositories.AccessScope, server *domain.Server, host string, port int) (sshx.Dialer, string, error) {
+	dialer := s.dialerFor(scope)
+	fp, _, err := dialer.Probe(host, port)
+	if !errors.Is(err, netguard.ErrBlocked) || host != server.Host || port != server.SSHPort {
+		return dialer, fp, addressError(err)
+	}
+	fp, _, err = s.dialer.Probe(host, port)
+	if err == nil && fp != server.HostKeyFingerprint {
+		err = ErrLoopbackAdminOnly
+	}
+	return s.dialer, fp, err
 }
 
 // checkHolders bewertet die Server, die einer Aufnahme im Weg stehen. Wer
@@ -146,13 +190,14 @@ func (s *ServerService) recheckAfterProbe(scope repositories.AccessScope, before
 }
 
 // identityAt liest unter der Adresse den Fingerprint, an den LCM den Server
-// bindet (found), und nennt den gemerkten (known).
+// bindet (found), und nennt den gemerkten (known). Die Adresse gibt jemand ohne
+// Admin-Rolle ein (confirmNewAddress).
 func (s *ServerService) identityAt(server *domain.Server, host string, port int) (found, known string, err error) {
 	if server.IsSynologyDSM() {
-		found, err = synology.ProbeFingerprint(host, port)
+		found, err = synology.ProbeFingerprint(host, port, netguard.Guard{}.Control)
 		return found, server.DSMCertFingerprint, err
 	}
-	found, _, err = s.dialer.Probe(host, port)
+	found, _, err = s.dialer.Guarded().Probe(host, port)
 	return found, server.HostKeyFingerprint, err
 }
 
@@ -193,5 +238,5 @@ func loginError(scope repositories.AccessScope, err error) error {
 	if !scope.All && rejected {
 		return ErrJoinRejected
 	}
-	return fmt.Errorf("login fehlgeschlagen: %w", err)
+	return fmt.Errorf("login fehlgeschlagen: %w", addressError(err))
 }

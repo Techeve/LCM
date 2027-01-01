@@ -25,21 +25,21 @@ func (tn tenants) lies(t *testing.T, token, path string) string {
 	return string(body)
 }
 
-// Die Befehle einer eigenen Aktion können Zugangsdaten enthalten. Wer sie nur
-// ausführen darf, sieht diese verdeckt.
-func TestEigeneAktionVerdecktGeheimnisse(t *testing.T) {
+// Die Befehle einer eigenen Aktion können Zugangsdaten in jeder Schreibweise
+// enthalten. Wer sie nur auswählen darf, bekommt Name und Beschreibung.
+func TestEigeneAktionZeigtBefehleNurMitSchreibrecht(t *testing.T) {
 	tn := newTenants(t)
-	body := `{"name":"deploy","commands":"DB_PASSWORD=streng-geheim ./deploy\nsystemctl restart app"}`
+	body := `{"name":"deploy","description":"Neue Fassung","commands":"./deploy eigenes-format:streng-geheim\nsystemctl restart app"}`
 	if r := doRequest(t, tn.app, "POST", "/api/v1/custom-actions", tn.admin, body); r.StatusCode != http.StatusCreated {
 		t.Fatalf("anlegen: %d", r.StatusCode)
 	}
 
 	manager := tn.lies(t, tn.a, "/api/v1/custom-actions")
-	if strings.Contains(manager, "streng-geheim") {
-		t.Errorf("manager sieht das geheimnis: %s", manager)
+	if strings.Contains(manager, "streng-geheim") || strings.Contains(manager, "systemctl restart app") {
+		t.Errorf("manager sieht die befehle: %s", manager)
 	}
-	if !strings.Contains(manager, "systemctl restart app") {
-		t.Errorf("die übrigen befehle fehlen: %s", manager)
+	if !strings.Contains(manager, "deploy") || !strings.Contains(manager, "Neue Fassung") {
+		t.Errorf("name oder beschreibung fehlt: %s", manager)
 	}
 	if admin := tn.lies(t, tn.admin, "/api/v1/custom-actions"); !strings.Contains(admin, "streng-geheim") {
 		t.Errorf("admin sieht die befehle nicht mehr: %s", admin)

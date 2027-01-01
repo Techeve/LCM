@@ -1,6 +1,6 @@
 // Eigene Aktionen: Formular, Prüfung, Zählung der Kommandos und das Maskieren von Geheimnissen.
-// Die Muster folgen der Befehlsvorschau des Backends (`maskPreviewSecrets`, `redactSecrets`), damit die
-// Liste nichts zeigt, was Vorschau und Job-Protokoll verbergen.
+// Die Muster folgen dem Backend (`redactSecrets`), damit die Liste nichts zeigt, was das Job-Protokoll
+// verbirgt. Sie sind nur Sichtschutz: Ohne Schreibrecht liefert LCM die Kommandos gar nicht erst.
 
 import type { CustomAction } from '../../../api/settings-more';
 import { LIMITS, charCount, hasControlChars } from '../../../lib/validate';
@@ -11,15 +11,15 @@ const PATTERNS: [RegExp, string][] = [
   // curl/wget: -u user:pass
   [/((?:-u|--user)[ =][^\s:]+:)(\S+)/g, `$1${MASK}`],
   // Schlüssel=Wert bzw. Schlüssel: Wert (password=…, token: …)
-  [/(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, `$1$2${MASK}`],
+  [/(password|passwd|passphrase|pwd|secret|token|credentials?|api[_-]?key|access[_-]?key|secret[_-]?key|auth[_-]?token|(?:private|preshared|signing|encryption|deploy|ssh|master)_?key)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, `$1$2${MASK}`],
   // Basic-Auth in Adressen: https://user:pass@host
   [/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:/@\s]+:)([^@/\s]+)(@)/g, `$1${MASK}$3`],
   // Umgebungsvariablen mit sprechendem Namen: DB_PASSWORD=…
   [/\b([A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASS|PASSWORD|PWD|CREDENTIAL|AUTH)[A-Z0-9_]*=)("[^"]*"|'[^']*'|\S+)/g, `$1${MASK}`],
   // --password geheim, --token abc
-  [/(--(?:password|passwd|token|secret|api-key|apikey|auth-token)\s+)("[^"]*"|'[^']*'|\S+)/gi, `$1${MASK}`],
-  // Authorization: Bearer …
-  [/(authorization:\s*(?:bearer|basic|token)\s+)([^\s"']+)/gi, `$1${MASK}`],
+  [/(--(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|token|secret|oauth2-bearer|api-?key|access-?key|secret-?key)\s+)("[^"]*"|'[^']*'|\S+)/gi, `$1${MASK}`],
+  // Authorization: Bearer … und Cookie: …, bis zum Ende der Zeichenkette
+  [/((?:authorization|cookie):\s*(?:(?:bearer|basic|token)\s+)?)([^"'\n]+)/gi, `$1${MASK}`],
   // echo 'geheim' | sudo -S
   [/((?:echo|printf)\s+(?:-n\s+)?)("[^"]*"|'[^']*'|\S+)(\s*\|\s*sudo\s+-S\b)/g, `$1${MASK}$3`],
   // Private Schlüssel im Klartext

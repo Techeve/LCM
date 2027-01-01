@@ -274,8 +274,9 @@ servers.Get("/:id/storage-history", middlewares.RequirePermission(domain.PermSer
 **Sichtbereich:** Wer nur eigene Gruppen betreut, sieht an einem Server nur
 diese Gruppen. Namen anderer Personen gibt die Gruppenansicht ohne
 `users:read` bzw. `linuxusers:read` ohne Adressen und Anmeldedaten heraus. Die
-Befehle eigener Aktionen erscheinen ohne `settings:manage` mit verdeckten
-Geheimnissen.
+Befehle eigener Aktionen liefert LCM nur mit `settings:manage` aus; sonst
+erscheinen Name und Beschreibung. Job-Ausgaben und SSH-Protokolle verdecken
+Passwörter und Schlüssel in gängigen Schreibweisen.
 
 **Server entfernen** wirkt für jede Gruppe, in der der Server liegt - samt Historie und, mit Bereinigung, deren Konten. Ein Manager darf das deshalb nur, wenn er alle Gruppen des Servers verwaltet (die System-Gruppe zählt nicht); sonst bleibt es einem Administrator vorbehalten.
 

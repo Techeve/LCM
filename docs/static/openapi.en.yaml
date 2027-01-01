@@ -831,7 +831,7 @@ paths:
       security:
       - sessionAuth: []
       - apiKeyAuth: []
-      description: 'Required permission: `rules:manage`.'
+      description: 'Required permission: `rules:manage`. Without `settings:manage`, `commands` is empty.'
       responses:
         '200':
           description: Successful.
@@ -4503,7 +4503,7 @@ paths:
 
         The duration is an estimate from a base time plus time per affected package (one hour at most). reboot is no, maybe (libraries, system services) or yes (kernel, microcode, reboot action). notes are codes that the UI translates. Actions whose commands are only determined at execution time (for example the CVE reassessment on "Retry") respond with 409 server.preview_unavailable.
 
-        Required permission: `servers:read` (for custom additionally `rules:manage`).
+        Required permission: `servers:read` (for custom additionally `settings:manage`).
       parameters:
       - name: id
         in: path

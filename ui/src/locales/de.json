@@ -1517,6 +1517,7 @@
         "commandsHint": "Eines je Zeile, in dieser Reihenfolge. {count} Kommandos.",
         "commandsRequired": "Mindestens ein Kommando ist nötig.",
         "maskedHint": "Passwörter, Tokens und Schlüssel sind maskiert, wie in Vorschau und Job-Protokoll.",
+        "commandsHidden": "Die Kommandos sieht nur, wer Aktionen bearbeiten darf. Sie können Zugangsdaten enthalten.",
         "reveal": "Klartext bearbeiten",
         "rootHint": "Die Kommandos laufen als root, ohne sudo davor. Schlägt eines fehl, bricht die Aktion ab."
       },
@@ -1552,7 +1553,7 @@
         "runTitle": "Wie:",
         "run": "Zeile für Zeile als root auf jedem betroffenen Server. Beim ersten Fehler bricht die Aktion ab, das Protokoll steht im Job.",
         "secretsTitle": "Geheimnisse:",
-        "secrets": "Passwörter in Kommandos stehen im Klartext in der Datenbank von LCM. Vorschau, Liste und Job-Protokoll zeigen sie maskiert."
+        "secrets": "Passwörter in Kommandos stehen im Klartext in der Datenbank von LCM. Liste und Job-Protokoll verdecken gängige Schreibweisen. Lesen kann die Kommandos nur, wer Aktionen bearbeiten darf."
       }
     },
     "notifications": {
